@@ -3,6 +3,7 @@
 
 #include "date.hpp"
 #include "eval.hpp"
+#include "pagelayout.hpp"
 #include "parse.hpp"
 #include "tape.hpp"
 
@@ -284,6 +285,119 @@ void test_tape_and_nudge() {
   expect(lc::days_from_civil(2024, 3, 1) - lc::days_from_civil(2024, 2, 1) == 29, "leap days");
 }
 
+void test_qa_fixes() {
+  expect(fmt("2^-9223372036854775808").find("too big") != std::string::npos, "long-min power");
+  expect(fmt("10^-9223372036854775808").find("too big") != std::string::npos, "long-min power base 10");
+
+  lc::Options rad;
+  rad.degrees = false;
+  expect_eq(fmt("sin(pi)", rad), "0", "sin pi");
+  expect_eq(fmt("cos(pi/2)", rad), "0", "cos pi/2");
+  expect_eq(fmt("tan(pi)", rad), "0", "tan pi");
+  expect(fmt("sin(0.000000001)", rad).find("e-") != std::string::npos ||
+              fmt("sin(0.000000001)", rad).find("0.000000001") == 0,
+          "tiny sin kept");
+
+  expect_eq(fmt("2026-2-28"), "Feb 28, 2026", "short iso day");
+  expect_eq(fmt("2026-9-30"), "Sep 30, 2026", "short iso sep");
+  expect_eq(fmt("2026-10-5"), "Oct 5, 2026", "short iso oct");
+  expect_eq(fmt("2026-12"), "2014", "year minus month stays arithmetic");
+  expect_eq(fmt("2026-2-28 - 2026-1-1"), "58 days", "two short iso dates");
+
+  const std::string juxtaposed = fmt("2pi^2", rad);
+  const std::string explicit_mul = fmt("2*pi^2", rad);
+  expect(juxtaposed == explicit_mul, "2pi^2 matches 2*pi^2, got " + juxtaposed + " vs " + explicit_mul);
+  expect(fmt("2^3pi", rad).substr(0, 4) == fmt("2^3*pi", rad).substr(0, 4), "2^3pi matches 2^3*pi");
+
+  expect_eq(fmt("6×7"), "42", "unicode times");
+  expect_eq(fmt("8÷2"), "4", "unicode divide");
+  expect_eq(fmt("3h40m"), "3h 40m", "compact duration");
+  expect_eq(fmt("3h40m + 2h35m"), "6h 15m", "compact duration sum");
+  expect_eq(fmt("5ft11in"), "5 ft 11 in", "compact feet");
+  expect(fmt("5 m + 2 s").find("Can't") != std::string::npos, "meters plus seconds");
+
+  expect_eq(fmt("5 mod -3"), "-1", "mod negative divisor");
+  expect_eq(fmt("5.5 mod -3"), "-0.5", "fractional mod");
+  expect_eq(fmt("-5 mod -3"), "-2", "both negative mod");
+  expect_eq(fmt("-10 mod 3"), "2", "negative dividend mod");
+
+  expect(fmt("min(1 kg, 1 m)").find("same") != std::string::npos, "min mixed units");
+  expect_eq(fmt("min(5 ft, 1 m)"), "1 m", "min compatible lengths");
+  expect_eq(fmt("max(1 ft, 2 ft)"), "2 ft", "max feet");
+
+  expect_eq(fmt("(-8)^(1/3)"), "-2", "cube root negative");
+  expect_eq(fmt("(-32)^(1/5)"), "-2", "fifth root negative");
+  expect_eq(fmt("(-8)^(2/3)"), "4", "even numerator odd root");
+  expect(fmt("(-4)^(1/2)").find("isn't real") != std::string::npos, "even root negative");
+
+  expect_eq(fmt("atan2(0, 1)"), "0", "atan2 east");
+  expect_eq(fmt("atan2(1, 0)"), "90", "atan2 north");
+  expect_eq(fmt("atan2(1, 1)"), "45", "atan2 northeast");
+  expect_eq(fmt("atan2(0, -1)"), "180", "atan2 west");
+  expect_eq(fmt("atan2(-1, 0)"), "-90", "atan2 south");
+  expect(fmt("atan2(0, 0)").find("undefined") != std::string::npos, "atan2 origin");
+
+  lc::Options dated;
+  dated.today_y = 2026;
+  dated.today_m = 12;
+  dated.today_d = 13;
+  expect_eq(fmt("today + 1 year", dated), "Dec 13, 2027", "plus a year");
+  expect_eq(fmt("today - 1 year", dated), "Dec 13, 2025", "minus a year");
+  expect_eq(fmt("Feb 29, 2024 + 1 year"), "Feb 28, 2025", "leap day plus year");
+  expect_eq(fmt("Jan 31, 2026 + 1 month"), "Feb 28, 2026", "month end clamp");
+  expect_eq(fmt("Jan 31, 2024 + 1 month"), "Feb 29, 2024", "leap month clamp");
+  expect_eq(fmt("Mar 31 + 1 month", dated), "Apr 30, 2026", "31st clamps");
+  expect_eq(fmt("(20 C - 10 C) + 20 C"), "30 °C", "delta on the left");
+  expect_eq(fmt("20 C + (20 C - 10 C)"), "30 °C", "delta on the right");
+
+  lc::Options prog;
+  prog.programmer = true;
+  prog.word_bits = 8;
+  prog.word_signed = false;
+  prog.input_base = 10;
+  expect_eq(fmt("255+1", prog), "0", "8-bit wrap add");
+  expect_eq(fmt("0xFF+1", prog), "0", "8-bit wrap hex");
+  prog.word_signed = true;
+  expect_eq(fmt("127+1", prog), "-128", "8-bit signed wrap");
+  prog.word_signed = false;
+  prog.word_bits = 64;
+  prog.input_base = 16;
+  prog.bare_hex = false;
+  expect_eq(fmt("10", prog), "16", "hex base ten");
+  expect_eq(fmt("FF", prog), "255", "hex word");
+  expect_eq(fmt("B", prog), "11", "hex digit B");
+  expect_eq(fmt("1C", prog), "28", "hex 1C");
+  expect_eq(fmt("E", prog), "14", "hex E not euler");
+  expect_eq(fmt("5 ft", prog), "5 ft", "unit still works in hex mode");
+  prog.input_base = 8;
+  expect_eq(fmt("10", prog), "8", "octal ten");
+  expect(fmt("8", prog).find("digit") != std::string::npos, "octal digit 8");
+  prog.input_base = 2;
+  expect_eq(fmt("1010", prog), "10", "binary 1010");
+  expect(fmt("2", prog).find("digit") != std::string::npos, "binary digit 2");
+
+  expect_eq(lc::canonicalize_input("FF", 16), "0xFF", "canon hex word");
+  expect_eq(lc::canonicalize_input("10", 16), "0x10", "canon hex digits");
+  expect_eq(lc::canonicalize_input("10", 8), "0o10", "canon octal");
+  expect_eq(lc::canonicalize_input("1010", 2), "0b1010", "canon binary");
+
+  const lc::Value third = run("1/3").value;
+  const std::string editable = third.edit_text(false, 20);
+  expect(editable.find("…") == std::string::npos, "copy has no ellipsis: " + editable);
+  expect(shown_eq(run(editable).value, "1", "3"), "copied third parses");
+
+  const lc::PagePlan letter = lc::plan_pages(40, 792);
+  expect(letter.lines_per_page <= 21, "letter page holds the rows");
+  expect(letter.pages == 2, "40 lines are two pages");
+  bool fits = true;
+  for (int i = 0; i < 40; ++i) {
+    const int on_page = i % letter.lines_per_page;
+    if (!lc::line_fits(letter, on_page, 792)) fits = false;
+  }
+  expect(fits, "every taped line lands on the page");
+  expect(lc::plan_pages(0, 792).pages == 1, "empty tape still one page");
+}
+
 void test_preview_and_bindings() {
   lc::Engine engine;
   lc::Environment env;
@@ -306,6 +420,7 @@ int main() {
   test_scientific();
   test_programmer();
   test_tape_and_nudge();
+  test_qa_fixes();
   test_preview_and_bindings();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;

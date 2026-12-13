@@ -345,7 +345,7 @@ bool TapeView::on_release(GdkEventButton* event) {
     if (line.error.empty() && line.result.ok()) {
       const bool fraction = settings_ && settings_->fraction;
       const int digits = settings_ ? settings_->digits : 20;
-      signal_copy.emit(line.result.format(fraction, digits));
+      signal_copy.emit(line.result.edit_text(fraction, digits));
     }
     return true;
   }

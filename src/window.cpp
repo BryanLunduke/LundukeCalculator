@@ -3,9 +3,12 @@
 
 #include "window.hpp"
 
+#include "pagelayout.hpp"
 #include "parse.hpp"
 #include "text.hpp"
 #include "version.hpp"
+
+#include <gdkmm/pixbuf.h>
 
 #include <gdk/gdkkeysyms.h>
 #include <glibmm/fileutils.h>
@@ -26,10 +29,32 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <unistd.h>
+#include <vector>
 
 namespace lc {
 
 namespace {
+
+std::string wrap_bin_groups(const std::string& grouped) {
+  std::vector<std::string> groups;
+  std::string cur;
+  for (char c : grouped) {
+    if (c == ' ') {
+      if (!cur.empty()) groups.push_back(cur);
+      cur.clear();
+    } else {
+      cur.push_back(c);
+    }
+  }
+  if (!cur.empty()) groups.push_back(cur);
+  std::string out;
+  for (std::size_t i = 0; i < groups.size(); ++i) {
+    if (i > 0) out.push_back(i % 8 == 0 ? '\n' : ' ');
+    out += groups[i];
+  }
+  return out;
+}
 
 const char* kExamples[][2] = {
     {"0.1 + 0.2", "Exact decimal, not binary dust"},
@@ -174,17 +199,23 @@ void MainWindow::build_menu() {
   file->set_submenu(*file_menu);
 
   auto* edit_menu = Gtk::manage(new Gtk::Menu());
-  edit_menu->append(*item("_Copy Result", [this] {
-    if (preview_.ok()) {
-      auto clip = Gtk::Clipboard::get();
-      clip->set_text(preview_.format(settings_.fraction, settings_.digits));
-      set_status("Copied the current result");
-    }
-  }, GDK_KEY_c));
+  edit_menu->append(*item("_Copy Result", [this] { copy_result_or_selection(); }, GDK_KEY_c));
+  mi_undo_ = Gtk::manage(new Gtk::MenuItem("_Undo", true));
+  mi_undo_->signal_activate().connect([this] { undo_tape(); });
+  mi_undo_->add_accelerator("activate", accel_, GDK_KEY_z, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
+  edit_menu->append(*mi_undo_);
+  mi_redo_ = Gtk::manage(new Gtk::MenuItem("_Redo", true));
+  mi_redo_->signal_activate().connect([this] { redo_tape(); });
+  mi_redo_->add_accelerator("activate", accel_, GDK_KEY_z, Gdk::CONTROL_MASK | Gdk::SHIFT_MASK,
+                            Gtk::ACCEL_VISIBLE);
+  mi_redo_->add_accelerator("activate", accel_, GDK_KEY_y, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
+  edit_menu->append(*mi_redo_);
+  update_history_menu();
   edit_menu->append(*item("_Paste", [this] { entry_.paste_clipboard(); }));
   edit_menu->append(*item("Clear _Entry", [this] { cancel_edit(); entry_.set_text(""); }));
   edit_menu->append(*item("_Delete Last Line", [this] {
     if (!tape_.lines.empty()) {
+      push_undo();
       tape_.remove_line(static_cast<int>(tape_.lines.size()) - 1);
       recalc();
       save_tape();
@@ -314,6 +345,11 @@ void MainWindow::build_programmer() {
     label->set_max_width_chars(46);
     label->get_style_context()->add_class("mono");
   }
+  // A 64-bit word is two rows of nibbles, so 800px can show every bit.
+  bin_.set_ellipsize(Pango::ELLIPSIZE_NONE);
+  bin_.set_line_wrap(true);
+  bin_.set_max_width_chars(48);
+  bin_.set_justify(Gtk::JUSTIFY_LEFT);
   auto* bases = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 1));
   bases->pack_start(hex_, Gtk::PACK_SHRINK);
   bases->pack_start(dec_, Gtk::PACK_SHRINK);
@@ -458,10 +494,17 @@ void MainWindow::wire() {
     set_status("Copied " + text.substr(0, std::min<Glib::ustring::size_type>(text.size(), 48)));
   });
   tape_view_.signal_scrub.connect([this](int index, const Glib::ustring& text) {
+    if (!scrub_saved_) {
+      push_undo();
+      scrub_saved_ = true;
+    }
     tape_.set_line(index, text);
     recalc();
   });
-  tape_view_.signal_scrub_done.connect([this] { save_tape(); });
+  tape_view_.signal_scrub_done.connect([this] {
+    scrub_saved_ = false;
+    save_tape();
+  });
 }
 
 void MainWindow::load_session() {
@@ -504,7 +547,7 @@ void MainWindow::refresh_preview() {
   const Options opt = current_options();
   const std::string text = entry_.get_text();
   Environment env = editing_ >= 0 ? env_before(editing_) : tape_.env;
-  ParseOutput parsed = engine_.parse(text);
+  ParseOutput parsed = engine_.parse(text, current_options());
   EvalOutput ev = engine_.preview(text, env, opt);
   preview_ = ev.value;
   const bool incomplete = parsed.incomplete || ev.incomplete || trim_copy(text).empty();
@@ -592,7 +635,7 @@ void MainWindow::update_programmer(const Value& value) {
   hex_.set_text("HEX  " + view.hex);
   dec_.set_text("DEC  " + view.dec);
   oct_.set_text("OCT  " + view.oct);
-  bin_.set_text("BIN  " + view.bin);
+  bin_.set_text("BIN  " + wrap_bin_groups(view.bin));
   for (int i = 0; i < static_cast<int>(view.bits.size()) && i < static_cast<int>(bit_btns_.size()); ++i) {
     bit_btns_[static_cast<std::size_t>(i)]->set_label(view.bits[static_cast<std::size_t>(i)] ? "1" : "0");
   }
@@ -672,15 +715,16 @@ void MainWindow::on_action(const Glib::ustring& action) {
       set_status("Memory is empty");
       return;
     }
-    insert_text(memory_.format(settings_.fraction, settings_.digits));
+    insert_text(memory_.edit_text(settings_.fraction, settings_.digits));
   }
 }
 
 void MainWindow::commit_entry() {
   if (editing_ >= 0) {
     std::string text = entry_.get_text();
-    if (settings_.faceplate == 2) text = canonicalize_bare_hex(text);
+    if (settings_.faceplate == 2) text = canonicalize_input(text, settings_.prog_base);
     tape_.set_line(editing_, text);
+    edit_saved_ = false;
     editing_ = -1;
     tape_view_.set_editing(-1);
     updating_ = true;
@@ -694,7 +738,8 @@ void MainWindow::commit_entry() {
   }
   std::string text = trim_copy(entry_.get_text());
   if (text.empty()) return;
-  if (settings_.faceplate == 2) text = canonicalize_bare_hex(text);
+  if (settings_.faceplate == 2) text = canonicalize_input(text, settings_.prog_base);
+  push_undo();
   tape_.add_line(text);
   updating_ = true;
   entry_.set_text("");
@@ -708,6 +753,9 @@ void MainWindow::begin_edit(int index) {
   if (index < 0 || index >= static_cast<int>(tape_.lines.size())) return;
   editing_ = index;
   edit_original_ = tape_.lines[static_cast<std::size_t>(index)].input;
+  const auto undo_before = undo_.size();
+  push_undo();
+  edit_saved_ = undo_.size() != undo_before;
   updating_ = true;
   entry_.set_text(edit_original_);
   entry_.set_position(static_cast<int>(edit_original_.size()));
@@ -721,6 +769,8 @@ void MainWindow::begin_edit(int index) {
 void MainWindow::cancel_edit() {
   if (editing_ < 0) return;
   tape_.set_line(editing_, edit_original_);
+  if (edit_saved_ && !undo_.empty()) undo_.pop_back();
+  edit_saved_ = false;
   editing_ = -1;
   tape_view_.set_editing(-1);
   updating_ = true;
@@ -773,6 +823,7 @@ void MainWindow::clear_tape() {
     dlg.add_button("_Clear", Gtk::RESPONSE_OK);
     if (dlg.run() != Gtk::RESPONSE_OK) return;
   }
+  push_undo();
   editing_ = -1;
   tape_.clear();
   recalc();
@@ -785,6 +836,7 @@ void MainWindow::open_tape() {
   dlg.add_button("_Open", Gtk::RESPONSE_ACCEPT);
   if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
   try {
+    push_undo();
     tape_.deserialize(Glib::file_get_contents(dlg.get_filename()));
     editing_ = -1;
     recalc();
@@ -810,39 +862,45 @@ void MainWindow::save_tape_as() {
   }
 }
 
+void MainWindow::draw_tape_page(const Glib::RefPtr<Gtk::PrintContext>& ctx, int page, const PagePlan& plan) {
+  auto cr = ctx->get_cairo_context();
+  auto layout = create_pango_layout("");
+  layout->set_font_description(Pango::FontDescription("DejaVu Sans Mono 10"));
+  const double width = std::max(120.0, ctx->get_width() - 80.0);
+  layout->set_width(static_cast<int>(width * PANGO_SCALE));
+  layout->set_ellipsize(Pango::ELLIPSIZE_END);
+  cr->set_source_rgb(0.1, 0.1, 0.1);
+  layout->set_text("Lunduke Calculator");
+  cr->move_to(40, 36);
+  layout->show_in_cairo_context(cr);
+  double y = plan.top;
+  const int begin = page * plan.lines_per_page;
+  const int end = std::min(begin + plan.lines_per_page, static_cast<int>(tape_.lines.size()));
+  for (int i = begin; i < end; ++i) {
+    if (y + plan.row > ctx->get_height() - plan.bottom) break;
+    const TapeLine& line = tape_.lines[static_cast<std::size_t>(i)];
+    layout->set_text(line.input);
+    cr->move_to(40, y);
+    layout->show_in_cairo_context(cr);
+    const std::string result = line.error.empty() ? line.result.edit_text(settings_.fraction, settings_.digits)
+                                                  : line.error;
+    layout->set_text("    = " + result);
+    cr->move_to(40, y + 14);
+    layout->show_in_cairo_context(cr);
+    y += plan.row;
+  }
+}
+
 void MainWindow::print_tape() {
   auto op = Gtk::PrintOperation::create();
   op->set_job_name("Lunduke Calculator tape");
-  const int per = 36;
-  const int pages = std::max(1, (static_cast<int>(tape_.lines.size()) + per - 1) / per);
-  op->signal_begin_print().connect([op, pages](const Glib::RefPtr<Gtk::PrintContext>&) {
-    op->set_n_pages(pages);
+  auto plan = std::make_shared<PagePlan>();
+  op->signal_begin_print().connect([op, plan, this](const Glib::RefPtr<Gtk::PrintContext>& ctx) {
+    *plan = plan_pages(static_cast<int>(tape_.lines.size()), ctx->get_height());
+    op->set_n_pages(plan->pages);
   });
-  op->signal_draw_page().connect([this, per](const Glib::RefPtr<Gtk::PrintContext>& ctx, int page) {
-    auto cr = ctx->get_cairo_context();
-    auto layout = create_pango_layout("");
-    Pango::FontDescription font("DejaVu Sans Mono 10");
-    layout->set_font_description(font);
-    cr->set_source_rgb(0.1, 0.1, 0.1);
-    layout->set_text("Lunduke Calculator");
-    cr->move_to(40, 36);
-    layout->show_in_cairo_context(cr);
-    double y = 58;
-    const int begin = page * per;
-    const int end = std::min(begin + per, static_cast<int>(tape_.lines.size()));
-    for (int i = begin; i < end; ++i) {
-      const TapeLine& line = tape_.lines[static_cast<std::size_t>(i)];
-      layout->set_text(line.input);
-      cr->move_to(40, y);
-      layout->show_in_cairo_context(cr);
-      y += 14;
-      const std::string result = line.error.empty() ? line.result.format(settings_.fraction, settings_.digits)
-                                                    : line.error;
-      layout->set_text("    = " + result);
-      cr->move_to(40, y);
-      layout->show_in_cairo_context(cr);
-      y += 18;
-    }
+  op->signal_draw_page().connect([this, plan](const Glib::RefPtr<Gtk::PrintContext>& ctx, int page) {
+    draw_tape_page(ctx, page, *plan);
   });
   op->run(Gtk::PRINT_OPERATION_ACTION_PRINT_DIALOG, *this);
 }
@@ -851,35 +909,13 @@ void MainWindow::export_pdf(const std::string& path) {
   auto op = Gtk::PrintOperation::create();
   op->set_export_filename(path);
   op->set_job_name("Lunduke Calculator tape");
-  const int per = 36;
-  const int pages = std::max(1, (static_cast<int>(tape_.lines.size()) + per - 1) / per);
-  op->signal_begin_print().connect([op, pages](const Glib::RefPtr<Gtk::PrintContext>&) {
-    op->set_n_pages(pages);
+  auto plan = std::make_shared<PagePlan>();
+  op->signal_begin_print().connect([op, plan, this](const Glib::RefPtr<Gtk::PrintContext>& ctx) {
+    *plan = plan_pages(static_cast<int>(tape_.lines.size()), ctx->get_height());
+    op->set_n_pages(plan->pages);
   });
-  op->signal_draw_page().connect([this, per](const Glib::RefPtr<Gtk::PrintContext>& ctx, int page) {
-    auto cr = ctx->get_cairo_context();
-    auto layout = create_pango_layout("");
-    layout->set_font_description(Pango::FontDescription("DejaVu Sans Mono 10"));
-    double y = 36;
-    layout->set_text("Lunduke Calculator");
-    cr->move_to(40, y);
-    layout->show_in_cairo_context(cr);
-    y = 58;
-    const int begin = page * per;
-    const int end = std::min(begin + per, static_cast<int>(tape_.lines.size()));
-    for (int i = begin; i < end; ++i) {
-      const TapeLine& line = tape_.lines[static_cast<std::size_t>(i)];
-      layout->set_text(line.input);
-      cr->move_to(40, y);
-      layout->show_in_cairo_context(cr);
-      y += 14;
-      const std::string result = line.error.empty() ? line.result.format(settings_.fraction, settings_.digits)
-                                                    : line.error;
-      layout->set_text("    = " + result);
-      cr->move_to(40, y);
-      layout->show_in_cairo_context(cr);
-      y += 18;
-    }
+  op->signal_draw_page().connect([this, plan](const Glib::RefPtr<Gtk::PrintContext>& ctx, int page) {
+    draw_tape_page(ctx, page, *plan);
   });
   try {
     op->run(Gtk::PRINT_OPERATION_ACTION_EXPORT, *this);
@@ -929,8 +965,100 @@ void MainWindow::show_about() {
                    "No network, no accounts, and no telemetry.");
   dlg.set_license_type(Gtk::LICENSE_GPL_3_0);
   dlg.set_authors({"LCOS <lcos@lunduke.com>"});
-  dlg.set_logo_icon_name(LC_APP_ID);
+  std::vector<std::string> paths = {
+      "data/icons/hicolor/128x128/apps/org.lunduke.Calculator.png",
+      "/usr/share/icons/hicolor/128x128/apps/org.lunduke.Calculator.png",
+  };
+  char exe[4096];
+  const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+  if (n > 0) {
+    exe[n] = '\0';
+    std::string dir(exe);
+    const auto slash = dir.rfind('/');
+    if (slash != std::string::npos) dir.resize(slash);
+    paths.insert(paths.begin(), dir + "/../data/icons/hicolor/128x128/apps/org.lunduke.Calculator.png");
+    paths.insert(paths.begin(), dir + "/../../data/icons/hicolor/128x128/apps/org.lunduke.Calculator.png");
+  }
+  for (const std::string& path : paths) {
+    if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) continue;
+    try {
+      dlg.set_logo(Gdk::Pixbuf::create_from_file(path));
+      break;
+    } catch (const Glib::Error&) {
+    }
+  }
   dlg.run();
+}
+
+TapeMemento MainWindow::capture_tape() const {
+  TapeMemento m;
+  m.lines.reserve(tape_.lines.size());
+  for (const TapeLine& line : tape_.lines) m.lines.push_back(line.input);
+  return m;
+}
+
+void MainWindow::update_history_menu() {
+  if (mi_undo_) mi_undo_->set_sensitive(!undo_.empty());
+  if (mi_redo_) mi_redo_->set_sensitive(!redo_.empty());
+}
+
+void MainWindow::push_undo() {
+  if (history_lock_) return;
+  TapeMemento now = capture_tape();
+  if (!undo_.empty() && undo_.back().lines == now.lines) return;
+  undo_.push_back(std::move(now));
+  if (undo_.size() > 100) undo_.erase(undo_.begin());
+  redo_.clear();
+  update_history_menu();
+}
+
+void MainWindow::restore_tape(const TapeMemento& m) {
+  history_lock_ = true;
+  editing_ = -1;
+  edit_saved_ = false;
+  tape_view_.set_editing(-1);
+  tape_.clear();
+  for (const std::string& line : m.lines) tape_.add_line(line);
+  updating_ = true;
+  entry_.set_text("");
+  updating_ = false;
+  recalc();
+  save_tape();
+  history_lock_ = false;
+  update_history_menu();
+  set_status(undo_.empty() ? "Nothing to undo" : "Tape restored");
+}
+
+void MainWindow::undo_tape() {
+  if (undo_.empty()) return;
+  redo_.push_back(capture_tape());
+  TapeMemento m = undo_.back();
+  undo_.pop_back();
+  restore_tape(m);
+  set_status("Undone");
+}
+
+void MainWindow::redo_tape() {
+  if (redo_.empty()) return;
+  undo_.push_back(capture_tape());
+  TapeMemento m = redo_.back();
+  redo_.pop_back();
+  restore_tape(m);
+  set_status("Redone");
+}
+
+void MainWindow::copy_result_or_selection() {
+  int start = 0;
+  int end = 0;
+  if (entry_.get_selection_bounds(start, end)) {
+    entry_.copy_clipboard();
+    set_status("Copied the selection");
+    return;
+  }
+  if (preview_.ok() && !trim_copy(entry_.get_text()).empty()) {
+    Gtk::Clipboard::get()->set_text(preview_.edit_text(settings_.fraction, settings_.digits));
+    set_status("Copied the current result");
+  }
 }
 
 void MainWindow::show_examples() {

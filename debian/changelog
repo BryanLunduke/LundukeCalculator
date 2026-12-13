@@ -1,3 +1,11 @@
+lunduke-calculator (1.1.0-2) unstable; urgency=medium
+
+  * Fix the QA findings: exact trig near pi, ISO dates, programmer
+    wrap and bases, calendar years and months, copy/paste, print
+    pagination, and the paper-tape undo stack.
+
+ -- LCOS <lcos@lunduke.com>  Sun, 13 Dec 2026 18:00:00 +0000
+
 lunduke-calculator (1.1.0-1) unstable; urgency=medium
 
   * Initial release of Lunduke Calculator for LCOS.

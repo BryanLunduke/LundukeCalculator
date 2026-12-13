@@ -115,9 +115,12 @@ Box paren(const Glib::RefPtr<Pango::Layout>& layout, Box inner, double px) {
 
 Box layout_node(const Glib::RefPtr<Pango::Layout>& layout, const Node* n, double px, int parent_prec);
 
-Box maybe_paren(const Glib::RefPtr<Pango::Layout>& layout, const Node* n, double px, int parent_prec) {
+Box maybe_paren(const Glib::RefPtr<Pango::Layout>& layout, const Node* n, double px, int parent_prec,
+                bool paren_equal = false) {
   Box inner = layout_node(layout, n, px, parent_prec);
-  if (n && precedence(n) < parent_prec) {
+  if (!n) return inner;
+  const int child = precedence(n);
+  if (child < parent_prec || (paren_equal && child <= parent_prec && child < 10)) {
     return paren(layout, std::move(inner), px);
   }
   return inner;
@@ -169,7 +172,8 @@ Box layout_node(const Glib::RefPtr<Pango::Layout>& layout, const Node* n, double
         return frac_of(std::move(num), std::move(den));
       }
       if (n->text == "^") {
-        Box base = maybe_paren(layout, n->kids[0].get(), px, 4);
+        // ^ is right-associative, so (2^3)^2 needs parentheses and 2^3^2 does not.
+        Box base = maybe_paren(layout, n->kids[0].get(), px, 4, true);
         Box exp = layout_node(layout, n->kids[1].get(), px * 0.72, 4);
         return sup_of(std::move(base), std::move(exp));
       }
@@ -181,7 +185,7 @@ Box layout_node(const Glib::RefPtr<Pango::Layout>& layout, const Node* n, double
       else op = " " + n->text + " ";
       int prec = precedence(n);
       Box left = maybe_paren(layout, n->kids[0].get(), px, n->text == "-" ? prec + 1 : prec);
-      Box right = maybe_paren(layout, n->kids[1].get(), px, prec);
+      Box right = maybe_paren(layout, n->kids[1].get(), px, prec, n->text == "-");
       (void)parent_prec;
       return row_of({std::move(left), text_box(layout, op, px), std::move(right)});
     }

@@ -5,10 +5,13 @@
 
 #include "eval.hpp"
 #include "keypad.hpp"
+#include "pagelayout.hpp"
 #include "pretty.hpp"
 #include "settings.hpp"
 #include "tape.hpp"
 #include "tapeview.hpp"
+
+#include <gtkmm/menuitem.h>
 
 #include <gtkmm/box.h>
 #include <gtkmm/checkbutton.h>
@@ -26,12 +29,17 @@
 #include <gtkmm/statusbar.h>
 #include <gtkmm/toggletoolbutton.h>
 #include <gtkmm/toolbar.h>
+#include <gtkmm/printcontext.h>
 #include <gtkmm/window.h>
 
 #include <string>
 #include <vector>
 
 namespace lc {
+
+struct TapeMemento {
+  std::vector<std::string> lines;
+};
 
 class MainWindow : public Gtk::Window {
  public:
@@ -67,8 +75,16 @@ class MainWindow : public Gtk::Window {
   void open_tape();
   void save_tape_as();
   void print_tape();
+  void draw_tape_page(const Glib::RefPtr<Gtk::PrintContext>& ctx, int page, const PagePlan& plan);
   Options current_options() const;
   Environment env_before(int index) const;
+  void copy_result_or_selection();
+  void push_undo();
+  void undo_tape();
+  void redo_tape();
+  void restore_tape(const TapeMemento& memento);
+  TapeMemento capture_tape() const;
+  void update_history_menu();
 
   gint64 started_us_ = 0;
   bool self_test_ = false;
@@ -129,6 +145,13 @@ class MainWindow : public Gtk::Window {
   Gtk::RadioMenuItem* mi_prog_ = nullptr;
   Gtk::CheckMenuItem* mi_toolbar_ = nullptr;
   Gtk::CheckMenuItem* mi_fraction_ = nullptr;
+  Gtk::MenuItem* mi_undo_ = nullptr;
+  Gtk::MenuItem* mi_redo_ = nullptr;
+  std::vector<TapeMemento> undo_;
+  std::vector<TapeMemento> redo_;
+  bool history_lock_ = false;
+  bool edit_saved_ = false;
+  bool scrub_saved_ = false;
 };
 
 }  // namespace lc

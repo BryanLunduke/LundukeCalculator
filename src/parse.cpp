@@ -135,7 +135,7 @@ mpq_class parse_prefixed(const std::string& digits, int base) {
   return q_from_mpz(z);
 }
 
-LexOut lex(const std::string& in) {
+LexOut lex(const std::string& in, int input_base = 10) {
   LexOut out;
   const int n = static_cast<int>(in.size());
   int i = 0;
@@ -198,7 +198,11 @@ LexOut lex(const std::string& in) {
           i += 2;
           continue;
         }
-        if (c2 == 0xD7) {  // ×
+      }
+      // × is U+00D7 (UTF-8 C3 97) and ÷ is U+00F7 (UTF-8 C3 B7).
+      if (c == 0xC3 && i + 1 < n) {
+        const unsigned char c2 = static_cast<unsigned char>(in[static_cast<std::size_t>(i + 1)]);
+        if (c2 == 0x97) {
           Token t;
           t.kind = Token::Kind::Star;
           t.text = "*";
@@ -208,7 +212,7 @@ LexOut lex(const std::string& in) {
           i += 2;
           continue;
         }
-        if (c2 == 0xF7) {  // ÷
+        if (c2 == 0xB7) {
           Token t;
           t.kind = Token::Kind::Slash;
           t.text = "/";
@@ -291,8 +295,8 @@ LexOut lex(const std::string& in) {
         while (j < n && std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(j)]))) {
           ++j;
         }
-        if (j - i == 4 && j + 5 < n && in[static_cast<std::size_t>(j)] == '-' &&
-            std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(j + 1)]))) {
+        if (j - i == 4 && j < n && in[static_cast<std::size_t>(j)] == '-' &&
+            j + 1 < n && std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(j + 1)]))) {
           int k = j + 1;
           while (k < n && std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(k)]))) {
             ++k;
@@ -321,6 +325,34 @@ LexOut lex(const std::string& in) {
             }
           }
         }
+      }
+
+      if ((input_base == 2 || input_base == 8 || input_base == 16) && std::isdigit(c)) {
+        if (hex_val(static_cast<char>(c)) >= input_base) {
+          throw Fail("That digit doesn't fit this base");
+        }
+        int j = i;
+        while (j < n) {
+          const int hv = hex_val(in[static_cast<std::size_t>(j)]);
+          if (hv < 0 || hv >= input_base) break;
+          ++j;
+        }
+        if (j < n && in[static_cast<std::size_t>(j)] == '.') {
+          const char* kind = input_base == 16 ? "Hexadecimal" : input_base == 8 ? "Octal" : "Binary";
+          throw Fail(std::string(kind) + " numbers are whole numbers");
+        }
+        if (j < n && std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(j)]))) {
+          throw Fail("That digit doesn't fit this base");
+        }
+        Token t;
+        t.kind = Token::Kind::Num;
+        t.text = in.substr(static_cast<std::size_t>(begin), static_cast<std::size_t>(j - begin));
+        t.number = parse_prefixed(t.text, input_base);
+        t.begin = begin;
+        t.end = j;
+        push(std::move(t));
+        i = j;
+        continue;
       }
 
       if (std::isdigit(c) || (c == '.' && i + 1 < n &&
@@ -372,9 +404,47 @@ LexOut lex(const std::string& in) {
         while (j < n && is_ident_cont(static_cast<unsigned char>(in[static_cast<std::size_t>(j)]))) {
           ++j;
         }
+        const std::string word = in.substr(static_cast<std::size_t>(begin), static_cast<std::size_t>(j - begin));
+        if (input_base == 16) {
+          bool hex = !word.empty();
+          for (char ch : word) {
+            if (hex_val(ch) < 0) hex = false;
+          }
+          if (hex) {
+            Token t;
+            t.kind = Token::Kind::Num;
+            t.text = word;
+            t.number = parse_prefixed(word, 16);
+            t.begin = begin;
+            t.end = j;
+            push(std::move(t));
+            i = j;
+            continue;
+          }
+        }
+        int split = 0;
+        if (!known_unit(word)) {
+          for (int len = static_cast<int>(word.size()) - 1; len >= 1; --len) {
+            if (!std::isdigit(static_cast<unsigned char>(word[static_cast<std::size_t>(len)]))) continue;
+            if (known_unit(word.substr(0, static_cast<std::size_t>(len)))) {
+              split = len;
+              break;
+            }
+          }
+        }
+        if (split > 0) {
+          Token t;
+          t.kind = Token::Kind::Id;
+          t.text = word.substr(0, static_cast<std::size_t>(split));
+          t.begin = begin;
+          t.end = begin + split;
+          push(std::move(t));
+          i = begin + split;
+          continue;
+        }
         Token t;
         t.kind = Token::Kind::Id;
-        t.text = in.substr(static_cast<std::size_t>(begin), static_cast<std::size_t>(j - begin));
+        t.text = word;
         t.begin = begin;
         t.end = j;
         push(std::move(t));
@@ -794,16 +864,6 @@ struct Parser {
         }
         break;
       }
-      if (at(Token::Kind::LPar)) {
-        auto rhs = parse_primary();
-        e = make_bin("*", std::move(e), std::move(rhs), true);
-        continue;
-      }
-      if (at(Token::Kind::Id) && !is_unit_token(pos) && !keyword_id()) {
-        auto rhs = parse_primary();
-        e = make_bin("*", std::move(e), std::move(rhs), true);
-        continue;
-      }
       break;
     }
     return e;
@@ -850,19 +910,34 @@ struct Parser {
     return e;
   }
 
+  bool implicit_term() const {
+    if (at(Token::Kind::LPar)) return true;
+    return at(Token::Kind::Id) && !keyword_id() && !is_unit_token(pos);
+  }
+
   std::unique_ptr<Node> parse_product() {
     auto e = parse_unary();
-    while (at(Token::Kind::Star) || at(Token::Kind::Slash) || id_is("of") || id_is("mod")) {
-      std::string op = "*";
-      if (at(Token::Kind::Slash)) op = "/";
+    while (true) {
+      std::string op;
+      bool implicit = false;
+      if (at(Token::Kind::Star)) op = "*";
+      else if (at(Token::Kind::Slash)) op = "/";
       else if (id_is("of")) op = "of";
       else if (id_is("mod")) op = "mod";
-      advance();
-      if (at(Token::Kind::End)) {
-        fail("Expression is incomplete", true);
+      else if (implicit_term()) {
+        op = "*";
+        implicit = true;
+      } else {
+        break;
+      }
+      if (!implicit) {
+        advance();
+        if (at(Token::Kind::End)) {
+          fail("Expression is incomplete", true);
+        }
       }
       auto rhs = parse_unary();
-      e = make_bin(op, std::move(e), std::move(rhs));
+      e = make_bin(op, std::move(e), std::move(rhs), implicit);
     }
     return e;
   }
@@ -1009,13 +1084,16 @@ std::string fixed_places(const mpq_class& q, int frac) {
 
 }  // namespace
 
-ParseOutput parse_expression(const std::string& input) {
+ParseOutput parse_expression(const std::string& input, int input_base) {
   ParseOutput out;
+  if (input_base != 2 && input_base != 8 && input_base != 10 && input_base != 16) {
+    input_base = 10;
+  }
   if (input.size() > 100000) {
     out.error = "That input is too long to read";
     return out;
   }
-  LexOut lexed = lex(input);
+  LexOut lexed = lex(input, input_base);
   if (!lexed.error.empty()) {
     out.error = lexed.error;
     out.incomplete = lexed.incomplete;
@@ -1153,6 +1231,35 @@ std::string canonicalize_bare_hex(const std::string& input) {
       }
     }
     out.append(input, static_cast<std::size_t>(t.begin), static_cast<std::size_t>(t.end - t.begin));
+    cursor = t.end;
+  }
+  out.append(input, static_cast<std::size_t>(cursor), std::string::npos);
+  return out;
+}
+
+std::string canonicalize_input(const std::string& input, int base) {
+  if (base != 2 && base != 8 && base != 16) {
+    return canonicalize_bare_hex(input);
+  }
+  LexOut lexed = lex(input, base);
+  if (!lexed.error.empty()) return input;
+  std::string out;
+  int cursor = 0;
+  const char* prefix = base == 16 ? "0x" : base == 8 ? "0o" : "0b";
+  for (const Token& t : lexed.tokens) {
+    if (t.kind == Token::Kind::End) break;
+    out.append(input, static_cast<std::size_t>(cursor), static_cast<std::size_t>(t.begin - cursor));
+    const bool prefixed = t.text.size() >= 2 && t.text[0] == '0' &&
+                          (t.text[1] == 'x' || t.text[1] == 'X' || t.text[1] == 'o' || t.text[1] == 'O' ||
+                           t.text[1] == 'b' || t.text[1] == 'B');
+    if (t.kind == Token::Kind::Num && !prefixed) {
+      out += prefix;
+      for (char c : t.text) {
+        out.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+      }
+    } else {
+      out.append(input, static_cast<std::size_t>(t.begin), static_cast<std::size_t>(t.end - t.begin));
+    }
     cursor = t.end;
   }
   out.append(input, static_cast<std::size_t>(cursor), std::string::npos);
