@@ -74,6 +74,8 @@ class Value {
   bool try_si(mpq_class& out) const;
 
   std::string format(bool fraction, int digits) const;
+  // A form that parses back to the same value. No trailing ellipsis.
+  std::string edit_text(bool fraction, int digits) const;
 
   Dimensions dim{};
   mpq_class unit_factor;
@@ -87,6 +89,11 @@ class Value {
   bool is_day_count = false;
   bool ambiguous_meter = false;
   bool customary = false;
+  // True when this time came from hours, so a following "m" can mean minutes.
+  bool hourish = false;
+  // Pure calendar offset. calendar_months is the count (12 per year).
+  bool pure_calendar = false;
+  int calendar_months = 0;
   mpq_class meter_coef;
 
  private:

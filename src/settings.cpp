@@ -50,7 +50,11 @@ Options Settings::options() const {
   opt.word_bits = word_bits;
   opt.word_signed = word_signed;
   if (faceplate == 2) {
-    opt.bare_hex = true;
+    opt.programmer = true;
+    opt.input_base = prog_base;
+    // Letter words such as FF stay hex in decimal programmer mode.
+    // Hex mode itself reads A–F as digits, so the bare-hex path stays off.
+    opt.bare_hex = prog_base == 10;
   }
   return opt;
 }

@@ -50,12 +50,16 @@ struct NumSpan {
   int end = 0;
 };
 
-ParseOutput parse_expression(const std::string& input);
+// input_base 10 is decimal. 2, 8, and 16 read unprefixed integers in that base.
+ParseOutput parse_expression(const std::string& input, int input_base = 10);
 std::vector<NumSpan> number_spans(const std::string& input);
 std::string nudge_literal(const std::string& literal, int steps);
 std::string nudge_span(const std::string& line, NumSpan span, int steps);
 // Rewrites bare hex words (FF, DEADBEEF) to 0x form so a tape line stays
 // valid after leaving programmer mode. Assignment targets are left alone.
 std::string canonicalize_bare_hex(const std::string& input);
+// Rewrite unprefixed programmer literals to 0x/0o/0b so a saved line keeps
+// its value after leaving that base. Base 10 keeps the bare-hex rewrite.
+std::string canonicalize_input(const std::string& input, int base);
 
 }  // namespace lc

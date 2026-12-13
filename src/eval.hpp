@@ -40,7 +40,7 @@ struct WordView {
 
 class Engine {
  public:
-  ParseOutput parse(const std::string& input) const;
+  ParseOutput parse(const std::string& input, const Options& opt) const;
   EvalOutput eval_tree(const Node* node, Environment& env, const Options& opt) const;
   EvalOutput evaluate(const std::string& input, Environment& env, const Options& opt) const;
   EvalOutput preview(const std::string& input, const Environment& env, const Options& opt) const;

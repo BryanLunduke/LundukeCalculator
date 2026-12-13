@@ -21,6 +21,10 @@ struct Options {
   long max_bits = 2000000;
   int max_factorial = 10000;
   bool bare_hex = false;
+  // Programmer face: integer results wrap to word_bits, and input_base
+  // (2, 8, 10, or 16) decides how unprefixed digits are read.
+  bool programmer = false;
+  int input_base = 10;
 };
 
 }  // namespace lc

@@ -29,7 +29,7 @@ const std::vector<Row>& table() {
   static const std::vector<Row> rows = [] {
     std::vector<Row> r;
     auto add = [&](const char* name, const char* symbol, Dimensions dim, const mpq_class& factor,
-                   bool customary = false, bool ambiguous = false) {
+                   bool customary = false, bool ambiguous = false, int calendar = 0) {
       UnitInfo u;
       u.symbol = symbol;
       u.dim = dim;
@@ -38,6 +38,7 @@ const std::vector<Row>& table() {
       u.offset = 0;
       u.customary = customary;
       u.ambiguous_meter = ambiguous;
+      u.calendar = calendar;
       u.found = true;
       r.push_back(Row{name, u});
     };
@@ -156,9 +157,12 @@ const std::vector<Row>& table() {
     add("wk", "wk", T, week);
     add("week", "wk", T, week);
     add("weeks", "wk", T, week);
-    add("yr", "yr", T, year);
-    add("year", "yr", T, year);
-    add("years", "yr", T, year);
+    add("yr", "yr", T, year, false, false, 1);
+    add("year", "yr", T, year, false, false, 1);
+    add("years", "yr", T, year, false, false, 1);
+    const Dimensions none{};
+    add("month", "month", none, 1, false, false, 2);
+    add("months", "months", none, 1, false, false, 2);
 
     const mpq_class mps = 1;
     const mpq_class kmh = q_make(1000, 3600);

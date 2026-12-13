@@ -402,6 +402,9 @@ void Value::copy_from(const Value& o) {
   is_day_count = o.is_day_count;
   ambiguous_meter = o.ambiguous_meter;
   customary = o.customary;
+  hourish = o.hourish;
+  pure_calendar = o.pure_calendar;
+  calendar_months = o.calendar_months;
   meter_coef = o.meter_coef;
   if (o.real_) {
     real_.reset(new RealBuf(*o.real_));
@@ -442,6 +445,9 @@ Value& Value::operator=(Value&& o) noexcept {
     is_day_count = o.is_day_count;
     ambiguous_meter = o.ambiguous_meter;
     customary = o.customary;
+    hourish = o.hourish;
+    pure_calendar = o.pure_calendar;
+    calendar_months = o.calendar_months;
     meter_coef = std::move(o.meter_coef);
     real_ = std::move(o.real_);
     o.kind_ = Kind::Empty;
@@ -609,6 +615,102 @@ std::string Value::format(bool fraction, int digits) const {
     return with_symbol(number);
   }
   return number;
+}
+
+namespace {
+
+bool den_only_2_and_5(mpz_class den, int& places) {
+  places = 0;
+  int twos = 0;
+  int fives = 0;
+  if (den <= 0) return false;
+  while (den % 2 == 0) {
+    den /= 2;
+    ++twos;
+  }
+  while (den % 5 == 0) {
+    den /= 5;
+    ++fives;
+  }
+  if (den != 1) return false;
+  places = twos > fives ? twos : fives;
+  return true;
+}
+
+std::string exact_literal(const mpq_class& q_in) {
+  mpq_class q = q_in;
+  q.canonicalize();
+  if (mpz_cmp_ui(q.get_den_mpz_t(), 1) == 0) {
+    mpz_class n;
+    mpz_set(n.get_mpz_t(), q.get_num_mpz_t());
+    return n.get_str();
+  }
+  int places = 0;
+  mpz_class den;
+  mpz_set(den.get_mpz_t(), q.get_den_mpz_t());
+  if (den_only_2_and_5(den, places) && places <= 100) {
+    const bool neg = q < 0;
+    mpq_class mag = neg ? mpq_class(-q) : q;
+    mpz_class scale;
+    mpz_ui_pow_ui(scale.get_mpz_t(), 10, static_cast<unsigned long>(places));
+    mpq_class scaled = mag * mpq_class(scale);
+    scaled.canonicalize();
+    mpz_class digits;
+    mpz_set(digits.get_mpz_t(), scaled.get_num_mpz_t());
+    std::string s = digits.get_str();
+    if (static_cast<int>(s.size()) <= places) {
+      s = std::string(static_cast<std::size_t>(places + 1 - static_cast<int>(s.size())), '0') + s;
+    }
+    std::string out = s.substr(0, s.size() - static_cast<std::size_t>(places));
+    out.push_back('.');
+    out += s.substr(s.size() - static_cast<std::size_t>(places));
+    if (neg) out = "-" + out;
+    return out;
+  }
+  const bool neg = q < 0;
+  mpz_class num;
+  mpz_set(num.get_mpz_t(), q.get_num_mpz_t());
+  if (neg) num = -num;
+  mpz_class d;
+  mpz_set(d.get_mpz_t(), q.get_den_mpz_t());
+  std::string out = num.get_str() + "/" + d.get_str();
+  if (neg) out = "-" + out;
+  return out;
+}
+
+}  // namespace
+
+std::string Value::edit_text(bool fraction, int digits) const {
+  if (kind_ != Kind::Rational && kind_ != Kind::Real) {
+    return format(fraction, digits);
+  }
+  if (kind_ == Kind::Real || is_date || is_day_count) {
+    return format(fraction, digits);
+  }
+  const std::string shown = format(fraction, digits);
+  if (shown.find("…") == std::string::npos) {
+    return shown;
+  }
+  if (is_percent) {
+    mpq_class pct = q_ * 100;
+    pct.canonicalize();
+    return exact_literal(pct) + "%";
+  }
+  mpq_class coef;
+  if (!try_shown(coef)) {
+    return exact_literal(q_);
+  }
+  const std::string lit = exact_literal(coef);
+  if (!unit_symbol.empty()) {
+    return lit + " " + unit_symbol;
+  }
+  if (dim.time_only()) {
+    return exact_literal(q_) + " s";
+  }
+  if (customary && dim.length_only()) {
+    return exact_literal(q_ / q_make(127, 5000)) + " in";
+  }
+  return lit;
 }
 
 }  // namespace lc

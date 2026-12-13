@@ -18,6 +18,9 @@ struct UnitInfo {
   bool ambiguous_meter = false;
   bool customary = false;
   bool found = false;
+  // 0 none, 1 calendar year, 2 calendar month. Years also keep a
+  // seconds factor so "1 yr in d" still works.
+  int calendar = 0;
 };
 
 const UnitInfo* lookup_unit(const std::string& name);
