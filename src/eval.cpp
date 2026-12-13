@@ -1,0 +1,1620 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#include "eval.hpp"
+
+#include "date.hpp"
+#include "fail.hpp"
+#include "text.hpp"
+#include "units.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <ctime>
+#include <string>
+
+namespace lc {
+
+namespace {
+
+std::string too_big() {
+  return "That's too big to compute";
+}
+
+mpfr_prec_t prec_for(int digits) {
+  if (digits < 1) digits = 1;
+  if (digits > 1000000) digits = 1000000;
+  const double bits = static_cast<double>(digits) * 3.321928094887362 + 80.0;
+  return static_cast<mpfr_prec_t>(bits);
+}
+
+int clamp_bits(int bits) {
+  if (bits < 1) return 1;
+  if (bits > 64) return 64;
+  return bits;
+}
+
+bool den1(const mpq_class& q) {
+  return mpz_cmp_ui(q.get_den_mpz_t(), 1) == 0;
+}
+
+bool fits_long(const mpq_class& q, long& out) {
+  if (!den1(q) || !mpz_fits_slong_p(q.get_num_mpz_t())) return false;
+  out = mpz_get_si(q.get_num_mpz_t());
+  return true;
+}
+
+mpz_class z_copy(mpz_srcptr p) {
+  mpz_class z;
+  mpz_set(z.get_mpz_t(), p);
+  return z;
+}
+
+mpq_class q_from_z(const mpz_class& z) {
+  mpz_class one;
+  mpz_set_ui(one.get_mpz_t(), 1);
+  mpq_class q(z, one);
+  q.canonicalize();
+  return q;
+}
+
+bool is_zero_q(const mpq_class& q) {
+  return mpz_cmp_ui(q.get_num_mpz_t(), 0) == 0;
+}
+
+bool value_is_zero(const Value& v) {
+  if (v.is_rational()) return is_zero_q(v.q());
+  if (v.is_real() && v.real_ptr()) return mpfr_zero_p(v.real_ptr()) != 0;
+  return false;
+}
+
+std::unique_ptr<RealBuf> as_real(const Value& v, int digits) {
+  mpfr_prec_t prec = prec_for(digits);
+  if (v.is_real() && v.real_ptr()) {
+    prec = std::max(prec, mpfr_get_prec(v.real_ptr()));
+  }
+  auto r = std::make_unique<RealBuf>(prec);
+  if (v.is_rational()) {
+    mpfr_set_q(r->x, v.q().get_mpq_t(), MPFR_RNDN);
+  } else if (v.real_ptr()) {
+    mpfr_set(r->x, v.real_ptr(), MPFR_RNDN);
+  }
+  return r;
+}
+
+bool snap_integer(mpfr_srcptr x, mpq_class& out) {
+  if (!mpfr_number_p(x)) return false;
+  if (mpfr_zero_p(x)) {
+    out = 0;
+    return true;
+  }
+  mpfr_t nearest;
+  mpfr_t diff;
+  mpfr_t tol;
+  mpfr_init2(nearest, mpfr_get_prec(x));
+  mpfr_init2(diff, mpfr_get_prec(x));
+  mpfr_init2(tol, 64);
+  mpfr_round(nearest, x);
+  mpfr_sub(diff, x, nearest, MPFR_RNDN);
+  mpfr_abs(diff, diff, MPFR_RNDN);
+  const long e = mpfr_get_exp(x);
+  const long p = static_cast<long>(mpfr_get_prec(x));
+  mpfr_set_ui_2exp(tol, 1, e - p + 12, MPFR_RNDN);
+  const bool close = mpfr_cmp(diff, tol) <= 0;
+  if (close) {
+    mpz_t z;
+    mpz_init(z);
+    mpfr_get_z(z, nearest, MPFR_RNDN);
+    out = q_from_z(z_copy(z));
+    mpz_clear(z);
+  }
+  mpfr_clear(nearest);
+  mpfr_clear(diff);
+  mpfr_clear(tol);
+  return close;
+}
+
+Value from_real_snapped(std::unique_ptr<RealBuf> real) {
+  mpq_class snapped;
+  if (snap_integer(real->x, snapped)) {
+    return Value::rational(snapped);
+  }
+  return Value::real(std::move(real));
+}
+
+mpq_class pow_q(const mpq_class& base, long exp) {
+  if (exp == 0) return q_make(1, 1);
+  const bool neg = exp < 0;
+  unsigned long e = static_cast<unsigned long>(neg ? -exp : exp);
+  mpz_class nb;
+  mpz_class db;
+  mpz_pow_ui(nb.get_mpz_t(), base.get_num_mpz_t(), e);
+  mpz_pow_ui(db.get_mpz_t(), base.get_den_mpz_t(), e);
+  mpq_class r(nb, db);
+  r.canonicalize();
+  if (neg) {
+    if (is_zero_q(r)) {
+      throw Fail("Division by zero");
+    }
+    r = q_make(1, 1) / r;
+    r.canonicalize();
+  }
+  return r;
+}
+
+bool sqrt_mpz(const mpz_class& n, mpz_class& root) {
+  if (n < 0) return false;
+  mpz_sqrt(root.get_mpz_t(), n.get_mpz_t());
+  return root * root == n;
+}
+
+bool exact_sqrt_q(const mpq_class& q, mpq_class& out) {
+  if (q < 0) return false;
+  mpz_class nr;
+  mpz_class dr;
+  if (!sqrt_mpz(z_copy(q.get_num_mpz_t()), nr)) return false;
+  if (!sqrt_mpz(z_copy(q.get_den_mpz_t()), dr)) return false;
+  out = mpq_class(nr, dr);
+  out.canonicalize();
+  return true;
+}
+
+long estimate_bits(const mpq_class& q, long exp) {
+  if (exp < 0) exp = -exp;
+  const long nb = static_cast<long>(mpz_sizeinbase(q.get_num_mpz_t(), 2));
+  const long db = static_cast<long>(mpz_sizeinbase(q.get_den_mpz_t(), 2));
+  return (nb + db) * exp;
+}
+
+void today_ymd(const Options& opt, int& y, int& m, int& d) {
+  if (opt.today_y > 0) {
+    y = opt.today_y;
+    m = opt.today_m;
+    d = opt.today_d;
+    return;
+  }
+  const std::time_t now = std::time(nullptr);
+  std::tm tm{};
+  localtime_r(&now, &tm);
+  y = tm.tm_year + 1900;
+  m = tm.tm_mon + 1;
+  d = tm.tm_mday;
+}
+
+bool hex_word(const std::string& s) {
+  if (s.empty()) return false;
+  bool letter = false;
+  for (char c : s) {
+    const bool dig = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F');
+    if (!dig) return false;
+    if ((c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) letter = true;
+  }
+  return letter;
+}
+
+struct Resolved {
+  UnitInfo info;
+  std::string symbol;
+  bool plain_atom = false;
+};
+
+Resolved resolve_unit(const UNode& n) {
+  if (n.type == UNode::Type::Atom) {
+    const UnitInfo* u = lookup_unit(n.name);
+    if (!u) {
+      throw Fail("Unknown unit '" + n.name + "'");
+    }
+    if (u->temperature && n.exp != 1) {
+      throw Fail("Can't raise a temperature to a power");
+    }
+    Resolved r;
+    r.info = *u;
+    r.symbol = n.symbol.empty() ? u->symbol : n.symbol;
+    r.plain_atom = n.exp == 1;
+    if (n.exp != 1) {
+      r.info.factor = pow_q(u->factor, n.exp);
+      r.info.dim = u->dim * n.exp;
+      r.info.offset = 0;
+      r.info.temperature = false;
+      r.info.ambiguous_meter = false;
+      r.info.customary = false;
+      r.plain_atom = false;
+    }
+    return r;
+  }
+  if (n.kids.size() != 2) {
+    throw Fail("That unit is incomplete");
+  }
+  Resolved left = resolve_unit(n.kids[0]);
+  Resolved right = resolve_unit(n.kids[1]);
+  if (left.info.temperature || right.info.temperature) {
+    throw Fail("Can't combine temperatures into a compound unit");
+  }
+  Resolved r;
+  r.symbol = n.symbol;
+  r.info.found = true;
+  r.info.symbol = n.symbol;
+  r.plain_atom = false;
+  if (n.type == UNode::Type::Mul) {
+    r.info.factor = left.info.factor * right.info.factor;
+    r.info.dim = left.info.dim + right.info.dim;
+  } else {
+    if (is_zero_q(right.info.factor)) {
+      throw Fail("Division by zero");
+    }
+    r.info.factor = left.info.factor / right.info.factor;
+    r.info.dim = left.info.dim - right.info.dim;
+  }
+  r.info.factor.canonicalize();
+  return r;
+}
+
+Value apply_resolved(const Value& coef, const Resolved& ru, const Options& opt) {
+  if (!coef.ok()) return coef;
+  if (coef.is_date || coef.is_day_count || coef.is_percent || coef.affine || coef.temp_delta ||
+      !coef.dim.none()) {
+    return Value::error("Put the unit right after a plain number");
+  }
+  const std::string symbol = ru.symbol.empty() ? ru.info.symbol : ru.symbol;
+  if (ru.info.temperature) {
+    if (coef.is_rational()) {
+      Value v = Value::rational(coef.q() * ru.info.factor + ru.info.offset);
+      v.affine = true;
+      v.dim.K = 1;
+      v.unit_factor = ru.info.factor;
+      v.unit_offset = ru.info.offset;
+      v.unit_symbol = symbol;
+      return v;
+    }
+    auto real = as_real(coef, opt.digits);
+    mpfr_mul_q(real->x, real->x, ru.info.factor.get_mpq_t(), MPFR_RNDN);
+    mpfr_add_q(real->x, real->x, ru.info.offset.get_mpq_t(), MPFR_RNDN);
+    Value v = Value::real(std::move(real));
+    v.affine = true;
+    v.dim.K = 1;
+    v.unit_factor = ru.info.factor;
+    v.unit_offset = ru.info.offset;
+    v.unit_symbol = symbol;
+    return v;
+  }
+  Value v;
+  if (coef.is_rational()) {
+    v = Value::rational(coef.q() * ru.info.factor);
+    if (ru.plain_atom && ru.info.ambiguous_meter) {
+      v.ambiguous_meter = true;
+      v.meter_coef = coef.q();
+    }
+  } else {
+    auto real = as_real(coef, opt.digits);
+    mpfr_mul_q(real->x, real->x, ru.info.factor.get_mpq_t(), MPFR_RNDN);
+    v = Value::real(std::move(real));
+  }
+  v.dim = ru.info.dim;
+  v.unit_factor = ru.info.factor;
+  v.unit_offset = 0;
+  v.unit_symbol = symbol;
+  v.customary = ru.plain_atom && ru.info.customary;
+  return v;
+}
+
+Value convert_resolved(const Value& v, const Resolved& ru) {
+  if (!v.ok()) return v;
+  const std::string symbol = ru.symbol.empty() ? ru.info.symbol : ru.symbol;
+  if (ru.info.temperature || v.affine) {
+    if (!(ru.info.temperature && v.affine)) {
+      const std::string from = dimension_name(v.dim, v.affine, v.temp_delta);
+      return Value::error("Can't convert " + from + " to temperature");
+    }
+    Value r = v;
+    r.unit_symbol = symbol;
+    r.unit_factor = ru.info.factor;
+    r.unit_offset = ru.info.offset;
+    r.unit_locked = true;
+    r.ambiguous_meter = false;
+    r.customary = false;
+    r.temp_delta = false;
+    return r;
+  }
+  if (v.temp_delta) {
+    return Value::error("Can't convert a temperature difference that way");
+  }
+  if (v.is_date || v.is_day_count || v.is_percent) {
+    return Value::error("Can't convert that to " + symbol);
+  }
+  if (v.dim != ru.info.dim) {
+    return Value::error("Can't convert " + dimension_name(v.dim, false, false) + " to " +
+                        dimension_name(ru.info.dim, false, false));
+  }
+  Value r = v;
+  r.unit_symbol = symbol;
+  r.unit_factor = ru.info.factor;
+  r.unit_offset = 0;
+  r.unit_locked = true;
+  r.ambiguous_meter = false;
+  r.customary = false;
+  return r;
+}
+
+void as_minutes(Value& m) {
+  if (!m.is_rational()) return;
+  const mpq_class coef = m.meter_coef;
+  m = Value::rational(coef * 60);
+  m.dim.T = 1;
+  m.unit_factor = 60;
+  m.unit_symbol = "min";
+  m.ambiguous_meter = false;
+  m.customary = false;
+}
+
+void reinterpret_minutes(Value& m, const Value& other) {
+  if (!m.ambiguous_meter || !m.is_rational()) return;
+  if (other.ambiguous_meter) return;
+  if (!other.dim.time_only() || other.affine) return;
+  as_minutes(m);
+}
+
+Value add_mag(const Value& a, const Value& b, const Options& opt) {
+  if (a.is_rational() && b.is_rational()) {
+    return Value::rational(a.q() + b.q());
+  }
+  auto ar = as_real(a, opt.digits);
+  auto br = as_real(b, opt.digits);
+  mpfr_prec_t prec = std::max(mpfr_get_prec(ar->x), mpfr_get_prec(br->x));
+  auto out = std::make_unique<RealBuf>(prec);
+  mpfr_add(out->x, ar->x, br->x, MPFR_RNDN);
+  return Value::real(std::move(out));
+}
+
+Value mul_mag(const Value& a, const Value& b, const Options& opt) {
+  if (a.is_rational() && b.is_rational()) {
+    return Value::rational(a.q() * b.q());
+  }
+  auto ar = as_real(a, opt.digits);
+  auto br = as_real(b, opt.digits);
+  auto out = std::make_unique<RealBuf>(std::max(mpfr_get_prec(ar->x), mpfr_get_prec(br->x)));
+  mpfr_mul(out->x, ar->x, br->x, MPFR_RNDN);
+  return Value::real(std::move(out));
+}
+
+bool whole_shift(const Value& v, mpq_class& days, bool& whole) {
+  whole = false;
+  if (!v.ok() || !v.is_rational() || v.is_percent || v.affine || v.temp_delta) return false;
+  if (v.is_date) return false;
+  if (v.is_day_count || v.dim.none()) {
+    days = v.q();
+    whole = den1(days);
+    return true;
+  }
+  if (v.dim.time_only()) {
+    days = v.q() / 86400;
+    days.canonicalize();
+    whole = den1(days);
+    return true;
+  }
+  return false;
+}
+
+Value scale_temp(const Value& temp, const Value& scalar, const Options& opt) {
+  if (temp.is_rational() && scalar.is_rational()) {
+    if (is_zero_q(temp.unit_factor)) return Value::error("That temperature scale is broken");
+    const mpq_class display = (temp.q() - temp.unit_offset) / temp.unit_factor;
+    const mpq_class nd = display * scalar.q();
+    Value r = Value::rational(nd * temp.unit_factor + temp.unit_offset);
+    r.affine = true;
+    r.dim.K = 1;
+    r.unit_factor = temp.unit_factor;
+    r.unit_offset = temp.unit_offset;
+    r.unit_symbol = temp.unit_symbol;
+    r.unit_locked = temp.unit_locked;
+    return r;
+  }
+  auto tr = as_real(temp, opt.digits);
+  auto sc = as_real(scalar, opt.digits);
+  mpfr_sub_q(tr->x, tr->x, temp.unit_offset.get_mpq_t(), MPFR_RNDN);
+  mpfr_div_q(tr->x, tr->x, temp.unit_factor.get_mpq_t(), MPFR_RNDN);
+  mpfr_mul(tr->x, tr->x, sc->x, MPFR_RNDN);
+  mpfr_mul_q(tr->x, tr->x, temp.unit_factor.get_mpq_t(), MPFR_RNDN);
+  mpfr_add_q(tr->x, tr->x, temp.unit_offset.get_mpq_t(), MPFR_RNDN);
+  Value r = Value::real(std::move(tr));
+  r.affine = true;
+  r.dim.K = 1;
+  r.unit_factor = temp.unit_factor;
+  r.unit_offset = temp.unit_offset;
+  r.unit_symbol = temp.unit_symbol;
+  r.unit_locked = temp.unit_locked;
+  return r;
+}
+
+Value add_temp(const Value& a, const Value& b, bool subtract, const Options& opt) {
+  if (a.affine && b.dimensionless() && !b.is_date && !b.is_percent && b.is_rational()) {
+    const mpq_class delta = b.q() * a.unit_factor;
+    Value r = Value::rational(a.q() + (subtract ? -delta : delta));
+    r.affine = true;
+    r.dim.K = 1;
+    r.unit_factor = a.unit_factor;
+    r.unit_offset = a.unit_offset;
+    r.unit_symbol = a.unit_symbol;
+    r.unit_locked = a.unit_locked;
+    return r;
+  }
+  if (a.affine && b.affine && a.is_rational() && b.is_rational()) {
+    if (subtract) {
+      Value r = Value::rational(a.q() - b.q());
+      r.temp_delta = true;
+      r.dim.K = 1;
+      r.unit_factor = a.unit_factor == 0 ? q_make(1, 1) : a.unit_factor;
+      r.unit_offset = 0;
+      r.unit_symbol = a.unit_symbol;
+      return r;
+    }
+    const mpq_class b_delta = b.q() - b.unit_offset;
+    Value r = Value::rational(a.q() + b_delta);
+    r.affine = true;
+    r.dim.K = 1;
+    r.unit_factor = a.unit_factor;
+    r.unit_offset = a.unit_offset;
+    r.unit_symbol = a.unit_symbol;
+    r.unit_locked = a.unit_locked;
+    return r;
+  }
+  if (a.affine && b.temp_delta && a.is_rational() && b.is_rational()) {
+    Value r = Value::rational(a.q() + (subtract ? -b.q() : b.q()));
+    r.affine = true;
+    r.dim.K = 1;
+    r.unit_factor = a.unit_factor;
+    r.unit_offset = a.unit_offset;
+    r.unit_symbol = a.unit_symbol;
+    return r;
+  }
+  (void)opt;
+  return Value::error(subtract ? "Can't subtract those temperatures" : "Can't add those temperatures");
+}
+
+std::string symbol_pow(const std::string& symbol, long exp) {
+  if (symbol.empty() || exp == 1) return symbol;
+  if (exp == 2 && symbol.find('^') == std::string::npos) return symbol + "^2";
+  if (exp == 3 && symbol.find('^') == std::string::npos) return symbol + "^3";
+  return symbol + "^" + std::to_string(exp);
+}
+
+bool take_integer(const Value& v, mpz_class& out, std::string& err) {
+  if (!v.ok()) {
+    err = v.error();
+    return false;
+  }
+  if (v.affine || v.temp_delta || v.is_date || v.is_day_count || v.is_percent || !v.dim.none()) {
+    err = "Bitwise operations need a plain integer";
+    return false;
+  }
+  if (!v.is_rational() || !den1(v.q())) {
+    err = "Bitwise operations need a whole number";
+    return false;
+  }
+  out = z_copy(v.q().get_num_mpz_t());
+  return true;
+}
+
+mpz_class bit_mask(int bits) {
+  mpz_class m;
+  mpz_ui_pow_ui(m.get_mpz_t(), 2, static_cast<unsigned long>(bits));
+  m -= 1;
+  return m;
+}
+
+mpz_class to_pattern(const mpz_class& n, int bits) {
+  mpz_class mod;
+  mpz_ui_pow_ui(mod.get_mpz_t(), 2, static_cast<unsigned long>(bits));
+  mpz_class r;
+  mpz_mod(r.get_mpz_t(), n.get_mpz_t(), mod.get_mpz_t());
+  return r;
+}
+
+mpz_class from_pattern(const mpz_class& pattern, int bits, bool signed_mode) {
+  if (!signed_mode) return pattern;
+  mpz_class half;
+  mpz_ui_pow_ui(half.get_mpz_t(), 2, static_cast<unsigned long>(bits - 1));
+  if (pattern >= half) {
+    mpz_class mod;
+    mpz_ui_pow_ui(mod.get_mpz_t(), 2, static_cast<unsigned long>(bits));
+    return pattern - mod;
+  }
+  return pattern;
+}
+
+Value finish_bits(const mpz_class& pattern, int bits, bool signed_mode) {
+  return Value::rational(q_from_z(from_pattern(pattern, bits, signed_mode)));
+}
+
+Value bit_not(const Value& v, const Options& opt) {
+  mpz_class n;
+  std::string err;
+  if (!take_integer(v, n, err)) return Value::error(err);
+  const int bits = clamp_bits(opt.word_bits);
+  mpz_class p = to_pattern(n, bits);
+  p = bit_mask(bits) ^ p;
+  return finish_bits(p, bits, opt.word_signed);
+}
+
+Value bit_bin(const Value& a, const Value& b, const Options& opt, char op) {
+  mpz_class na;
+  mpz_class nb;
+  std::string err;
+  if (!take_integer(a, na, err)) return Value::error(err);
+  if (!take_integer(b, nb, err)) return Value::error(err);
+  const int bits = clamp_bits(opt.word_bits);
+  mpz_class pa = to_pattern(na, bits);
+  mpz_class pb = to_pattern(nb, bits);
+  mpz_class pr;
+  if (op == '&') mpz_and(pr.get_mpz_t(), pa.get_mpz_t(), pb.get_mpz_t());
+  else if (op == '|') mpz_ior(pr.get_mpz_t(), pa.get_mpz_t(), pb.get_mpz_t());
+  else mpz_xor(pr.get_mpz_t(), pa.get_mpz_t(), pb.get_mpz_t());
+  pr = to_pattern(pr, bits);
+  return finish_bits(pr, bits, opt.word_signed);
+}
+
+Value bit_shift(const Value& a, const Value& b, const Options& opt, bool right) {
+  mpz_class na;
+  std::string err;
+  if (!take_integer(a, na, err)) return Value::error(err);
+  if (!b.is_rational() || !den1(b.q())) return Value::error("Shift by a whole number of bits");
+  if (!mpz_fits_slong_p(b.q().get_num_mpz_t())) return Value::error(too_big());
+  const long count = mpz_get_si(b.q().get_num_mpz_t());
+  if (count < 0) return Value::error("Shift by a negative count isn't supported");
+  const int bits = clamp_bits(opt.word_bits);
+  mpz_class p = to_pattern(na, bits);
+  const mpz_class half_cut = bit_mask(bits) ^ (bit_mask(bits) >> 1);
+  const bool neg = opt.word_signed && mpz_tstbit(p.get_mpz_t(), bits - 1) != 0;
+  (void)half_cut;
+  if (count >= bits) {
+    p = (right && neg) ? bit_mask(bits) : mpz_class(0);
+  } else if (!right) {
+    mpz_mul_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
+    p = to_pattern(p, bits);
+  } else if (!neg) {
+    mpz_fdiv_q_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
+  } else {
+    mpz_fdiv_q_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
+    mpz_class low;
+    mpz_ui_pow_ui(low.get_mpz_t(), 2, static_cast<unsigned long>(bits - count));
+    low -= 1;
+    mpz_class high = bit_mask(bits) ^ low;
+    p |= high;
+    p = to_pattern(p, bits);
+  }
+  return finish_bits(p, bits, opt.word_signed);
+}
+
+Value make_pi(const Options& opt) {
+  auto r = std::make_unique<RealBuf>(prec_for(opt.digits));
+  mpfr_const_pi(r->x, MPFR_RNDN);
+  return Value::real(std::move(r));
+}
+
+Value make_e(const Options& opt) {
+  auto r = std::make_unique<RealBuf>(prec_for(opt.digits));
+  mpfr_set_ui(r->x, 1, MPFR_RNDN);
+  mpfr_exp(r->x, r->x, MPFR_RNDN);
+  return Value::real(std::move(r));
+}
+
+bool exact_log10(const mpq_class& q, long& out) {
+  if (q <= 0) return false;
+  mpz_class num = z_copy(q.get_num_mpz_t());
+  mpz_class den = z_copy(q.get_den_mpz_t());
+  auto strip = [](mpz_class& n, unsigned p) {
+    int c = 0;
+    while (n != 0 && mpz_divisible_ui_p(n.get_mpz_t(), p)) {
+      mpz_divexact_ui(n.get_mpz_t(), n.get_mpz_t(), p);
+      ++c;
+    }
+    return c;
+  };
+  const int e2 = strip(num, 2) - strip(den, 2);
+  const int e5 = strip(num, 5) - strip(den, 5);
+  if (num == 1 && den == 1 && e2 == e5) {
+    out = e2;
+    return true;
+  }
+  return false;
+}
+
+enum class ExactKind { No, Yes, Undef };
+
+ExactKind sin_exact(const mpq_class& deg, mpq_class& out) {
+  long a = 0;
+  if (!fits_long(deg, a)) return ExactKind::No;
+  a %= 360;
+  if (a < 0) a += 360;
+  switch (a) {
+    case 0:
+    case 180: out = 0; return ExactKind::Yes;
+    case 30:
+    case 150: out = q_make(1, 2); return ExactKind::Yes;
+    case 90: out = 1; return ExactKind::Yes;
+    case 210:
+    case 330: out = q_make(-1, 2); return ExactKind::Yes;
+    case 270: out = -1; return ExactKind::Yes;
+    default: return ExactKind::No;
+  }
+}
+
+ExactKind cos_exact(const mpq_class& deg, mpq_class& out) {
+  long a = 0;
+  if (!fits_long(deg, a)) return ExactKind::No;
+  a %= 360;
+  if (a < 0) a += 360;
+  switch (a) {
+    case 0: out = 1; return ExactKind::Yes;
+    case 60:
+    case 300: out = q_make(1, 2); return ExactKind::Yes;
+    case 90:
+    case 270: out = 0; return ExactKind::Yes;
+    case 120:
+    case 240: out = q_make(-1, 2); return ExactKind::Yes;
+    case 180: out = -1; return ExactKind::Yes;
+    default: return ExactKind::No;
+  }
+}
+
+ExactKind tan_exact(const mpq_class& deg, mpq_class& out) {
+  long a = 0;
+  if (!fits_long(deg, a)) return ExactKind::No;
+  a %= 180;
+  if (a < 0) a += 180;
+  switch (a) {
+    case 0: out = 0; return ExactKind::Yes;
+    case 45: out = 1; return ExactKind::Yes;
+    case 90: return ExactKind::Undef;
+    case 135: out = -1; return ExactKind::Yes;
+    default: return ExactKind::No;
+  }
+}
+
+}  // namespace
+
+Value add_values(const Value& aa, const Value& bb, const Options& opt) {
+  Value a = aa;
+  Value b = bb;
+  if (!a.ok()) return a;
+  if (!b.ok()) return b;
+  reinterpret_minutes(a, b);
+  reinterpret_minutes(b, a);
+
+  if (b.is_percent && !a.is_percent) {
+    Value ratio = b;
+    ratio.is_percent = false;
+    Value factor = add_values(Value::rational(1), ratio, opt);
+    if (!factor.ok()) return factor;
+    return mul_values(a, factor, opt);
+  }
+  if (a.is_percent && b.is_percent && a.is_rational() && b.is_rational()) {
+    Value r = Value::rational(a.q() + b.q());
+    r.is_percent = true;
+    return r;
+  }
+  if (a.is_percent) a.is_percent = false;
+  if (b.is_percent) b.is_percent = false;
+
+  if (a.is_date && b.is_date) {
+    return Value::error("Can't add two dates. Subtract them to count the days.");
+  }
+  if (a.is_date || b.is_date) {
+    const Value& date = a.is_date ? a : b;
+    const Value& other = a.is_date ? b : a;
+    mpq_class days;
+    bool whole = false;
+    if (!whole_shift(other, days, whole)) {
+      return Value::error("Add a number of days to a date");
+    }
+    if (!whole) return Value::error("Adding a time to a date needs a whole number of days");
+    Value r = Value::rational(date.q() + days);
+    r.is_date = true;
+    return r;
+  }
+
+  if (a.affine || b.affine || a.temp_delta || b.temp_delta) {
+    if (b.affine && !a.affine && a.dimensionless()) {
+      return add_temp(b, a, false, opt);
+    }
+    return add_temp(a, b, false, opt);
+  }
+
+  if (a.dim != b.dim) {
+    return Value::error("Can't add " + dimension_name(a.dim, a.affine, a.temp_delta) + " and " +
+                        dimension_name(b.dim, b.affine, b.temp_delta));
+  }
+
+  Value r = add_mag(a, b, opt);
+  r.dim = a.dim;
+  r.ambiguous_meter = false;
+  if (a.dim.time_only()) {
+    r.unit_symbol.clear();
+    r.unit_factor = 1;
+    r.unit_offset = 0;
+    r.unit_locked = false;
+    r.customary = false;
+    return r;
+  }
+  if (a.customary && b.customary && a.dim.length_only()) {
+    r.customary = true;
+    r.unit_symbol.clear();
+    r.unit_factor = 1;
+    r.unit_offset = 0;
+    r.unit_locked = false;
+    return r;
+  }
+  if (!a.unit_symbol.empty()) {
+    r.unit_symbol = a.unit_symbol;
+    r.unit_factor = a.unit_factor;
+    r.unit_offset = a.unit_offset;
+  } else {
+    r.unit_symbol = b.unit_symbol;
+    r.unit_factor = b.unit_factor;
+    r.unit_offset = b.unit_offset;
+  }
+  r.unit_locked = false;
+  r.customary = false;
+  if (r.dim.none()) {
+    r.unit_symbol.clear();
+    r.unit_factor = 1;
+    r.unit_offset = 0;
+  }
+  return r;
+}
+
+Value sub_values(const Value& aa, const Value& bb, const Options& opt) {
+  Value a = aa;
+  Value b = bb;
+  if (!a.ok()) return a;
+  if (!b.ok()) return b;
+  reinterpret_minutes(a, b);
+  reinterpret_minutes(b, a);
+
+  if (b.is_percent && !a.is_percent) {
+    Value ratio = b;
+    ratio.is_percent = false;
+    Value factor = sub_values(Value::rational(1), ratio, opt);
+    if (!factor.ok()) return factor;
+    return mul_values(a, factor, opt);
+  }
+  if (a.is_percent) a.is_percent = false;
+  if (b.is_percent) b.is_percent = false;
+
+  if (a.is_date && b.is_date) {
+    Value r = Value::rational(a.q() - b.q());
+    r.is_day_count = true;
+    return r;
+  }
+  if (a.is_date) {
+    mpq_class days;
+    bool whole = false;
+    if (!whole_shift(b, days, whole)) return Value::error("Subtract a number of days from a date");
+    if (!whole) return Value::error("Subtracting a time from a date needs a whole number of days");
+    Value r = Value::rational(a.q() - days);
+    r.is_date = true;
+    return r;
+  }
+
+  if (a.affine || b.affine || a.temp_delta || b.temp_delta) {
+    return add_temp(a, b, true, opt);
+  }
+  if (a.dim != b.dim) {
+    return Value::error("Can't subtract " + dimension_name(b.dim, false, false) + " from " +
+                        dimension_name(a.dim, false, false));
+  }
+  Value neg = b;
+  if (neg.is_rational()) neg = Value::rational(-neg.q());
+  else if (neg.is_real()) {
+    auto real = as_real(neg, opt.digits);
+    mpfr_neg(real->x, real->x, MPFR_RNDN);
+    Value nv = Value::real(std::move(real));
+    nv.dim = b.dim;
+    nv.unit_factor = b.unit_factor;
+    nv.unit_offset = b.unit_offset;
+    nv.unit_symbol = b.unit_symbol;
+    nv.customary = b.customary;
+    neg = nv;
+  }
+  neg.dim = b.dim;
+  neg.unit_factor = b.unit_factor;
+  neg.unit_symbol = b.unit_symbol;
+  neg.unit_offset = b.unit_offset;
+  neg.customary = b.customary;
+  neg.ambiguous_meter = false;
+  return add_values(a, neg, opt);
+}
+
+Value mul_values(const Value& aa, const Value& bb, const Options& opt) {
+  Value a = aa;
+  Value b = bb;
+  if (!a.ok()) return a;
+  if (!b.ok()) return b;
+  if (a.is_percent && a.is_rational()) {
+    a = Value::rational(a.q());
+  }
+  if (b.is_percent && b.is_rational()) {
+    b = Value::rational(b.q());
+  }
+  a.is_percent = false;
+  b.is_percent = false;
+  if (a.is_date || b.is_date) return Value::error("Can't multiply a date");
+  if ((a.affine && !b.dimensionless()) || (b.affine && !a.dimensionless())) {
+    return Value::error("Can't multiply temperatures");
+  }
+  if (a.affine && b.dimensionless()) return scale_temp(a, b, opt);
+  if (b.affine && a.dimensionless()) return scale_temp(b, a, opt);
+
+  Value r = mul_mag(a, b, opt);
+  r.dim = a.dim + b.dim;
+  r.ambiguous_meter = false;
+  r.customary = false;
+  r.unit_locked = false;
+  r.unit_offset = 0;
+  if (r.dim.none()) {
+    r.unit_factor = 1;
+    r.unit_symbol.clear();
+    return r;
+  }
+  if (!a.dim.none() && b.dim.none()) {
+    r.unit_factor = a.unit_factor;
+    r.unit_symbol = a.unit_symbol;
+  } else if (a.dim.none() && !b.dim.none()) {
+    r.unit_factor = b.unit_factor;
+    r.unit_symbol = b.unit_symbol;
+  } else {
+    r.unit_factor = a.unit_factor * b.unit_factor;
+    r.unit_factor.canonicalize();
+    if (!a.unit_symbol.empty() && a.unit_symbol == b.unit_symbol) {
+      r.unit_symbol = a.unit_symbol + "^2";
+    } else if (!a.unit_symbol.empty() && !b.unit_symbol.empty()) {
+      r.unit_symbol = a.unit_symbol + "*" + b.unit_symbol;
+    } else {
+      r.unit_symbol = a.unit_symbol + b.unit_symbol;
+    }
+  }
+  return r;
+}
+
+Value div_values(const Value& a, const Value& b, const Options& opt) {
+  if (!a.ok()) return a;
+  if (!b.ok()) return b;
+  if (value_is_zero(b)) return Value::error("Division by zero");
+  if (a.is_date || b.is_date) return Value::error("Can't divide a date");
+  if (a.affine || b.affine) {
+    if (a.affine && b.dimensionless() && !b.is_percent && b.is_rational() && !is_zero_q(b.q())) {
+      Value inv = Value::rational(q_make(1, 1) / b.q());
+      return scale_temp(a, inv, opt);
+    }
+    return Value::error("Can't divide temperatures");
+  }
+  Value r;
+  if (a.is_rational() && b.is_rational()) {
+    r = Value::rational(a.q() / b.q());
+  } else {
+    auto ar = as_real(a, opt.digits);
+    auto br = as_real(b, opt.digits);
+    mpfr_div(ar->x, ar->x, br->x, MPFR_RNDN);
+    r = Value::real(std::move(ar));
+  }
+  r.dim = a.dim - b.dim;
+  r.ambiguous_meter = false;
+  r.customary = false;
+  r.unit_locked = false;
+  r.unit_offset = 0;
+  if (r.dim.none()) {
+    r.unit_factor = 1;
+    r.unit_symbol.clear();
+    return r;
+  }
+  mpq_class bf = b.unit_factor == 0 ? q_make(1, 1) : b.unit_factor;
+  mpq_class af = a.unit_factor == 0 ? q_make(1, 1) : a.unit_factor;
+  if (b.dim.none()) {
+    r.unit_factor = af;
+    r.unit_symbol = a.unit_symbol;
+  } else if (a.dim.none()) {
+    r.unit_factor = q_make(1, 1) / bf;
+    r.unit_factor.canonicalize();
+    r.unit_symbol = b.unit_symbol.empty() ? std::string() : "1/" + b.unit_symbol;
+  } else {
+    r.unit_factor = af / bf;
+    r.unit_factor.canonicalize();
+    if (!a.unit_symbol.empty() && !b.unit_symbol.empty()) {
+      r.unit_symbol = a.unit_symbol + "/" + b.unit_symbol;
+    } else if (!a.unit_symbol.empty()) {
+      r.unit_symbol = a.unit_symbol;
+    } else if (!b.unit_symbol.empty()) {
+      r.unit_symbol = "1/" + b.unit_symbol;
+    }
+  }
+  return r;
+}
+
+Value pow_values(const Value& base, const Value& exponent, const Options& opt) {
+  if (!base.ok()) return base;
+  if (!exponent.ok()) return exponent;
+  if (exponent.is_date || exponent.affine || !exponent.dim.none()) {
+    return Value::error("Exponents need to be plain numbers");
+  }
+  Value exp = exponent;
+  if (exp.is_percent && exp.is_rational()) {
+    exp = Value::rational(exp.q());
+  }
+  if (!exp.is_rational() && !exp.is_real()) return Value::error("Exponents need to be plain numbers");
+
+  if (base.affine) return Value::error("Raise the temperature's number, not the temperature itself");
+
+  long e = 0;
+  if (exp.is_rational() && fits_long(exp.q(), e)) {
+    if (e == 0) {
+      if (value_is_zero(base)) return Value::error("0^0 is undefined");
+      return Value::rational(1);
+    }
+    if (base.is_rational()) {
+      const bool tiny = base.q() == 0 || base.q() == 1 || base.q() == -1;
+      if (!tiny) {
+        const long est = estimate_bits(base.q(), e);
+        if (est > opt.max_bits || std::llabs(static_cast<long long>(e)) > 10000000LL) {
+          return Value::error(too_big());
+        }
+      }
+      try {
+        Value r = Value::rational(pow_q(base.q(), e));
+        r.dim = base.dim * static_cast<int>(e);
+        if (e < 0) {
+          // dim * negative already via operator*. If e doesn't fit int, we already rejected.
+        }
+        if (std::llabs(static_cast<long long>(e)) > 12 && !base.dim.none()) {
+          return Value::error("That unit power is too large");
+        }
+        r.dim = base.dim * static_cast<int>(e);
+        if (!base.dim.none()) {
+          r.unit_factor = pow_q(base.unit_factor == 0 ? q_make(1, 1) : base.unit_factor, e);
+          r.unit_symbol = symbol_pow(base.unit_symbol, e);
+          r.unit_offset = 0;
+        }
+        if (r.dim.none()) {
+          r.unit_symbol.clear();
+          r.unit_factor = 1;
+        }
+        return r;
+      } catch (const Fail& ex) {
+        return Value::error(ex.what());
+      }
+    }
+  }
+
+  if (base.dim.none() && base.is_rational() && exp.is_rational() && base.q() >= 0) {
+    long num = 0;
+    long den = 0;
+    if (mpz_fits_slong_p(exp.q().get_num_mpz_t()) && mpz_fits_slong_p(exp.q().get_den_mpz_t())) {
+      num = mpz_get_si(exp.q().get_num_mpz_t());
+      den = mpz_get_si(exp.q().get_den_mpz_t());
+      if (den > 0 && den <= 12 && num <= 100000 && num >= -100000) {
+        mpq_class powered;
+        try {
+          powered = pow_q(base.q(), num);
+        } catch (const Fail& ex) {
+          return Value::error(ex.what());
+        }
+        if (den == 1) return Value::rational(powered);
+        // root
+        mpz_class nr;
+        mpz_class dr;
+        bool ok_n = false;
+        bool ok_d = false;
+        if (den == 2) {
+          ok_n = sqrt_mpz(z_copy(powered.get_num_mpz_t()), nr);
+          ok_d = sqrt_mpz(z_copy(powered.get_den_mpz_t()), dr);
+        }
+        if (ok_n && ok_d) {
+          mpq_class root(nr, dr);
+          root.canonicalize();
+          return Value::rational(root);
+        }
+      }
+    }
+  }
+
+  if (base.is_rational() && base.q() < 0 && !(exp.is_rational() && den1(exp.q()))) {
+    return Value::error("This power of a negative number isn't real");
+  }
+  auto br = as_real(base, opt.digits);
+  auto er = as_real(exp, opt.digits);
+  mpfr_pow(br->x, br->x, er->x, MPFR_RNDN);
+  if (!mpfr_number_p(br->x)) return Value::error("That power isn't real");
+  return from_real_snapped(std::move(br));
+}
+
+namespace {
+
+Value factorial_of(const Value& v, const Options& opt) {
+  if (!v.ok()) return v;
+  if (!v.is_rational() || !v.dim.none() || v.is_date || v.affine) {
+    return Value::error("Factorial is for whole numbers");
+  }
+  long n = 0;
+  if (!fits_long(v.q(), n) || n < 0) return Value::error("Factorial is for whole numbers, 0 and up");
+  if (n > opt.max_factorial) {
+    return Value::error("That factorial is too big (limit is " + std::to_string(opt.max_factorial) + ")");
+  }
+  mpz_class r = 1;
+  for (long i = 2; i <= n; ++i) {
+    r *= i;
+    if (static_cast<long>(mpz_sizeinbase(r.get_mpz_t(), 2)) > opt.max_bits) {
+      return Value::error(too_big());
+    }
+  }
+  return Value::rational(q_from_z(r));
+}
+
+Value fn_sqrt(const Value& v, const Options& opt) {
+  if (!v.ok()) return v;
+  if (v.affine || v.is_date) return Value::error("Can't take the square root of that");
+  if (v.is_rational() && v.q() < 0) return Value::error("Can't take the square root of a negative number");
+  bool dims_ok = true;
+  const int exps[] = {v.dim.L, v.dim.M, v.dim.T, v.dim.K, v.dim.B};
+  for (int e : exps) {
+    if (e % 2 != 0) dims_ok = false;
+  }
+  if (!dims_ok) return Value::error("Square root needs even unit powers, like ft^2");
+  if (v.is_rational()) {
+    mpq_class root;
+    if (exact_sqrt_q(v.q(), root)) {
+      Value r = Value::rational(root);
+      r.dim = Dimensions{v.dim.L / 2, v.dim.M / 2, v.dim.T / 2, v.dim.K / 2, v.dim.B / 2};
+      mpq_class froot;
+      if (exact_sqrt_q(v.unit_factor == 0 ? q_make(1, 1) : v.unit_factor, froot)) {
+        r.unit_factor = froot;
+      } else {
+        r.unit_factor = 1;
+      }
+      if (v.unit_symbol.size() > 2 && v.unit_symbol.substr(v.unit_symbol.size() - 2) == "^2") {
+        r.unit_symbol = v.unit_symbol.substr(0, v.unit_symbol.size() - 2);
+      } else if (r.dim.none()) {
+        r.unit_symbol.clear();
+        r.unit_factor = 1;
+      }
+      return r;
+    }
+  }
+  auto real = as_real(v, opt.digits);
+  if (mpfr_sgn(real->x) < 0) return Value::error("Can't take the square root of a negative number");
+  mpfr_sqrt(real->x, real->x, MPFR_RNDN);
+  Value r = from_real_snapped(std::move(real));
+  r.dim = Dimensions{v.dim.L / 2, v.dim.M / 2, v.dim.T / 2, v.dim.K / 2, v.dim.B / 2};
+  return r;
+}
+
+Value trig(const std::string& name, const Value& arg, const Options& opt) {
+  if (!arg.ok()) return arg;
+  if (!arg.dimensionless() || arg.is_date || arg.is_percent) {
+    return Value::error(name + " wants a plain number");
+  }
+  if (opt.degrees && arg.is_rational()) {
+    mpq_class exact;
+    ExactKind kind = ExactKind::No;
+    if (name == "sin") kind = sin_exact(arg.q(), exact);
+    else if (name == "cos") kind = cos_exact(arg.q(), exact);
+    else if (name == "tan") kind = tan_exact(arg.q(), exact);
+    if (kind == ExactKind::Undef) return Value::error("Tangent is undefined there");
+    if (kind == ExactKind::Yes) return Value::rational(exact);
+  }
+  auto real = as_real(arg, opt.digits);
+  if (opt.degrees) {
+    mpfr_t pi;
+    mpfr_init2(pi, mpfr_get_prec(real->x));
+    mpfr_const_pi(pi, MPFR_RNDN);
+    mpfr_mul(real->x, real->x, pi, MPFR_RNDN);
+    mpfr_div_ui(real->x, real->x, 180, MPFR_RNDN);
+    mpfr_clear(pi);
+  }
+  if (name == "sin") mpfr_sin(real->x, real->x, MPFR_RNDN);
+  else if (name == "cos") mpfr_cos(real->x, real->x, MPFR_RNDN);
+  else {
+    if (mpfr_nan_p(real->x)) return Value::error("Tangent is undefined there");
+    mpfr_tan(real->x, real->x, MPFR_RNDN);
+    if (!mpfr_number_p(real->x)) return Value::error("Tangent is undefined there");
+  }
+  return from_real_snapped(std::move(real));
+}
+
+Value call_func(const std::string& name, const std::vector<Value>& args, const Options& opt) {
+  auto need = [&](std::size_t n) -> bool { return args.size() == n; };
+  for (const Value& a : args) {
+    if (!a.ok()) return a;
+  }
+  if (name == "sin" || name == "cos" || name == "tan") {
+    if (!need(1)) return Value::error(name + " expects one number");
+    return trig(name, args[0], opt);
+  }
+  if (name == "sqrt") {
+    if (!need(1)) return Value::error("sqrt expects one number");
+    return fn_sqrt(args[0], opt);
+  }
+  if (name == "fact" || name == "factorial") {
+    if (!need(1)) return Value::error("factorial expects one number");
+    return factorial_of(args[0], opt);
+  }
+  if (name == "abs") {
+    if (!need(1)) return Value::error("abs expects one number");
+    if (args[0].is_rational()) {
+      Value r = args[0];
+      if (r.q() < 0) r = Value::rational(-args[0].q());
+      else r = Value::rational(args[0].q());
+      r.dim = args[0].dim;
+      r.unit_factor = args[0].unit_factor;
+      r.unit_offset = args[0].unit_offset;
+      r.unit_symbol = args[0].unit_symbol;
+      r.affine = args[0].affine;
+      r.unit_locked = args[0].unit_locked;
+      if (args[0].is_percent) r.is_percent = true;
+      return r;
+    }
+    auto real = as_real(args[0], opt.digits);
+    mpfr_abs(real->x, real->x, MPFR_RNDN);
+    return Value::real(std::move(real));
+  }
+  if (name == "floor" || name == "ceil" || name == "round") {
+    if (!need(1)) return Value::error(name + " expects one number");
+    if (!args[0].dimensionless() || !args[0].is_rational()) {
+      if (args[0].is_real()) {
+        auto real = as_real(args[0], opt.digits);
+        if (name == "floor") mpfr_floor(real->x, real->x);
+        else if (name == "ceil") mpfr_ceil(real->x, real->x);
+        else mpfr_round(real->x, real->x);
+        return from_real_snapped(std::move(real));
+      }
+    }
+    if (!args[0].is_rational() || !args[0].dimensionless()) {
+      return Value::error(name + " expects a plain number");
+    }
+    mpz_class ip;
+    if (name == "floor") mpz_fdiv_q(ip.get_mpz_t(), args[0].q().get_num_mpz_t(), args[0].q().get_den_mpz_t());
+    else if (name == "ceil") mpz_cdiv_q(ip.get_mpz_t(), args[0].q().get_num_mpz_t(), args[0].q().get_den_mpz_t());
+    else {
+      mpq_class doubled = args[0].q() * 2;
+      mpz_class n;
+      mpz_fdiv_q(n.get_mpz_t(), doubled.get_num_mpz_t(), doubled.get_den_mpz_t());
+      // round half away via nearest: use mpfr-free bankers? half up:
+      mpz_class num = z_copy(args[0].q().get_num_mpz_t());
+      mpz_class den = z_copy(args[0].q().get_den_mpz_t());
+      mpz_class qot;
+      mpz_class rem;
+      mpz_tdiv_qr(qot.get_mpz_t(), rem.get_mpz_t(), num.get_mpz_t(), den.get_mpz_t());
+      if (rem < 0) rem = -rem;
+      if (rem * 2 >= den) {
+        if (args[0].q() >= 0) qot += 1;
+        else qot -= 1;
+      }
+      ip = qot;
+    }
+    return Value::rational(q_from_z(ip));
+  }
+  if (name == "ln" || name == "log" || name == "log10" || name == "log2" || name == "exp") {
+    if (!need(1)) return Value::error(name + " expects one number");
+    const Value& a = args[0];
+    if (!a.dimensionless() || a.is_date) return Value::error(name + " wants a plain number");
+    if (name == "exp") {
+      if (a.is_rational() && is_zero_q(a.q())) return Value::rational(1);
+    } else {
+      if (a.is_rational() && a.q() < 0) return Value::error("Can't take the log of a negative number");
+      if (a.is_rational() && is_zero_q(a.q())) return Value::error("Can't take the log of zero");
+      if (a.is_rational() && is_zero_q(a.q() - 1) && (name == "ln" || name == "log" || name == "log10" || name == "log2")) {
+        return Value::rational(0);
+      }
+      long p10 = 0;
+      if (a.is_rational() && (name == "log" || name == "log10") && exact_log10(a.q(), p10)) {
+        return Value::rational(p10);
+      }
+      if (a.is_rational() && name == "log2" && den1(a.q()) && a.q() > 0) {
+        mpz_class n = z_copy(a.q().get_num_mpz_t());
+        int c = 0;
+        while (n > 1 && mpz_even_p(n.get_mpz_t())) {
+          n /= 2;
+          ++c;
+        }
+        if (n == 1) return Value::rational(c);
+      }
+    }
+    auto real = as_real(a, opt.digits);
+    if (name == "ln") mpfr_log(real->x, real->x, MPFR_RNDN);
+    else if (name == "log" || name == "log10") mpfr_log10(real->x, real->x, MPFR_RNDN);
+    else if (name == "log2") mpfr_log2(real->x, real->x, MPFR_RNDN);
+    else mpfr_exp(real->x, real->x, MPFR_RNDN);
+    if (!mpfr_number_p(real->x)) return Value::error("That logarithm isn't defined");
+    return from_real_snapped(std::move(real));
+  }
+  if (name == "cbrt") {
+    if (!need(1)) return Value::error("cbrt expects one number");
+    if (args[0].is_rational() && args[0].dim.none()) {
+      mpz_class nr;
+      mpz_class dr;
+      const int neg = args[0].q() < 0;
+      mpz_class num = z_copy(args[0].q().get_num_mpz_t());
+      if (neg) num = -num;
+      mpz_class den = z_copy(args[0].q().get_den_mpz_t());
+      if (mpz_root(nr.get_mpz_t(), num.get_mpz_t(), 3) && mpz_root(dr.get_mpz_t(), den.get_mpz_t(), 3)) {
+        if (neg) nr = -nr;
+        mpq_class root(nr, dr);
+        root.canonicalize();
+        return Value::rational(root);
+      }
+    }
+    auto real = as_real(args[0], opt.digits);
+    mpfr_cbrt(real->x, real->x, MPFR_RNDN);
+    return from_real_snapped(std::move(real));
+  }
+  if (name == "asin" || name == "acos" || name == "atan") {
+    if (!need(1)) return Value::error(name + " expects one number");
+    if (!args[0].dimensionless() || !args[0].is_rational()) {
+      // fall through to mpfr below if real
+    }
+    if (args[0].is_rational()) {
+      const mpq_class q = args[0].q();
+      if (name == "atan" && is_zero_q(q)) return Value::rational(0);
+      if (name == "asin" && is_zero_q(q)) return Value::rational(0);
+      if (name == "acos" && q == 1) return Value::rational(0);
+      if (opt.degrees) {
+        if (name == "asin" && q == q_make(1, 2)) return Value::rational(30);
+        if (name == "asin" && q == 1) return Value::rational(90);
+        if (name == "asin" && q == -1) return Value::rational(-90);
+        if (name == "asin" && q == q_make(-1, 2)) return Value::rational(-30);
+        if (name == "acos" && is_zero_q(q)) return Value::rational(90);
+        if (name == "acos" && q == q_make(1, 2)) return Value::rational(60);
+        if (name == "atan" && q == 1) return Value::rational(45);
+        if (name == "atan" && q == -1) return Value::rational(-45);
+      }
+    }
+    auto real = as_real(args[0], opt.digits);
+    if (name == "asin") mpfr_asin(real->x, real->x, MPFR_RNDN);
+    else if (name == "acos") mpfr_acos(real->x, real->x, MPFR_RNDN);
+    else mpfr_atan(real->x, real->x, MPFR_RNDN);
+    if (!mpfr_number_p(real->x)) return Value::error(name + " isn't defined for that number");
+    if (opt.degrees) {
+      mpfr_t pi;
+      mpfr_init2(pi, mpfr_get_prec(real->x));
+      mpfr_const_pi(pi, MPFR_RNDN);
+      mpfr_mul_ui(real->x, real->x, 180, MPFR_RNDN);
+      mpfr_div(real->x, real->x, pi, MPFR_RNDN);
+      mpfr_clear(pi);
+    }
+    return from_real_snapped(std::move(real));
+  }
+  if (name == "sinh" || name == "cosh" || name == "tanh") {
+    if (!need(1)) return Value::error(name + " expects one number");
+    auto real = as_real(args[0], opt.digits);
+    if (name == "sinh") mpfr_sinh(real->x, real->x, MPFR_RNDN);
+    else if (name == "cosh") mpfr_cosh(real->x, real->x, MPFR_RNDN);
+    else mpfr_tanh(real->x, real->x, MPFR_RNDN);
+    return from_real_snapped(std::move(real));
+  }
+  if (name == "mod") {
+    if (!need(2)) return Value::error("mod expects two numbers");
+    if (!args[0].is_rational() || !args[1].is_rational()) return Value::error("mod expects plain numbers");
+    if (value_is_zero(args[1])) return Value::error("Division by zero");
+    if (den1(args[0].q()) && den1(args[1].q())) {
+      mpz_class r;
+      mpz_mod(r.get_mpz_t(), args[0].q().get_num_mpz_t(), args[1].q().get_num_mpz_t());
+      return Value::rational(q_from_z(r));
+    }
+    mpq_class q = args[0].q() / args[1].q();
+    mpz_class fl;
+    mpz_fdiv_q(fl.get_mpz_t(), q.get_num_mpz_t(), q.get_den_mpz_t());
+    mpq_class rem = args[0].q() - args[1].q() * q_from_z(fl);
+    rem.canonicalize();
+    return Value::rational(rem);
+  }
+  if (name == "gcd" || name == "lcm") {
+    if (!need(2)) return Value::error(name + " expects two whole numbers");
+    if (!args[0].is_rational() || !args[1].is_rational() || !den1(args[0].q()) || !den1(args[1].q())) {
+      return Value::error(name + " expects two whole numbers");
+    }
+    mpz_class r;
+    if (name == "gcd") mpz_gcd(r.get_mpz_t(), args[0].q().get_num_mpz_t(), args[1].q().get_num_mpz_t());
+    else mpz_lcm(r.get_mpz_t(), args[0].q().get_num_mpz_t(), args[1].q().get_num_mpz_t());
+    return Value::rational(q_from_z(r));
+  }
+  if (name == "min" || name == "max") {
+    if (args.size() < 2) return Value::error(name + " expects at least two numbers");
+    Value best = args[0];
+    for (std::size_t i = 1; i < args.size(); ++i) {
+      bool less = false;
+      if (best.is_rational() && args[i].is_rational()) less = args[i].q() < best.q();
+      else {
+        auto br = as_real(best, opt.digits);
+        auto ar = as_real(args[i], opt.digits);
+        less = mpfr_cmp(ar->x, br->x) < 0;
+      }
+      if (name == "min" && less) best = args[i];
+      if (name == "max" && !less && !(best.is_rational() && args[i].is_rational() && args[i].q() == best.q())) {
+        best = args[i];
+      }
+    }
+    return best;
+  }
+  if (name == "pow") {
+    if (!need(2)) return Value::error("pow expects a base and an exponent");
+    return pow_values(args[0], args[1], opt);
+  }
+  if (name == "and" || name == "or" || name == "xor") {
+    if (!need(2)) return Value::error(name + " expects two integers");
+    const char op = name == "and" ? '&' : name == "or" ? '|' : '^';
+    return bit_bin(args[0], args[1], opt, op);
+  }
+  if (name == "not") {
+    if (!need(1)) return Value::error("not expects one integer");
+    return bit_not(args[0], opt);
+  }
+  if (name == "shl" || name == "shr") {
+    if (!need(2)) return Value::error(name + " expects a value and a count");
+    return bit_shift(args[0], args[1], opt, name == "shr");
+  }
+  return Value::error("Unknown function '" + name + "'");
+}
+
+Value eval_ident(const std::string& name, const Environment& env, const Options& opt) {
+  if (ieq(name, "ans") || name == "_") {
+    if (!env.has_ans) return Value::error("No previous result yet");
+    return env.ans;
+  }
+  const auto it = env.vars.find(name);
+  if (it != env.vars.end()) return it->second;
+  if (ieq(name, "pi")) return make_pi(opt);
+  if (ieq(name, "e")) return make_e(opt);
+  if (ieq(name, "phi")) {
+    auto r = std::make_unique<RealBuf>(prec_for(opt.digits));
+    mpfr_sqrt_ui(r->x, 5, MPFR_RNDN);
+    mpfr_add_ui(r->x, r->x, 1, MPFR_RNDN);
+    mpfr_div_ui(r->x, r->x, 2, MPFR_RNDN);
+    return Value::real(std::move(r));
+  }
+  if (opt.bare_hex && hex_word(name) && !known_unit(name)) {
+    mpz_class z;
+    if (mpz_set_str(z.get_mpz_t(), name.c_str(), 16) == 0) {
+      return Value::rational(q_from_z(z));
+    }
+  }
+  const int month = month_from_name(name);
+  if (month != 0) {
+    return Value::error(std::string(month_name(month)) + " needs a day, for example Dec 25");
+  }
+  return Value::error("Unknown name '" + name + "'");
+}
+
+struct Runner {
+  Environment& env;
+  const Options& opt;
+
+  Value eval(const Node* n) {
+    if (!n) return Value::error("Nothing to evaluate");
+    switch (n->kind) {
+      case Node::Kind::Number:
+        return Value::rational(n->number);
+      case Node::Kind::Ident:
+        return eval_ident(n->text, env, opt);
+      case Node::Kind::Unary: {
+        if (n->kids.empty()) return Value::error("Incomplete expression");
+        Value v = eval(n->kids[0].get());
+        if (!v.ok()) return v;
+        if (n->text == "-") return mul_values(v, Value::rational(-1), opt);
+        if (n->text == "%") {
+          if (!v.dimensionless() || v.is_date || !v.is_rational()) {
+            return Value::error("Percent needs a plain number");
+          }
+          Value p = Value::rational(v.q() / 100);
+          p.is_percent = true;
+          return p;
+        }
+        if (n->text == "!") return factorial_of(v, opt);
+        if (n->text == "not") return bit_not(v, opt);
+        return Value::error("Unknown operator");
+      }
+      case Node::Kind::Binary: {
+        if (n->kids.size() != 2) return Value::error("Incomplete expression");
+        if (n->text == "and" || n->text == "or" || n->text == "xor" || n->text == "shl" || n->text == "shr") {
+          Value l = eval(n->kids[0].get());
+          Value r = eval(n->kids[1].get());
+          std::vector<Value> args{l, r};
+          return call_func(n->text, args, opt);
+        }
+        Value l = eval(n->kids[0].get());
+        Value r = eval(n->kids[1].get());
+        if (n->text == "+") return add_values(l, r, opt);
+        if (n->text == "-") return sub_values(l, r, opt);
+        if (n->text == "*") return mul_values(l, r, opt);
+        if (n->text == "/") return div_values(l, r, opt);
+        if (n->text == "^") return pow_values(l, r, opt);
+        if (n->text == "of") {
+          if (l.is_percent && l.is_rational()) l = Value::rational(l.q());
+          l.is_percent = false;
+          return mul_values(l, r, opt);
+        }
+        if (n->text == "mod") {
+          std::vector<Value> args{l, r};
+          return call_func("mod", args, opt);
+        }
+        return Value::error("Unknown operator");
+      }
+      case Node::Kind::Call: {
+        std::vector<Value> args;
+        args.reserve(n->kids.size());
+        for (const auto& k : n->kids) {
+          args.push_back(eval(k.get()));
+        }
+        return call_func(n->text, args, opt);
+      }
+      case Node::Kind::Unit: {
+        if (n->kids.empty()) return Value::error("Missing a number before the unit");
+        Value coef = eval(n->kids[0].get());
+        try {
+          Resolved ru = resolve_unit(n->unit);
+          return apply_resolved(coef, ru, opt);
+        } catch (const Fail& e) {
+          return Value::error(e.what());
+        }
+      }
+      case Node::Kind::Convert: {
+        if (n->kids.empty()) return Value::error("Nothing to convert");
+        Value v = eval(n->kids[0].get());
+        try {
+          Resolved ru = resolve_unit(n->unit);
+          return convert_resolved(v, ru);
+        } catch (const Fail& e) {
+          return Value::error(e.what());
+        }
+      }
+      case Node::Kind::Assign: {
+        if (n->kids.empty()) return Value::error("Expected a value after '='");
+        Value v = eval(n->kids[0].get());
+        if (!v.ok()) return v;
+        env.vars[n->text] = v;
+        return v;
+      }
+      case Node::Kind::Date: {
+        int y = 0;
+        int m = 0;
+        int d = 0;
+        if (n->today || n->tomorrow || n->yesterday) {
+          today_ymd(opt, y, m, d);
+          long day = days_from_civil(y, m, d);
+          if (n->tomorrow) ++day;
+          if (n->yesterday) --day;
+          Value v = Value::rational(day);
+          v.is_date = true;
+          return v;
+        }
+        y = n->year;
+        m = n->month;
+        d = n->day;
+        if (y == 0) {
+          int ty = 0;
+          int tm = 0;
+          int td = 0;
+          today_ymd(opt, ty, tm, td);
+          y = ty;
+        }
+        if (!valid_ymd(y, m, d)) {
+          return Value::error(std::string(month_name(m)) + " " + std::to_string(d) +
+                              (n->year ? ", " + std::to_string(y) : std::string()) + " isn't a real date");
+        }
+        Value v = Value::rational(days_from_civil(y, m, d));
+        v.is_date = true;
+        return v;
+      }
+    }
+    return Value::error("Can't evaluate that");
+  }
+};
+
+std::string grouped_bin(const std::string& bits) {
+  std::string out;
+  for (std::size_t i = 0; i < bits.size(); ++i) {
+    if (i > 0 && (bits.size() - i) % 4 == 0) out.push_back(' ');
+    out.push_back(bits[i]);
+  }
+  return out;
+}
+
+std::string upper_hex(std::string s) {
+  for (char& c : s) {
+    if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+  }
+  return s;
+}
+
+}  // namespace
+
+ParseOutput Engine::parse(const std::string& input) const {
+  return parse_expression(input);
+}
+
+EvalOutput Engine::eval_tree(const Node* node, Environment& env, const Options& opt) const {
+  EvalOutput out;
+  try {
+    Runner runner{env, opt};
+    out.value = runner.eval(node);
+  } catch (const Fail& e) {
+    out.value = Value::error(e.what());
+    out.incomplete = e.incomplete;
+  } catch (const std::bad_alloc&) {
+    out.value = Value::error("That number is too big to fit in memory");
+  } catch (const std::exception& e) {
+    out.value = Value::error(std::string("Couldn't finish that: ") + e.what());
+  }
+  return out;
+}
+
+EvalOutput Engine::evaluate(const std::string& input, Environment& env, const Options& opt) const {
+  ParseOutput parsed = parse_expression(trim_copy(input));
+  EvalOutput out;
+  if (!parsed.root) {
+    out.incomplete = parsed.incomplete;
+    out.value = Value::error(parsed.error.empty() ? "Can't parse that" : parsed.error);
+    return out;
+  }
+  return eval_tree(parsed.root.get(), env, opt);
+}
+
+EvalOutput Engine::preview(const std::string& input, const Environment& env, const Options& opt) const {
+  Environment copy = env;
+  return evaluate(input, copy, opt);
+}
+
+EvalOutput Engine::evaluate_with(const std::string& input, const Environment& env,
+                                 const std::string& name, const Value& bound,
+                                 const Options& opt) const {
+  Environment copy = env;
+  copy.vars[name] = bound;
+  return evaluate(input, copy, opt);
+}
+
+WordView word_view(const Value& value, int bits, bool signed_mode) {
+  WordView view;
+  bits = clamp_bits(bits);
+  mpz_class n;
+  std::string err;
+  if (!take_integer(value, n, err)) {
+    view.error = err.empty() ? "Not an integer" : err;
+    return view;
+  }
+  const mpz_class pattern = to_pattern(n, bits);
+  const mpz_class shown = from_pattern(pattern, bits, signed_mode);
+  const int hex_w = std::max(1, (bits + 3) / 4);
+  const int oct_w = std::max(1, (bits + 2) / 3);
+  view.ok = true;
+  view.hex = upper_hex(pattern.get_str(16));
+  if (static_cast<int>(view.hex.size()) < hex_w) {
+    view.hex = std::string(static_cast<std::size_t>(hex_w - static_cast<int>(view.hex.size())), '0') + view.hex;
+  }
+  view.oct = pattern.get_str(8);
+  if (static_cast<int>(view.oct.size()) < oct_w) {
+    view.oct = std::string(static_cast<std::size_t>(oct_w - static_cast<int>(view.oct.size())), '0') + view.oct;
+  }
+  view.dec = shown.get_str(10);
+  std::string bin = pattern.get_str(2);
+  if (static_cast<int>(bin.size()) < bits) {
+    bin = std::string(static_cast<std::size_t>(bits - static_cast<int>(bin.size())), '0') + bin;
+  }
+  view.bin = grouped_bin(bin);
+  view.bits.assign(static_cast<std::size_t>(bits), 0);
+  for (int i = 0; i < bits; ++i) {
+    view.bits[static_cast<std::size_t>(i)] = mpz_tstbit(pattern.get_mpz_t(), i) ? 1 : 0;
+  }
+  return view;
+}
+
+std::string literal_for_bits(const std::vector<int>& bits_lsb, int base, bool signed_mode) {
+  const int bits = clamp_bits(static_cast<int>(bits_lsb.size()));
+  mpz_class pattern = 0;
+  for (int i = 0; i < bits && i < static_cast<int>(bits_lsb.size()); ++i) {
+    if (bits_lsb[static_cast<std::size_t>(i)]) {
+      mpz_setbit(pattern.get_mpz_t(), static_cast<mp_bitcnt_t>(i));
+    }
+  }
+  if (base == 16) return "0x" + upper_hex(pattern.get_str(16));
+  if (base == 8) return "0o" + pattern.get_str(8);
+  if (base == 2) return "0b" + pattern.get_str(2);
+  return from_pattern(pattern, bits, signed_mode).get_str(10);
+}
+
+}  // namespace lc

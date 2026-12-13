@@ -1,0 +1,968 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#include "window.hpp"
+
+#include "parse.hpp"
+#include "text.hpp"
+#include "version.hpp"
+
+#include <gdk/gdkkeysyms.h>
+#include <glibmm/fileutils.h>
+#include <glibmm/main.h>
+#include <gtkmm/aboutdialog.h>
+#include <gtkmm/dialog.h>
+#include <gtkmm/filechooserdialog.h>
+#include <gtkmm/main.h>
+#include <gtkmm/messagedialog.h>
+#include <gtkmm/printoperation.h>
+#include <gtkmm/radiomenuitem.h>
+#include <gtkmm/scrolledwindow.h>
+#include <gtkmm/separatormenuitem.h>
+#include <gtkmm/separatortoolitem.h>
+#include <gtkmm/spinbutton.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+
+namespace lc {
+
+namespace {
+
+const char* kExamples[][2] = {
+    {"0.1 + 0.2", "Exact decimal, not binary dust"},
+    {"1/3 + 1/6", "Stays the fraction 1/2"},
+    {"2^1000", "A 302-digit integer"},
+    {"sqrt(1/2) + 2^10", "Roots and superscripts as you type"},
+    {"5 ft 11 in in cm", "Feet and inches, then centimetres"},
+    {"350 mi / 11 gal in mpg", "Fuel economy"},
+    {"100 km/h in mph", "Speed"},
+    {"2 GiB in MB", "Binary and decimal data sizes"},
+    {"32 F in C", "Temperature"},
+    {"Dec 25 - today", "Days until that date"},
+    {"3h 40m + 2h 35m", "Hours and minutes"},
+    {"15% of 84.20", "Percent of an amount"},
+    {"84.20 + 15%", "Add a percent"},
+    {"rent = 1450", "Name a line, then use it"},
+    {"sin(30)", "Exact in degree mode"},
+    {"0xFF AND 0x0F", "Programmer logic"},
+};
+
+}  // namespace
+
+MainWindow::MainWindow(gint64 started_us, bool self_test)
+    : started_us_(started_us), self_test_(self_test) {
+  set_title(LC_APP_NAME);
+  set_default_icon_name(LC_APP_ID);
+  accel_ = Gtk::AccelGroup::create();
+  add_accel_group(accel_);
+
+  load_session();
+  if (const char* geom = std::getenv("LUNDUKE_CALC_GEOMETRY")) {
+    int w = 800;
+    int h = 600;
+    if (std::sscanf(geom, "%dx%d", &w, &h) == 2) {
+      settings_.width = w;
+      settings_.height = h;
+    }
+  }
+  set_default_size(settings_.width, settings_.height);
+  set_size_request(640, 480);
+
+  build_menu();
+  build_toolbar();
+  build_programmer();
+
+  entry_.set_placeholder_text("Type a calculation and press Enter");
+  entry_.get_style_context()->add_class("calc-entry");
+  entry_.set_margin_start(6);
+  entry_.set_margin_end(6);
+  entry_.set_margin_bottom(2);
+  pretty_.set_margin_start(6);
+  pretty_.set_margin_end(6);
+  pretty_.set_margin_top(6);
+
+  stack_.add(basic_pad_, "basic");
+  stack_.add(sci_pad_, "sci");
+  stack_.add(prog_pad_, "prog");
+  stack_.set_hexpand(true);
+  stack_.set_vexpand(true);
+
+  prog_box_.set_no_show_all(true);
+  prog_box_.set_margin_start(6);
+  prog_box_.set_margin_end(6);
+  right_.pack_start(pretty_, Gtk::PACK_SHRINK);
+  right_.pack_start(entry_, Gtk::PACK_SHRINK);
+  right_.pack_start(prog_box_, Gtk::PACK_SHRINK);
+  right_.pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
+  right_.set_hexpand(true);
+
+  paned_.pack1(tape_view_, true, false);
+  paned_.pack2(right_, true, false);
+  paned_.set_position(settings_.paned);
+  paned_.set_wide_handle(false);
+
+  status_.set_xalign(0);
+  status_.set_margin_start(6);
+  status_.set_margin_end(6);
+  status_.set_margin_top(2);
+  status_.set_margin_bottom(2);
+  status_frame_.add(status_);
+  status_frame_.set_shadow_type(Gtk::SHADOW_IN);
+
+  root_.pack_start(menu_, Gtk::PACK_SHRINK);
+  root_.pack_start(toolbar_, Gtk::PACK_SHRINK);
+  root_.pack_start(paned_, Gtk::PACK_EXPAND_WIDGET);
+  root_.pack_start(status_frame_, Gtk::PACK_SHRINK);
+  add(root_);
+
+  tape_view_.bind(&tape_, &settings_);
+  wire();
+  set_face(settings_.faceplate);
+  refresh_preview();
+  tape_view_.refresh();
+
+  signal_map().connect_notify([this] {
+    set_face(settings_.faceplate);
+    if (!settings_.show_toolbar) toolbar_.hide();
+    if (!reported_) {
+      reported_ = true;
+      startup_ms_ = (g_get_monotonic_time() - started_us_) / 1000.0;
+      if (self_test_ || std::getenv("LUNDUKE_CALC_TIMING")) {
+        std::cerr << "startup_ms=" << startup_ms_ << "\n";
+      }
+    }
+    entry_.grab_focus();
+  });
+  signal_delete_event().connect([this](GdkEventAny*) {
+    save_state();
+    return false;
+  });
+
+  if (const char* face = std::getenv("LUNDUKE_CALC_FACE")) {
+    if (std::string(face) == "scientific") set_face(1);
+    else if (std::string(face) == "programmer") set_face(2);
+    else set_face(0);
+  }
+  if (const char* typed = std::getenv("LUNDUKE_CALC_ENTRY")) {
+    entry_.set_text(typed);
+  }
+}
+
+void MainWindow::build_menu() {
+  auto item = [&](const char* label, const sigc::slot<void>& slot, guint key = 0) {
+    auto* menu_item = Gtk::manage(new Gtk::MenuItem(label, true));
+    menu_item->signal_activate().connect(slot);
+    if (key != 0) {
+      menu_item->add_accelerator("activate", accel_, key, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
+    }
+    return menu_item;
+  };
+
+  auto* file_menu = Gtk::manage(new Gtk::Menu());
+  file_menu->append(*item("_New Tape", [this] { clear_tape(); }, GDK_KEY_n));
+  file_menu->append(*item("_Open…", [this] { open_tape(); }, GDK_KEY_o));
+  file_menu->append(*item("_Save", [this] { save_tape(); set_status("Tape saved"); }, GDK_KEY_s));
+  file_menu->append(*item("Save _As…", [this] { save_tape_as(); }));
+  file_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  file_menu->append(*item("_Print…", [this] { print_tape(); }, GDK_KEY_p));
+  file_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  file_menu->append(*item("_Quit", [this] { save_state(); hide(); }, GDK_KEY_q));
+  auto* file = Gtk::manage(new Gtk::MenuItem("_File", true));
+  file->set_submenu(*file_menu);
+
+  auto* edit_menu = Gtk::manage(new Gtk::Menu());
+  edit_menu->append(*item("_Copy Result", [this] {
+    if (preview_.ok()) {
+      auto clip = Gtk::Clipboard::get();
+      clip->set_text(preview_.format(settings_.fraction, settings_.digits));
+      set_status("Copied the current result");
+    }
+  }, GDK_KEY_c));
+  edit_menu->append(*item("_Paste", [this] { entry_.paste_clipboard(); }));
+  edit_menu->append(*item("Clear _Entry", [this] { cancel_edit(); entry_.set_text(""); }));
+  edit_menu->append(*item("_Delete Last Line", [this] {
+    if (!tape_.lines.empty()) {
+      tape_.remove_line(static_cast<int>(tape_.lines.size()) - 1);
+      recalc();
+      save_tape();
+    }
+  }));
+  edit_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  edit_menu->append(*item("P_references…", [this] { show_preferences(); }));
+  auto* edit = Gtk::manage(new Gtk::MenuItem("_Edit", true));
+  edit->set_submenu(*edit_menu);
+
+  auto* view_menu = Gtk::manage(new Gtk::Menu());
+  mi_toolbar_ = Gtk::manage(new Gtk::CheckMenuItem("Show _Toolbar", true));
+  mi_toolbar_->set_active(settings_.show_toolbar);
+  mi_toolbar_->signal_toggled().connect([this] {
+    if (updating_) return;
+    settings_.show_toolbar = mi_toolbar_->get_active();
+    if (settings_.show_toolbar) toolbar_.show();
+    else toolbar_.hide();
+  });
+  mi_fraction_ = Gtk::manage(new Gtk::CheckMenuItem("Show _Fractions", true));
+  mi_fraction_->set_active(settings_.fraction);
+  mi_fraction_->signal_toggled().connect([this] {
+    if (updating_) return;
+    settings_.fraction = mi_fraction_->get_active();
+    updating_ = true;
+    frac_btn_.set_active(settings_.fraction);
+    frac_btn_.set_label(settings_.fraction ? "Fraction" : "Decimal");
+    updating_ = false;
+    refresh_preview();
+    tape_view_.refresh();
+  });
+  view_menu->append(*mi_toolbar_);
+  view_menu->append(*mi_fraction_);
+  auto* view = Gtk::manage(new Gtk::MenuItem("_View", true));
+  view->set_submenu(*view_menu);
+
+  Gtk::RadioMenuItem::Group mode_group;
+  mi_basic_ = Gtk::manage(new Gtk::RadioMenuItem(mode_group, "_Basic", true));
+  mi_sci_ = Gtk::manage(new Gtk::RadioMenuItem(mode_group, "_Scientific", true));
+  mi_prog_ = Gtk::manage(new Gtk::RadioMenuItem(mode_group, "_Programmer", true));
+  mi_basic_->add_accelerator("activate", accel_, GDK_KEY_1, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
+  mi_sci_->add_accelerator("activate", accel_, GDK_KEY_2, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
+  mi_prog_->add_accelerator("activate", accel_, GDK_KEY_3, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
+  mi_basic_->signal_toggled().connect([this] {
+    if (!updating_ && mi_basic_->get_active()) set_face(0);
+  });
+  mi_sci_->signal_toggled().connect([this] {
+    if (!updating_ && mi_sci_->get_active()) set_face(1);
+  });
+  mi_prog_->signal_toggled().connect([this] {
+    if (!updating_ && mi_prog_->get_active()) set_face(2);
+  });
+  auto* mode_menu = Gtk::manage(new Gtk::Menu());
+  mode_menu->append(*mi_basic_);
+  mode_menu->append(*mi_sci_);
+  mode_menu->append(*mi_prog_);
+  auto* mode = Gtk::manage(new Gtk::MenuItem("_Mode", true));
+  mode->set_submenu(*mode_menu);
+
+  auto* help_menu = Gtk::manage(new Gtk::Menu());
+  auto* examples = Gtk::manage(new Gtk::MenuItem("_Examples", true));
+  examples->signal_activate().connect([this] { show_examples(); });
+  auto* about = Gtk::manage(new Gtk::MenuItem("_About", true));
+  about->add_accelerator("activate", accel_, GDK_KEY_F1, Gdk::ModifierType(0), Gtk::ACCEL_VISIBLE);
+  about->signal_activate().connect([this] { show_about(); });
+  help_menu->append(*examples);
+  help_menu->append(*about);
+  auto* help = Gtk::manage(new Gtk::MenuItem("_Help", true));
+  help->set_submenu(*help_menu);
+
+  menu_.append(*file);
+  menu_.append(*edit);
+  menu_.append(*view);
+  menu_.append(*mode);
+  menu_.append(*help);
+}
+
+void MainWindow::build_toolbar() {
+  toolbar_.set_toolbar_style(Gtk::TOOLBAR_TEXT);
+  toolbar_.set_icon_size(Gtk::ICON_SIZE_SMALL_TOOLBAR);
+  sci_btn_.join_group(basic_btn_);
+  prog_btn_.join_group(basic_btn_);
+  basic_btn_.signal_toggled().connect([this] {
+    if (!updating_ && basic_btn_.get_active()) set_face(0);
+  });
+  sci_btn_.signal_toggled().connect([this] {
+    if (!updating_ && sci_btn_.get_active()) set_face(1);
+  });
+  prog_btn_.signal_toggled().connect([this] {
+    if (!updating_ && prog_btn_.get_active()) set_face(2);
+  });
+  frac_btn_.set_active(settings_.fraction);
+  frac_btn_.set_label(settings_.fraction ? "Fraction" : "Decimal");
+  deg_btn_.set_active(settings_.degrees);
+  deg_btn_.set_label(settings_.degrees ? "Degrees" : "Radians");
+  frac_btn_.signal_toggled().connect([this] {
+    if (updating_) return;
+    settings_.fraction = frac_btn_.get_active();
+    frac_btn_.set_label(settings_.fraction ? "Fraction" : "Decimal");
+    updating_ = true;
+    if (mi_fraction_) mi_fraction_->set_active(settings_.fraction);
+    updating_ = false;
+    refresh_preview();
+    tape_view_.refresh();
+  });
+  deg_btn_.signal_toggled().connect([this] {
+    if (updating_) return;
+    settings_.degrees = deg_btn_.get_active();
+    deg_btn_.set_label(settings_.degrees ? "Degrees" : "Radians");
+    recalc();
+    save_state();
+  });
+  toolbar_.append(basic_btn_);
+  toolbar_.append(sci_btn_);
+  toolbar_.append(prog_btn_);
+  toolbar_.append(*Gtk::manage(new Gtk::SeparatorToolItem()));
+  toolbar_.append(frac_btn_);
+  toolbar_.append(deg_btn_);
+  if (!settings_.show_toolbar) toolbar_.set_no_show_all(true);
+}
+
+void MainWindow::build_programmer() {
+  for (Gtk::Label* label : {&hex_, &dec_, &oct_, &bin_}) {
+    label->set_xalign(0);
+    label->set_selectable(true);
+    label->set_ellipsize(Pango::ELLIPSIZE_MIDDLE);
+    label->set_max_width_chars(46);
+    label->get_style_context()->add_class("mono");
+  }
+  auto* bases = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 1));
+  bases->pack_start(hex_, Gtk::PACK_SHRINK);
+  bases->pack_start(dec_, Gtk::PACK_SHRINK);
+  bases->pack_start(oct_, Gtk::PACK_SHRINK);
+  bases->pack_start(bin_, Gtk::PACK_SHRINK);
+
+  base_dec_.join_group(base_hex_);
+  base_oct_.join_group(base_hex_);
+  base_bin_.join_group(base_hex_);
+  bits16_.join_group(bits8_);
+  bits32_.join_group(bits8_);
+  bits64_.join_group(bits8_);
+  if (settings_.prog_base == 16) base_hex_.set_active(true);
+  else if (settings_.prog_base == 8) base_oct_.set_active(true);
+  else if (settings_.prog_base == 2) base_bin_.set_active(true);
+  else base_dec_.set_active(true);
+  if (settings_.word_bits == 8) bits8_.set_active(true);
+  else if (settings_.word_bits == 16) bits16_.set_active(true);
+  else if (settings_.word_bits == 32) bits32_.set_active(true);
+  else bits64_.set_active(true);
+  signed_btn_.set_active(settings_.word_signed);
+
+  auto on_base = [this] {
+    if (updating_) return;
+    if (base_hex_.get_active()) settings_.prog_base = 16;
+    else if (base_oct_.get_active()) settings_.prog_base = 8;
+    else if (base_bin_.get_active()) settings_.prog_base = 2;
+    else settings_.prog_base = 10;
+    prog_pad_.set_input_base(settings_.prog_base);
+    update_programmer(preview_);
+  };
+  base_hex_.signal_toggled().connect(on_base);
+  base_dec_.signal_toggled().connect(on_base);
+  base_oct_.signal_toggled().connect(on_base);
+  base_bin_.signal_toggled().connect(on_base);
+
+  auto on_bits = [this] {
+    if (updating_) return;
+    if (bits8_.get_active()) settings_.word_bits = 8;
+    else if (bits16_.get_active()) settings_.word_bits = 16;
+    else if (bits32_.get_active()) settings_.word_bits = 32;
+    else settings_.word_bits = 64;
+    relayout_bits();
+    recalc();
+  };
+  bits8_.signal_toggled().connect(on_bits);
+  bits16_.signal_toggled().connect(on_bits);
+  bits32_.signal_toggled().connect(on_bits);
+  bits64_.signal_toggled().connect(on_bits);
+  signed_btn_.signal_toggled().connect([this] {
+    if (updating_) return;
+    settings_.word_signed = signed_btn_.get_active();
+    recalc();
+  });
+
+  base_row_.pack_start(base_hex_, Gtk::PACK_SHRINK);
+  base_row_.pack_start(base_dec_, Gtk::PACK_SHRINK);
+  base_row_.pack_start(base_oct_, Gtk::PACK_SHRINK);
+  base_row_.pack_start(base_bin_, Gtk::PACK_SHRINK);
+  width_row_.pack_start(*Gtk::manage(new Gtk::Label("Width")), Gtk::PACK_SHRINK);
+  width_row_.pack_start(bits8_, Gtk::PACK_SHRINK);
+  width_row_.pack_start(bits16_, Gtk::PACK_SHRINK);
+  width_row_.pack_start(bits32_, Gtk::PACK_SHRINK);
+  width_row_.pack_start(bits64_, Gtk::PACK_SHRINK);
+  width_row_.pack_start(signed_btn_, Gtk::PACK_SHRINK);
+
+  bit_grid_.set_column_spacing(1);
+  bit_grid_.set_row_spacing(0);
+  for (int i = 0; i < 64; ++i) {
+    auto* button = Gtk::manage(new Gtk::Button("0"));
+    button->get_style_context()->add_class("bit");
+    button->set_can_focus(false);
+    button->set_tooltip_text("Bit " + std::to_string(i));
+    const int bit = i;
+    button->signal_clicked().connect([this, bit] { toggle_bit(bit); });
+    bit_btns_.push_back(button);
+  }
+  relayout_bits();
+
+  prog_box_.pack_start(*bases, Gtk::PACK_SHRINK);
+  prog_box_.pack_start(base_row_, Gtk::PACK_SHRINK);
+  prog_box_.pack_start(width_row_, Gtk::PACK_SHRINK);
+  prog_box_.pack_start(bit_grid_, Gtk::PACK_SHRINK);
+  prog_pad_.set_input_base(settings_.prog_base);
+}
+
+void MainWindow::wire() {
+  auto on_insert = [this](const Glib::ustring& text) { insert_text(text); };
+  auto on_action = [this](const Glib::ustring& action) { this->on_action(action); };
+  basic_pad_.signal_insert.connect(on_insert);
+  sci_pad_.signal_insert.connect(on_insert);
+  prog_pad_.signal_insert.connect(on_insert);
+  basic_pad_.signal_action.connect(on_action);
+  sci_pad_.signal_action.connect(on_action);
+  prog_pad_.signal_action.connect(on_action);
+
+  entry_.signal_changed().connect([this] {
+    if (updating_) return;
+    if (editing_ >= 0) {
+      tape_.set_line(editing_, entry_.get_text());
+      recalc();
+    }
+    refresh_preview();
+  });
+  entry_.signal_activate().connect([this] { commit_entry(); });
+  entry_.signal_key_press_event().connect([this](GdkEventKey* event) {
+    basic_pad_.flash_key(event->keyval);
+    sci_pad_.flash_key(event->keyval);
+    prog_pad_.flash_key(event->keyval);
+    if (event->keyval == GDK_KEY_Escape) {
+      if (editing_ >= 0) cancel_edit();
+      else entry_.set_text("");
+      return true;
+    }
+    if (event->keyval == GDK_KEY_Up && !tape_.lines.empty()) {
+      if (editing_ < 0) {
+        if (!entry_.get_text().empty()) return false;
+        begin_edit(static_cast<int>(tape_.lines.size()) - 1);
+        return true;
+      }
+      if (editing_ > 0) begin_edit(editing_ - 1);
+      return true;
+    }
+    if (event->keyval == GDK_KEY_Down && editing_ >= 0) {
+      if (editing_ + 1 < static_cast<int>(tape_.lines.size())) begin_edit(editing_ + 1);
+      return true;
+    }
+    if (event->keyval == GDK_KEY_F2 && !tape_.lines.empty()) {
+      begin_edit(0);
+      return true;
+    }
+    if (event->keyval == GDK_KEY_Home && (event->state & GDK_CONTROL_MASK) && !tape_.lines.empty()) {
+      begin_edit(0);
+      return true;
+    }
+    return false;
+  });
+
+  tape_view_.signal_edit_line.connect([this](int index) { begin_edit(index); });
+  tape_view_.signal_copy.connect([this](const Glib::ustring& text) {
+    Gtk::Clipboard::get()->set_text(text);
+    set_status("Copied " + text.substr(0, std::min<Glib::ustring::size_type>(text.size(), 48)));
+  });
+  tape_view_.signal_scrub.connect([this](int index, const Glib::ustring& text) {
+    tape_.set_line(index, text);
+    recalc();
+  });
+  tape_view_.signal_scrub_done.connect([this] { save_tape(); });
+}
+
+void MainWindow::load_session() {
+  ensure_directories();
+  settings_.load();
+  const bool demo = std::getenv("LUNDUKE_CALC_DEMO") != nullptr;
+  if (!demo && Glib::file_test(tape_path(), Glib::FILE_TEST_EXISTS)) {
+    try {
+      tape_.deserialize(Glib::file_get_contents(tape_path()));
+    } catch (const Glib::Error&) {
+      tape_.clear();
+    }
+  }
+  if (demo) {
+    tape_.clear();
+    const char* lines[] = {
+        "rent = 1450", "rent * 12", "0.1 + 0.2", "1/3 + 1/6",
+        "5 ft 11 in in cm", "3h 40m + 2h 35m", "15% of 84.20", "84.20 + 15%",
+        "2^10", "100 km/h in mph"};
+    for (const char* line : lines) tape_.add_line(line);
+  }
+  recalc();
+}
+
+Options MainWindow::current_options() const {
+  Options opt = settings_.options();
+  opt.bare_hex = settings_.faceplate == 2;
+  return opt;
+}
+
+void MainWindow::recalc() {
+  // settings_.options() returns a temporary. The tape view holds a pointer to it
+  // only through bind(), which we re-bind after each options change via refresh.
+  tape_.recalculate(engine_, current_options());
+  tape_view_.refresh();
+  refresh_preview();
+}
+
+void MainWindow::refresh_preview() {
+  const Options opt = current_options();
+  const std::string text = entry_.get_text();
+  Environment env = editing_ >= 0 ? env_before(editing_) : tape_.env;
+  ParseOutput parsed = engine_.parse(text);
+  EvalOutput ev = engine_.preview(text, env, opt);
+  preview_ = ev.value;
+  const bool incomplete = parsed.incomplete || ev.incomplete || trim_copy(text).empty();
+  std::string err;
+  if (!incomplete && !ev.value.ok()) err = ev.value.error();
+  pretty_.show_input(std::move(parsed.root), ev.value, settings_.fraction, settings_.digits, incomplete,
+                     text, err);
+  if (settings_.faceplate == 2) update_programmer(ev.value);
+  refresh_status();
+}
+
+void MainWindow::refresh_status() {
+  const char* face = settings_.faceplate == 0 ? "Basic" : settings_.faceplate == 1 ? "Scientific" : "Programmer";
+  std::string text = std::string(face) + "    ";
+  text += settings_.degrees ? "Degrees" : "Radians";
+  text += settings_.fraction ? "    Fractions" : "    Decimals";
+  text += "    " + std::to_string(settings_.digits) + " digits";
+  if (memory_set_ && !(memory_.is_rational() && memory_.q() == 0)) text += "    M";
+  if (editing_ >= 0) {
+    text += "    Editing line " + std::to_string(editing_ + 1);
+  } else if (preview_.ok() && !trim_copy(entry_.get_text()).empty()) {
+    text += preview_.is_rational() ? "    Exact" : "    Approximate";
+  }
+  if (settings_.faceplate == 2) {
+    text += settings_.word_signed ? "    Signed " : "    Unsigned ";
+    text += std::to_string(settings_.word_bits) + "-bit";
+  }
+  status_.set_text(text);
+}
+
+void MainWindow::set_status(const Glib::ustring& text) {
+  status_.set_text(text);
+}
+
+void MainWindow::set_face(int face) {
+  if (face < 0 || face > 2) face = 0;
+  settings_.faceplate = face;
+  updating_ = true;
+  basic_btn_.set_active(face == 0);
+  sci_btn_.set_active(face == 1);
+  prog_btn_.set_active(face == 2);
+  if (mi_basic_) mi_basic_->set_active(face == 0);
+  if (mi_sci_) mi_sci_->set_active(face == 1);
+  if (mi_prog_) mi_prog_->set_active(face == 2);
+  updating_ = false;
+  pretty_.set_size_request(-1, face == 2 ? 44 : 78);
+  stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
+  if (face == 2) {
+    prog_box_.set_no_show_all(false);
+    prog_box_.show_all();
+    prog_box_.set_no_show_all(true);
+    relayout_bits();
+  } else {
+    prog_box_.hide();
+  }
+  refresh_preview();
+}
+
+void MainWindow::relayout_bits() {
+  for (Gtk::Button* button : bit_btns_) {
+    if (button->get_parent() == &bit_grid_) bit_grid_.remove(*button);
+  }
+  const int n = settings_.word_bits;
+  const int cols = n >= 32 ? 16 : n;
+  for (int bit = 0; bit < n && bit < static_cast<int>(bit_btns_.size()); ++bit) {
+    const int from_msb = n - 1 - bit;
+    bit_grid_.attach(*bit_btns_[static_cast<std::size_t>(bit)], from_msb % cols, from_msb / cols, 1, 1);
+    bit_btns_[static_cast<std::size_t>(bit)]->show();
+  }
+  for (int bit = n; bit < static_cast<int>(bit_btns_.size()); ++bit) {
+    bit_btns_[static_cast<std::size_t>(bit)]->hide();
+  }
+}
+
+void MainWindow::update_programmer(const Value& value) {
+  WordView view = word_view(value, settings_.word_bits, settings_.word_signed);
+  if (!view.ok) {
+    hex_.set_text("HEX  —");
+    dec_.set_text(view.error.empty() ? "DEC  —" : "DEC  " + view.error);
+    oct_.set_text("OCT  —");
+    bin_.set_text("BIN  —");
+    for (Gtk::Button* button : bit_btns_) button->set_label("0");
+    return;
+  }
+  hex_.set_text("HEX  " + view.hex);
+  dec_.set_text("DEC  " + view.dec);
+  oct_.set_text("OCT  " + view.oct);
+  bin_.set_text("BIN  " + view.bin);
+  for (int i = 0; i < static_cast<int>(view.bits.size()) && i < static_cast<int>(bit_btns_.size()); ++i) {
+    bit_btns_[static_cast<std::size_t>(i)]->set_label(view.bits[static_cast<std::size_t>(i)] ? "1" : "0");
+  }
+}
+
+void MainWindow::toggle_bit(int bit) {
+  WordView view = word_view(preview_.ok() ? preview_ : Value::rational(0), settings_.word_bits,
+                            settings_.word_signed);
+  if (!view.ok) {
+    view = word_view(Value::rational(0), settings_.word_bits, settings_.word_signed);
+  }
+  if (bit < 0 || bit >= static_cast<int>(view.bits.size())) return;
+  view.bits[static_cast<std::size_t>(bit)] = view.bits[static_cast<std::size_t>(bit)] ? 0 : 1;
+  const std::string lit = literal_for_bits(view.bits, settings_.prog_base, settings_.word_signed);
+  updating_ = true;
+  entry_.set_text(lit);
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  updating_ = false;
+  if (editing_ >= 0) {
+    tape_.set_line(editing_, entry_.get_text());
+    recalc();
+  }
+  refresh_preview();
+  entry_.grab_focus();
+}
+
+void MainWindow::insert_text(const Glib::ustring& text) {
+  int pos = entry_.get_position();
+  entry_.insert_text(text, static_cast<int>(text.bytes()), pos);
+  entry_.set_position(pos);
+  entry_.grab_focus();
+}
+
+void MainWindow::on_action(const Glib::ustring& action) {
+  if (action == "equals") {
+    commit_entry();
+  } else if (action == "clear") {
+    if (editing_ >= 0) cancel_edit();
+    entry_.set_text("");
+    entry_.grab_focus();
+  } else if (action == "backspace") {
+    const int pos = entry_.get_position();
+    if (pos > 0) entry_.delete_text(pos - 1, pos);
+    entry_.grab_focus();
+  } else if (action == "negate") {
+    const Glib::ustring t = entry_.get_text();
+    if (t.empty()) {
+      entry_.set_text("-");
+    } else if (t.size() >= 3 && t[0] == '-' && t[1] == '(' && t[t.size() - 1] == ')') {
+      entry_.set_text(t.substr(2, t.size() - 3));
+    } else {
+      entry_.set_text("-(" + t + ")");
+    }
+    entry_.set_position(static_cast<int>(entry_.get_text().size()));
+    entry_.grab_focus();
+  } else if (action == "mem-store") {
+    if (!preview_.ok()) {
+      set_status("Nothing to store");
+      return;
+    }
+    memory_ = preview_;
+    memory_set_ = true;
+    refresh_status();
+    set_status("Stored in memory");
+  } else if (action == "mem-add") {
+    if (!preview_.ok()) return;
+    if (!memory_set_) memory_ = Value::rational(0);
+    memory_ = add_values(memory_, preview_, current_options());
+    memory_set_ = true;
+    refresh_status();
+  } else if (action == "mem-clear") {
+    memory_ = Value::rational(0);
+    memory_set_ = false;
+    refresh_status();
+  } else if (action == "mem-recall") {
+    if (!memory_set_) {
+      set_status("Memory is empty");
+      return;
+    }
+    insert_text(memory_.format(settings_.fraction, settings_.digits));
+  }
+}
+
+void MainWindow::commit_entry() {
+  if (editing_ >= 0) {
+    std::string text = entry_.get_text();
+    if (settings_.faceplate == 2) text = canonicalize_bare_hex(text);
+    tape_.set_line(editing_, text);
+    editing_ = -1;
+    tape_view_.set_editing(-1);
+    updating_ = true;
+    entry_.set_text("");
+    updating_ = false;
+    recalc();
+    save_tape();
+    tape_view_.scroll_to_bottom();
+    set_status("Line updated");
+    return;
+  }
+  std::string text = trim_copy(entry_.get_text());
+  if (text.empty()) return;
+  if (settings_.faceplate == 2) text = canonicalize_bare_hex(text);
+  tape_.add_line(text);
+  updating_ = true;
+  entry_.set_text("");
+  updating_ = false;
+  recalc();
+  save_tape();
+  tape_view_.scroll_to_bottom();
+}
+
+void MainWindow::begin_edit(int index) {
+  if (index < 0 || index >= static_cast<int>(tape_.lines.size())) return;
+  editing_ = index;
+  edit_original_ = tape_.lines[static_cast<std::size_t>(index)].input;
+  updating_ = true;
+  entry_.set_text(edit_original_);
+  entry_.set_position(static_cast<int>(edit_original_.size()));
+  updating_ = false;
+  tape_view_.set_editing(index);
+  entry_.grab_focus();
+  refresh_preview();
+  set_status("Editing line " + std::to_string(index + 1) + " — Enter keeps it, Esc puts it back");
+}
+
+void MainWindow::cancel_edit() {
+  if (editing_ < 0) return;
+  tape_.set_line(editing_, edit_original_);
+  editing_ = -1;
+  tape_view_.set_editing(-1);
+  updating_ = true;
+  entry_.set_text("");
+  updating_ = false;
+  recalc();
+}
+
+Environment MainWindow::env_before(int index) const {
+  Environment env;
+  const Options opt = current_options();
+  Engine engine;
+  const int n = std::min(index, static_cast<int>(tape_.lines.size()));
+  for (int i = 0; i < n; ++i) {
+    EvalOutput out = engine.evaluate(tape_.lines[static_cast<std::size_t>(i)].input, env, opt);
+    if (out.value.ok()) {
+      env.ans = out.value;
+      env.has_ans = true;
+    }
+  }
+  return env;
+}
+
+void MainWindow::save_tape() {
+  ensure_directories();
+  try {
+    Glib::file_set_contents(tape_path(), tape_.serialize());
+  } catch (const Glib::Error&) {
+  }
+}
+
+void MainWindow::save_state() {
+  int w = 0;
+  int h = 0;
+  get_size(w, h);
+  if (w > 0 && h > 0) {
+    settings_.width = w;
+    settings_.height = h;
+  }
+  settings_.paned = paned_.get_position();
+  settings_.save();
+  save_tape();
+}
+
+void MainWindow::clear_tape() {
+  if (!tape_.lines.empty()) {
+    Gtk::MessageDialog dlg(*this, "Clear the whole tape?", false, Gtk::MESSAGE_QUESTION, Gtk::BUTTONS_NONE, true);
+    dlg.set_secondary_text("The lines on the paper tape will be erased from this session.");
+    dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+    dlg.add_button("_Clear", Gtk::RESPONSE_OK);
+    if (dlg.run() != Gtk::RESPONSE_OK) return;
+  }
+  editing_ = -1;
+  tape_.clear();
+  recalc();
+  save_tape();
+}
+
+void MainWindow::open_tape() {
+  Gtk::FileChooserDialog dlg(*this, "Open a tape", Gtk::FILE_CHOOSER_ACTION_OPEN);
+  dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+  dlg.add_button("_Open", Gtk::RESPONSE_ACCEPT);
+  if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
+  try {
+    tape_.deserialize(Glib::file_get_contents(dlg.get_filename()));
+    editing_ = -1;
+    recalc();
+    save_tape();
+    tape_view_.scroll_to_bottom();
+  } catch (const Glib::Error& err) {
+    set_status(err.what());
+  }
+}
+
+void MainWindow::save_tape_as() {
+  Gtk::FileChooserDialog dlg(*this, "Save tape as text", Gtk::FILE_CHOOSER_ACTION_SAVE);
+  dlg.set_do_overwrite_confirmation(true);
+  dlg.set_current_name("tape.txt");
+  dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+  dlg.add_button("_Save", Gtk::RESPONSE_ACCEPT);
+  if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
+  try {
+    Glib::file_set_contents(dlg.get_filename(), tape_.serialize());
+    set_status("Wrote " + dlg.get_filename());
+  } catch (const Glib::Error& err) {
+    set_status(err.what());
+  }
+}
+
+void MainWindow::print_tape() {
+  auto op = Gtk::PrintOperation::create();
+  op->set_job_name("Lunduke Calculator tape");
+  const int per = 36;
+  const int pages = std::max(1, (static_cast<int>(tape_.lines.size()) + per - 1) / per);
+  op->signal_begin_print().connect([op, pages](const Glib::RefPtr<Gtk::PrintContext>&) {
+    op->set_n_pages(pages);
+  });
+  op->signal_draw_page().connect([this, per](const Glib::RefPtr<Gtk::PrintContext>& ctx, int page) {
+    auto cr = ctx->get_cairo_context();
+    auto layout = create_pango_layout("");
+    Pango::FontDescription font("DejaVu Sans Mono 10");
+    layout->set_font_description(font);
+    cr->set_source_rgb(0.1, 0.1, 0.1);
+    layout->set_text("Lunduke Calculator");
+    cr->move_to(40, 36);
+    layout->show_in_cairo_context(cr);
+    double y = 58;
+    const int begin = page * per;
+    const int end = std::min(begin + per, static_cast<int>(tape_.lines.size()));
+    for (int i = begin; i < end; ++i) {
+      const TapeLine& line = tape_.lines[static_cast<std::size_t>(i)];
+      layout->set_text(line.input);
+      cr->move_to(40, y);
+      layout->show_in_cairo_context(cr);
+      y += 14;
+      const std::string result = line.error.empty() ? line.result.format(settings_.fraction, settings_.digits)
+                                                    : line.error;
+      layout->set_text("    = " + result);
+      cr->move_to(40, y);
+      layout->show_in_cairo_context(cr);
+      y += 18;
+    }
+  });
+  op->run(Gtk::PRINT_OPERATION_ACTION_PRINT_DIALOG, *this);
+}
+
+void MainWindow::export_pdf(const std::string& path) {
+  auto op = Gtk::PrintOperation::create();
+  op->set_export_filename(path);
+  op->set_job_name("Lunduke Calculator tape");
+  const int per = 36;
+  const int pages = std::max(1, (static_cast<int>(tape_.lines.size()) + per - 1) / per);
+  op->signal_begin_print().connect([op, pages](const Glib::RefPtr<Gtk::PrintContext>&) {
+    op->set_n_pages(pages);
+  });
+  op->signal_draw_page().connect([this, per](const Glib::RefPtr<Gtk::PrintContext>& ctx, int page) {
+    auto cr = ctx->get_cairo_context();
+    auto layout = create_pango_layout("");
+    layout->set_font_description(Pango::FontDescription("DejaVu Sans Mono 10"));
+    double y = 36;
+    layout->set_text("Lunduke Calculator");
+    cr->move_to(40, y);
+    layout->show_in_cairo_context(cr);
+    y = 58;
+    const int begin = page * per;
+    const int end = std::min(begin + per, static_cast<int>(tape_.lines.size()));
+    for (int i = begin; i < end; ++i) {
+      const TapeLine& line = tape_.lines[static_cast<std::size_t>(i)];
+      layout->set_text(line.input);
+      cr->move_to(40, y);
+      layout->show_in_cairo_context(cr);
+      y += 14;
+      const std::string result = line.error.empty() ? line.result.format(settings_.fraction, settings_.digits)
+                                                    : line.error;
+      layout->set_text("    = " + result);
+      cr->move_to(40, y);
+      layout->show_in_cairo_context(cr);
+      y += 18;
+    }
+  });
+  try {
+    op->run(Gtk::PRINT_OPERATION_ACTION_EXPORT, *this);
+  } catch (const Glib::Error& err) {
+    std::cerr << err.what() << "\n";
+  }
+}
+
+void MainWindow::show_preferences() {
+  Gtk::Dialog dlg("Preferences", *this, true);
+  dlg.add_button("_Close", Gtk::RESPONSE_CLOSE);
+  auto* box = dlg.get_content_area();
+  auto* row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 8));
+  row->pack_start(*Gtk::manage(new Gtk::Label("Approximate digits")), Gtk::PACK_SHRINK);
+  auto* spin = Gtk::manage(new Gtk::SpinButton(1, 0));
+  spin->set_range(1, 100000);
+  spin->set_increments(1, 10);
+  spin->set_value(settings_.digits);
+  row->pack_start(*spin, Gtk::PACK_SHRINK);
+  box->pack_start(*row, Gtk::PACK_SHRINK);
+  auto* note = Gtk::manage(new Gtk::Label("Exact results such as 0.1 + 0.2 stay exact.\n"
+                                          "This is how many digits pi and other irrationals show."));
+  note->set_xalign(0);
+  box->pack_start(*note, Gtk::PACK_SHRINK);
+  box->set_margin_start(12);
+  box->set_margin_end(12);
+  box->set_margin_top(12);
+  box->set_margin_bottom(12);
+  box->set_spacing(8);
+  dlg.show_all();
+  dlg.run();
+  const int digits = static_cast<int>(spin->get_value());
+  if (digits != settings_.digits) {
+    settings_.digits = digits;
+    recalc();
+    save_state();
+  }
+}
+
+void MainWindow::show_about() {
+  Gtk::AboutDialog dlg;
+  dlg.set_transient_for(*this);
+  dlg.set_program_name(LC_APP_NAME);
+  dlg.set_version(LC_VERSION);
+  dlg.set_copyright("Copyright © 2026 LCOS");
+  dlg.set_comments("An exact desktop calculator for LCOS.\n"
+                   "No network, no accounts, and no telemetry.");
+  dlg.set_license_type(Gtk::LICENSE_GPL_3_0);
+  dlg.set_authors({"LCOS <lcos@lunduke.com>"});
+  dlg.set_logo_icon_name(LC_APP_ID);
+  dlg.run();
+}
+
+void MainWindow::show_examples() {
+  Gtk::Dialog dlg("Example expressions", *this, true);
+  dlg.add_button("_Close", Gtk::RESPONSE_CLOSE);
+  dlg.set_default_size(520, 420);
+  auto* scroll = Gtk::manage(new Gtk::ScrolledWindow());
+  scroll->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
+  auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 4));
+  box->set_margin_start(8);
+  box->set_margin_end(8);
+  box->set_margin_top(8);
+  box->set_margin_bottom(8);
+  for (const auto& example : kExamples) {
+    auto* button = Gtk::manage(new Gtk::Button(std::string(example[0]) + "\n" + example[1]));
+    button->set_halign(Gtk::ALIGN_FILL);
+    button->get_child()->set_halign(Gtk::ALIGN_START);
+    const std::string expr = example[0];
+    button->signal_clicked().connect([this, expr, &dlg] {
+      updating_ = true;
+      entry_.set_text(expr);
+      updating_ = false;
+      refresh_preview();
+      entry_.grab_focus();
+      dlg.response(Gtk::RESPONSE_CLOSE);
+    });
+    box->pack_start(*button, Gtk::PACK_SHRINK);
+  }
+  scroll->add(*box);
+  dlg.get_content_area()->pack_start(*scroll, Gtk::PACK_EXPAND_WIDGET);
+  dlg.show_all();
+  dlg.run();
+}
+
+}  // namespace lc

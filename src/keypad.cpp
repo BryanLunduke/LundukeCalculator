@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#include "keypad.hpp"
+
+#include <gdk/gdkkeysyms.h>
+#include <glibmm/main.h>
+
+namespace lc {
+
+namespace {
+
+void arm_flash(Gtk::Button* button) {
+  button->set_state_flags(Gtk::STATE_FLAG_ACTIVE);
+  Glib::signal_timeout().connect_once(
+      [button] {
+        if (button->get_parent()) {
+          button->unset_state_flags(Gtk::STATE_FLAG_ACTIVE);
+        }
+      },
+      90);
+}
+
+}  // namespace
+
+Keypad::Keypad(Face face) : face_(face) {
+  set_row_spacing(4);
+  set_column_spacing(4);
+  set_margin_start(6);
+  set_margin_end(6);
+  set_margin_top(4);
+  set_margin_bottom(6);
+  const char* css = face == Face::Basic ? "key key-basic" : "key key-sci";
+  auto key = [&](const char* label, const char* insert, const char* action, guint kv, int c, int r,
+                 int span = 1) {
+    auto* button = Gtk::manage(new Gtk::Button(label));
+    button->get_style_context()->add_class("key");
+    if (face == Face::Basic) button->get_style_context()->add_class("key-basic");
+    else button->get_style_context()->add_class("key-sci");
+    button->set_hexpand(true);
+    button->set_vexpand(true);
+    button->set_can_focus(false);
+    button->signal_clicked().connect([this, button, insert, action] {
+      arm_flash(button);
+      if (action && action[0]) signal_action.emit(action);
+      else if (insert) signal_insert.emit(insert);
+    });
+    attach(*button, c, r, span, 1);
+    if (kv != 0) keys_[kv] = button;
+    if (label && label[0] >= '0' && label[0] <= '9' && label[1] == '\0') digit_keys_.push_back(button);
+    if (label && ((label[0] >= 'A' && label[0] <= 'F') || (label[0] >= 'a' && label[0] <= 'f')) &&
+        label[1] == '\0') {
+      digit_keys_.push_back(button);
+    }
+    (void)css;
+    return button;
+  };
+
+  if (face == Face::Basic) {
+    key("(", "(", "", GDK_KEY_parenleft, 0, 0);
+    key(")", ")", "", GDK_KEY_parenright, 1, 0);
+    key("%", "%", "", GDK_KEY_percent, 2, 0);
+    key("CE", "", "clear", GDK_KEY_Escape, 3, 0);
+    key("BS", "", "backspace", GDK_KEY_BackSpace, 4, 0);
+    key("7", "7", "", GDK_KEY_7, 0, 1);
+    key("8", "8", "", GDK_KEY_8, 1, 1);
+    key("9", "9", "", GDK_KEY_9, 2, 1);
+    key("÷", "/", "", GDK_KEY_slash, 3, 1);
+    key("^", "^", "", GDK_KEY_asciicircum, 4, 1);
+    key("4", "4", "", GDK_KEY_4, 0, 2);
+    key("5", "5", "", GDK_KEY_5, 1, 2);
+    key("6", "6", "", GDK_KEY_6, 2, 2);
+    key("×", "*", "", GDK_KEY_asterisk, 3, 2);
+    key("ans", "ans", "", 0, 4, 2);
+    key("1", "1", "", GDK_KEY_1, 0, 3);
+    key("2", "2", "", GDK_KEY_2, 1, 3);
+    key("3", "3", "", GDK_KEY_3, 2, 3);
+    key("−", "-", "", GDK_KEY_minus, 3, 3);
+    key("±", "", "negate", 0, 4, 3);
+    key("0", "0", "", GDK_KEY_0, 0, 4);
+    key(".", ".", "", GDK_KEY_period, 1, 4);
+    key("+", "+", "", GDK_KEY_plus, 2, 4);
+    auto* eq = key("=", "", "equals", GDK_KEY_Return, 3, 4, 2);
+    keys_[GDK_KEY_KP_Enter] = eq;
+    keys_[GDK_KEY_equal] = eq;
+    keys_[GDK_KEY_KP_0] = keys_[GDK_KEY_0];
+    keys_[GDK_KEY_KP_1] = keys_[GDK_KEY_1];
+    keys_[GDK_KEY_KP_2] = keys_[GDK_KEY_2];
+    keys_[GDK_KEY_KP_3] = keys_[GDK_KEY_3];
+    keys_[GDK_KEY_KP_4] = keys_[GDK_KEY_4];
+    keys_[GDK_KEY_KP_5] = keys_[GDK_KEY_5];
+    keys_[GDK_KEY_KP_6] = keys_[GDK_KEY_6];
+    keys_[GDK_KEY_KP_7] = keys_[GDK_KEY_7];
+    keys_[GDK_KEY_KP_8] = keys_[GDK_KEY_8];
+    keys_[GDK_KEY_KP_9] = keys_[GDK_KEY_9];
+    keys_[GDK_KEY_KP_Add] = keys_[GDK_KEY_plus];
+    keys_[GDK_KEY_KP_Subtract] = keys_[GDK_KEY_minus];
+    keys_[GDK_KEY_KP_Multiply] = keys_[GDK_KEY_asterisk];
+    keys_[GDK_KEY_KP_Divide] = keys_[GDK_KEY_slash];
+    keys_[GDK_KEY_KP_Decimal] = keys_[GDK_KEY_period];
+  } else if (face == Face::Scientific) {
+    key("sin", "sin(", "", 0, 0, 0);
+    key("cos", "cos(", "", 0, 1, 0);
+    key("tan", "tan(", "", 0, 2, 0);
+    key("log", "log(", "", 0, 3, 0);
+    key("ln", "ln(", "", 0, 4, 0);
+    key("(", "(", "", GDK_KEY_parenleft, 5, 0);
+    key("asin", "asin(", "", 0, 0, 1);
+    key("acos", "acos(", "", 0, 1, 1);
+    key("atan", "atan(", "", 0, 2, 1);
+    key("√", "sqrt(", "", 0, 3, 1);
+    key("^", "^", "", GDK_KEY_asciicircum, 4, 1);
+    key(")", ")", "", GDK_KEY_parenright, 5, 1);
+    key("π", "pi", "", 0, 0, 2);
+    key("e", "e", "", 0, 1, 2);
+    key("n!", "fact(", "", 0, 2, 2);
+    key("x²", "^2", "", 0, 3, 2);
+    key("1/x", "^(-1)", "", 0, 4, 2);
+    key("±", "", "negate", 0, 5, 2);
+    key("7", "7", "", GDK_KEY_7, 0, 3);
+    key("8", "8", "", GDK_KEY_8, 1, 3);
+    key("9", "9", "", GDK_KEY_9, 2, 3);
+    key("÷", "/", "", GDK_KEY_slash, 3, 3);
+    key("BS", "", "backspace", GDK_KEY_BackSpace, 4, 3);
+    key("CE", "", "clear", GDK_KEY_Escape, 5, 3);
+    key("4", "4", "", GDK_KEY_4, 0, 4);
+    key("5", "5", "", GDK_KEY_5, 1, 4);
+    key("6", "6", "", GDK_KEY_6, 2, 4);
+    key("×", "*", "", GDK_KEY_asterisk, 3, 4);
+    key("MS", "", "mem-store", 0, 4, 4);
+    key("M+", "", "mem-add", 0, 5, 4);
+    key("1", "1", "", GDK_KEY_1, 0, 5);
+    key("2", "2", "", GDK_KEY_2, 1, 5);
+    key("3", "3", "", GDK_KEY_3, 2, 5);
+    key("−", "-", "", GDK_KEY_minus, 3, 5);
+    key("MR", "", "mem-recall", 0, 4, 5);
+    key("MC", "", "mem-clear", 0, 5, 5);
+    key("0", "0", "", GDK_KEY_0, 0, 6);
+    key(".", ".", "", GDK_KEY_period, 1, 6);
+    key("%", "%", "", GDK_KEY_percent, 2, 6);
+    key("+", "+", "", GDK_KEY_plus, 3, 6);
+    key("ans", "ans", "", 0, 4, 6);
+    key("=", "", "equals", GDK_KEY_Return, 5, 6);
+  } else {
+    key("A", "A", "", GDK_KEY_a, 0, 0);
+    key("B", "B", "", GDK_KEY_b, 1, 0);
+    key("C", "C", "", GDK_KEY_c, 2, 0);
+    key("D", "D", "", GDK_KEY_d, 3, 0);
+    key("E", "E", "", GDK_KEY_e, 4, 0);
+    key("F", "F", "", GDK_KEY_f, 5, 0);
+    key("AND", " AND ", "", 0, 0, 1);
+    key("OR", " OR ", "", 0, 1, 1);
+    key("XOR", " XOR ", "", 0, 2, 1);
+    key("NOT", "NOT ", "", 0, 3, 1);
+    key("<<", "<<", "", 0, 4, 1);
+    key(">>", ">>", "", 0, 5, 1);
+    key("7", "7", "", GDK_KEY_7, 0, 2);
+    key("8", "8", "", GDK_KEY_8, 1, 2);
+    key("9", "9", "", GDK_KEY_9, 2, 2);
+    key("÷", "/", "", GDK_KEY_slash, 3, 2);
+    key("BS", "", "backspace", GDK_KEY_BackSpace, 4, 2);
+    key("CE", "", "clear", GDK_KEY_Escape, 5, 2);
+    key("4", "4", "", GDK_KEY_4, 0, 3);
+    key("5", "5", "", GDK_KEY_5, 1, 3);
+    key("6", "6", "", GDK_KEY_6, 2, 3);
+    key("×", "*", "", GDK_KEY_asterisk, 3, 3);
+    key("(", "(", "", GDK_KEY_parenleft, 4, 3);
+    key(")", ")", "", GDK_KEY_parenright, 5, 3);
+    key("1", "1", "", GDK_KEY_1, 0, 4);
+    key("2", "2", "", GDK_KEY_2, 1, 4);
+    key("3", "3", "", GDK_KEY_3, 2, 4);
+    key("−", "-", "", GDK_KEY_minus, 3, 4);
+    key("±", "", "negate", 0, 4, 4);
+    key("%", "%", "", GDK_KEY_percent, 5, 4);
+    key("0", "0", "", GDK_KEY_0, 0, 5);
+    key(".", ".", "", GDK_KEY_period, 1, 5);
+    key("+", "+", "", GDK_KEY_plus, 2, 5);
+    key("=", "", "equals", GDK_KEY_Return, 3, 5, 3);
+  }
+  auto alias = [this](guint from, guint to) {
+    const auto it = keys_.find(to);
+    if (it != keys_.end()) keys_[from] = it->second;
+  };
+  alias(GDK_KEY_KP_0, GDK_KEY_0);
+  alias(GDK_KEY_KP_1, GDK_KEY_1);
+  alias(GDK_KEY_KP_2, GDK_KEY_2);
+  alias(GDK_KEY_KP_3, GDK_KEY_3);
+  alias(GDK_KEY_KP_4, GDK_KEY_4);
+  alias(GDK_KEY_KP_5, GDK_KEY_5);
+  alias(GDK_KEY_KP_6, GDK_KEY_6);
+  alias(GDK_KEY_KP_7, GDK_KEY_7);
+  alias(GDK_KEY_KP_8, GDK_KEY_8);
+  alias(GDK_KEY_KP_9, GDK_KEY_9);
+  alias(GDK_KEY_KP_Add, GDK_KEY_plus);
+  alias(GDK_KEY_KP_Subtract, GDK_KEY_minus);
+  alias(GDK_KEY_KP_Multiply, GDK_KEY_asterisk);
+  alias(GDK_KEY_KP_Divide, GDK_KEY_slash);
+  alias(GDK_KEY_KP_Decimal, GDK_KEY_period);
+  alias(GDK_KEY_KP_Enter, GDK_KEY_Return);
+  alias(GDK_KEY_equal, GDK_KEY_Return);
+}
+
+void Keypad::flash_key(guint keyval) {
+  if (keyval >= GDK_KEY_A && keyval <= GDK_KEY_F) {
+    keyval = keyval - GDK_KEY_A + GDK_KEY_a;
+  }
+  const auto it = keys_.find(keyval);
+  if (it != keys_.end() && it->second) {
+    arm_flash(it->second);
+  }
+}
+
+void Keypad::set_input_base(int base) {
+  if (face_ != Face::Programmer) return;
+  for (Gtk::Button* button : digit_keys_) {
+    const Glib::ustring label = button->get_label();
+    if (label.empty()) continue;
+    const gunichar ch = label[0];
+    bool ok = true;
+    if (ch >= '0' && ch <= '9') {
+      const int d = static_cast<int>(ch - '0');
+      ok = d < base;
+    } else if (ch >= 'A' && ch <= 'F') {
+      ok = base == 16;
+    }
+    button->set_sensitive(ok);
+  }
+}
+
+}  // namespace lc

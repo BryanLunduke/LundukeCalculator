@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.lunduke.Calculator</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+  <name>Lunduke Calculator</name>
+  <summary>Exact desktop calculator with a paper tape</summary>
+  <description>
+    <p>Lunduke Calculator is the desktop calculator for LCOS. It keeps an exact paper tape, understands units, dates, and percentages, and includes basic, scientific, and programmer faceplates.</p>
+    <p>Arithmetic stays exact when it can: one tenth plus two tenths is three tenths, and a named line can be edited later so everything below it recalculates.</p>
+  </description>
+  <launchable type="desktop-id">org.lunduke.Calculator.desktop</launchable>
+  <provides>
+    <binary>lunduke-calculator</binary>
+  </provides>
+  <releases>
+    <release version="1.1.0" date="2026-12-13"/>
+  </releases>
+  <content_rating type="oars-1.1"/>
+  <developer id="org.lunduke">
+    <name>LCOS</name>
+  </developer>
+  <url type="homepage">https://github.com/BryanLunduke/LundukeCalculator</url>
+</component>
