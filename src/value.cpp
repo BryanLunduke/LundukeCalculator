@@ -1,0 +1,614 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#include "value.hpp"
+
+#include "date.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+namespace lc {
+
+namespace {
+
+std::string z_str(const mpz_class& z) {
+  return z.get_str();
+}
+
+mpz_class z_abs_num(const mpq_class& q) {
+  mpz_class n;
+  mpz_set(n.get_mpz_t(), q.get_num_mpz_t());
+  if (n < 0) {
+    n = -n;
+  }
+  return n;
+}
+
+mpz_class z_den(const mpq_class& q) {
+  mpz_class d;
+  mpz_set(d.get_mpz_t(), q.get_den_mpz_t());
+  return d;
+}
+
+bool den_is_one(const mpq_class& q) {
+  return mpz_cmp_ui(q.get_den_mpz_t(), 1) == 0;
+}
+
+std::string format_fraction(const mpq_class& q) {
+  const bool neg = q < 0;
+  const std::string num = z_str(z_abs_num(q));
+  const std::string den = z_str(z_den(q));
+  std::string out = num + "/" + den;
+  if (neg) {
+    out = "-" + out;
+  }
+  return out;
+}
+
+// Round the digit string (integer digits + fractional digits) up by one ulp
+// of the last fractional place. Returns false if the carry overflows the
+// integer string in a way the caller must still accept (it always succeeds).
+void round_up_digits(std::string& ip, std::string& frac) {
+  for (int i = static_cast<int>(frac.size()) - 1; i >= 0; --i) {
+    if (frac[static_cast<std::size_t>(i)] < '9') {
+      ++frac[static_cast<std::size_t>(i)];
+      return;
+    }
+    frac[static_cast<std::size_t>(i)] = '0';
+  }
+  for (int i = static_cast<int>(ip.size()) - 1; i >= 0; --i) {
+    if (ip[static_cast<std::size_t>(i)] < '9') {
+      ++ip[static_cast<std::size_t>(i)];
+      return;
+    }
+    ip[static_cast<std::size_t>(i)] = '0';
+  }
+  ip.insert(ip.begin(), '1');
+}
+
+struct DecOut {
+  std::string text;
+  bool exact = true;
+};
+
+DecOut format_decimal(const mpq_class& q_in, int sig) {
+  DecOut out;
+  if (sig < 1) {
+    sig = 1;
+  }
+  if (sig > 1000000) {
+    sig = 1000000;
+  }
+  const bool neg = q_in < 0;
+  mpq_class q = neg ? -q_in : q_in;
+  q.canonicalize();
+
+  mpz_class num = z_abs_num(q);
+  mpz_class den = z_den(q);
+  mpz_class ip = num / den;
+  mpz_class rem = num % den;
+  std::string ip_s = z_str(ip);
+
+  if (rem == 0) {
+    out.exact = true;
+    out.text = (neg && ip != 0) ? "-" + ip_s : ip_s;
+    return out;
+  }
+
+  if (ip != 0 && static_cast<int>(ip_s.size()) > sig) {
+    const int bits = sig * 4 + 128;
+    mpfr_t tmp;
+    mpfr_init2(tmp, bits);
+    mpfr_set_q(tmp, q_in.get_mpq_t(), MPFR_RNDN);
+    out.text = format_real(tmp, sig);
+    out.exact = false;
+    mpfr_clear(tmp);
+    return out;
+  }
+
+  std::string frac;
+  int sig_count = (ip != 0) ? static_cast<int>(ip_s.size()) : 0;
+  bool saw = ip != 0;
+  int round_digit = -1;
+  const int kHardCap = sig + 100000;
+  int guard = 0;
+  while (rem != 0 && guard < kHardCap) {
+    ++guard;
+    rem *= 10;
+    mpz_class digit = rem / den;
+    rem %= den;
+    const int d = static_cast<int>(digit.get_si());
+    if (!saw) {
+      if (d == 0) {
+        frac.push_back('0');
+        continue;
+      }
+      saw = true;
+    }
+    if (sig_count >= sig) {
+      round_digit = d;
+      break;
+    }
+    frac.push_back(static_cast<char>('0' + d));
+    ++sig_count;
+    if (rem == 0) {
+      break;
+    }
+  }
+
+  out.exact = (rem == 0 && round_digit < 0);
+  if (!out.exact && round_digit < 0) {
+    out.exact = rem == 0;
+  }
+  if (!out.exact && round_digit >= 5) {
+    round_up_digits(ip_s, frac);
+  }
+  if (out.exact) {
+    while (!frac.empty() && frac.back() == '0') {
+      frac.pop_back();
+    }
+  }
+
+  std::string text = ip_s;
+  if (!frac.empty()) {
+    text += ".";
+    text += frac;
+  }
+  if (!out.exact) {
+    text += "…";
+  }
+  if (neg && text != "0") {
+    text = "-" + text;
+  }
+  out.text = text;
+  return out;
+}
+
+std::string join_parts(const std::vector<std::string>& parts) {
+  std::string out;
+  for (std::size_t i = 0; i < parts.size(); ++i) {
+    if (i) {
+      out += " ";
+    }
+    out += parts[i];
+  }
+  return out;
+}
+
+std::string format_duration(const mpq_class& seconds_in, int digits) {
+  const bool neg = seconds_in < 0;
+  mpq_class seconds = neg ? mpq_class(-seconds_in) : seconds_in;
+  seconds.canonicalize();
+  mpz_class whole;
+  mpz_set(whole.get_mpz_t(), seconds.get_num_mpz_t());
+  mpz_tdiv_q(whole.get_mpz_t(), seconds.get_num_mpz_t(), seconds.get_den_mpz_t());
+  mpq_class frac = seconds - mpq_class(whole);
+  frac.canonicalize();
+
+  const mpz_class day = 86400;
+  const mpz_class hour = 3600;
+  const mpz_class minute = 60;
+  mpz_class days = whole / day;
+  whole %= day;
+  mpz_class hours = whole / hour;
+  whole %= hour;
+  mpz_class mins = whole / minute;
+  mpz_class secs = whole % minute;
+
+  std::vector<std::string> parts;
+  if (days != 0) {
+    parts.push_back(z_str(days) + "d");
+  }
+  if (hours != 0) {
+    parts.push_back(z_str(hours) + "h");
+  }
+  if (mins != 0) {
+    parts.push_back(z_str(mins) + "m");
+  }
+  if (secs != 0 || frac != 0 || parts.empty()) {
+    std::string s = z_str(secs);
+    if (frac != 0) {
+      DecOut fd = format_decimal(frac, std::max(digits, 8));
+      std::string ftxt = fd.text;
+      const auto dots = ftxt.find('.');
+      if (dots != std::string::npos) {
+        s += ftxt.substr(dots);
+      }
+    }
+    parts.push_back(s + "s");
+  }
+  std::string out = join_parts(parts);
+  if (neg) {
+    out = "-" + out;
+  }
+  return out;
+}
+
+mpq_class inch_meters() {
+  return q_make(127, 5000);
+}
+
+std::string format_feet_inches(const mpq_class& meters, bool fraction, int digits) {
+  mpq_class inches = meters / inch_meters();
+  inches.canonicalize();
+  const bool neg = inches < 0;
+  if (neg) {
+    inches = -inches;
+  }
+  if (!den_is_one(inches)) {
+    Value tmp = Value::rational(neg ? mpq_class(-inches) : inches);
+    std::string n = tmp.format(fraction, digits);
+    return n + " in";
+  }
+  mpz_class in_abs;
+  mpz_set(in_abs.get_mpz_t(), inches.get_num_mpz_t());
+  if (in_abs == 0) {
+    return neg ? "-0 ft" : "0 ft";
+  }
+  mpz_class ft = in_abs / 12;
+  mpz_class rem = in_abs % 12;
+  std::string body;
+  if (ft != 0 && rem != 0) {
+    body = z_str(ft) + " ft " + z_str(rem) + " in";
+  } else if (ft != 0) {
+    body = z_str(ft) + " ft";
+  } else {
+    body = z_str(rem) + " in";
+  }
+  if (neg) {
+    body = "-" + body;
+  }
+  return body;
+}
+
+std::string format_days(const mpq_class& days, bool fraction, int digits) {
+  Value tmp = Value::rational(days);
+  const std::string n = tmp.format(fraction, digits);
+  bool one = false;
+  if (den_is_one(days)) {
+    mpz_class num;
+    mpz_set(num.get_mpz_t(), days.get_num_mpz_t());
+    one = (num == 1 || num == -1);
+  }
+  return n + (one ? " day" : " days");
+}
+
+}  // namespace
+
+RealBuf::RealBuf(mpfr_prec_t prec) {
+  if (prec < 32) {
+    prec = 32;
+  }
+  mpfr_init2(x, prec);
+  mpfr_set_zero(x, 1);
+}
+
+RealBuf::RealBuf(const RealBuf& o) {
+  mpfr_init2(x, mpfr_get_prec(o.x));
+  mpfr_set(x, o.x, MPFR_RNDN);
+}
+
+RealBuf& RealBuf::operator=(const RealBuf& o) {
+  if (this != &o) {
+    mpfr_set_prec(x, mpfr_get_prec(o.x));
+    mpfr_set(x, o.x, MPFR_RNDN);
+  }
+  return *this;
+}
+
+RealBuf::RealBuf(RealBuf&& o) noexcept {
+  mpfr_init2(x, 32);
+  mpfr_swap(x, o.x);
+}
+
+RealBuf& RealBuf::operator=(RealBuf&& o) noexcept {
+  if (this != &o) {
+    mpfr_swap(x, o.x);
+  }
+  return *this;
+}
+
+RealBuf::~RealBuf() {
+  mpfr_clear(x);
+}
+
+mpq_class q_make(long num, long den) {
+  mpz_class a;
+  mpz_class b;
+  mpz_set_si(a.get_mpz_t(), num);
+  mpz_set_si(b.get_mpz_t(), den == 0 ? 1 : den);
+  mpq_class q(a, b);
+  q.canonicalize();
+  return q;
+}
+
+mpz_class z_pow_ui(unsigned long base, unsigned long exp) {
+  mpz_class z;
+  mpz_ui_pow_ui(z.get_mpz_t(), base, exp);
+  return z;
+}
+
+std::string format_real(mpfr_srcptr x, int digits) {
+  if (!mpfr_number_p(x)) {
+    return "Not a real number";
+  }
+  if (mpfr_zero_p(x)) {
+    return "0";
+  }
+  if (digits < 1) {
+    digits = 1;
+  }
+  if (digits > 1000000) {
+    digits = 1000000;
+  }
+  mpfr_exp_t exp = 0;
+  char* raw = mpfr_get_str(nullptr, &exp, 10, static_cast<size_t>(digits), x, MPFR_RNDN);
+  if (!raw) {
+    return "Can't format that number";
+  }
+  const bool neg = raw[0] == '-';
+  const char* d = raw + (neg ? 1 : 0);
+  const int n = digits;
+  std::string out;
+  const bool scientific = exp > n || exp < -5;
+  if (scientific) {
+    out.push_back(d[0]);
+    if (n > 1) {
+      out.push_back('.');
+      out.append(d + 1, d + n);
+    }
+    out.push_back('e');
+    out += std::to_string(static_cast<long>(exp) - 1);
+  } else if (exp <= 0) {
+    out = "0.";
+    for (mpfr_exp_t i = 0; i < -exp; ++i) {
+      out.push_back('0');
+    }
+    out.append(d, d + n);
+  } else if (exp >= n) {
+    out.append(d, d + n);
+    for (mpfr_exp_t i = n; i < exp; ++i) {
+      out.push_back('0');
+    }
+  } else {
+    out.append(d, d + exp);
+    out.push_back('.');
+    out.append(d + exp, d + n);
+  }
+  mpfr_free_str(raw);
+  if (neg) {
+    out = "-" + out;
+  }
+  return out;
+}
+
+Value::Value() : unit_factor(1), unit_offset(0), meter_coef(0) {}
+
+void Value::copy_from(const Value& o) {
+  kind_ = o.kind_;
+  q_ = o.q_;
+  error_ = o.error_;
+  dim = o.dim;
+  unit_factor = o.unit_factor;
+  unit_offset = o.unit_offset;
+  unit_symbol = o.unit_symbol;
+  unit_locked = o.unit_locked;
+  affine = o.affine;
+  temp_delta = o.temp_delta;
+  is_percent = o.is_percent;
+  is_date = o.is_date;
+  is_day_count = o.is_day_count;
+  ambiguous_meter = o.ambiguous_meter;
+  customary = o.customary;
+  meter_coef = o.meter_coef;
+  if (o.real_) {
+    real_.reset(new RealBuf(*o.real_));
+  } else {
+    real_.reset();
+  }
+}
+
+Value::Value(const Value& o) : Value() {
+  copy_from(o);
+}
+
+Value& Value::operator=(const Value& o) {
+  if (this != &o) {
+    copy_from(o);
+  }
+  return *this;
+}
+
+Value::Value(Value&& o) noexcept : Value() {
+  *this = std::move(o);
+}
+
+Value& Value::operator=(Value&& o) noexcept {
+  if (this != &o) {
+    kind_ = o.kind_;
+    q_ = std::move(o.q_);
+    error_ = std::move(o.error_);
+    dim = o.dim;
+    unit_factor = std::move(o.unit_factor);
+    unit_offset = std::move(o.unit_offset);
+    unit_symbol = std::move(o.unit_symbol);
+    unit_locked = o.unit_locked;
+    affine = o.affine;
+    temp_delta = o.temp_delta;
+    is_percent = o.is_percent;
+    is_date = o.is_date;
+    is_day_count = o.is_day_count;
+    ambiguous_meter = o.ambiguous_meter;
+    customary = o.customary;
+    meter_coef = std::move(o.meter_coef);
+    real_ = std::move(o.real_);
+    o.kind_ = Kind::Empty;
+  }
+  return *this;
+}
+
+Value Value::rational(const mpq_class& q) {
+  Value v;
+  v.kind_ = Kind::Rational;
+  v.q_ = q;
+  v.q_.canonicalize();
+  v.unit_factor = 1;
+  return v;
+}
+
+Value Value::real(std::unique_ptr<RealBuf> r) {
+  Value v;
+  v.kind_ = Kind::Real;
+  v.real_ = std::move(r);
+  v.unit_factor = 1;
+  return v;
+}
+
+Value Value::error(const std::string& message) {
+  Value v;
+  v.kind_ = Kind::Error;
+  v.error_ = message;
+  return v;
+}
+
+bool Value::ok() const {
+  return kind_ == Kind::Rational || kind_ == Kind::Real;
+}
+
+bool Value::is_rational() const {
+  return kind_ == Kind::Rational;
+}
+
+bool Value::is_real() const {
+  return kind_ == Kind::Real;
+}
+
+bool Value::dimensionless() const {
+  return dim.none() && !affine && !temp_delta && !is_date;
+}
+
+mpfr_srcptr Value::real_ptr() const {
+  if (!real_) {
+    return nullptr;
+  }
+  return real_->x;
+}
+
+bool Value::try_si(mpq_class& out) const {
+  if (kind_ != Kind::Rational) {
+    return false;
+  }
+  out = q_;
+  return true;
+}
+
+bool Value::try_shown(mpq_class& out) const {
+  if (kind_ != Kind::Rational) {
+    return false;
+  }
+  out = q_;
+  if (unit_offset != 0) {
+    out -= unit_offset;
+  }
+  if (unit_factor != 1) {
+    if (unit_factor == 0) {
+      return false;
+    }
+    out /= unit_factor;
+  }
+  out.canonicalize();
+  return true;
+}
+
+std::string Value::format(bool fraction, int digits) const {
+  if (kind_ == Kind::Error) {
+    return error_;
+  }
+  if (kind_ == Kind::Empty) {
+    return "";
+  }
+  if (digits < 1) {
+    digits = 1;
+  }
+
+  if (is_percent && kind_ == Kind::Rational) {
+    mpq_class shown = q_ * 100;
+    shown.canonicalize();
+    Value tmp = Value::rational(shown);
+    return tmp.format(fraction, digits) + "%";
+  }
+
+  if (is_date && kind_ == Kind::Rational && den_is_one(q_)) {
+    long day = 0;
+    if (mpz_fits_slong_p(q_.get_num_mpz_t())) {
+      day = mpz_get_si(q_.get_num_mpz_t());
+      int y = 0;
+      int m = 0;
+      int d = 0;
+      civil_from_days(day, y, m, d);
+      return format_ymd(y, m, d);
+    }
+  }
+
+  if (is_day_count && kind_ == Kind::Rational) {
+    return format_days(q_, fraction, digits);
+  }
+
+  auto with_symbol = [&](const std::string& number) {
+    if (unit_symbol.empty()) {
+      return number;
+    }
+    return number + " " + unit_symbol;
+  };
+
+  if (kind_ == Kind::Rational) {
+    if (!unit_symbol.empty()) {
+      mpq_class shown;
+      if (!try_shown(shown)) {
+        return "Can't show that unit";
+      }
+      Value bare = Value::rational(shown);
+      return with_symbol(bare.format(fraction, digits));
+    }
+    if (customary && dim.length_only()) {
+      return format_feet_inches(q_, fraction, digits);
+    }
+    if (dim.time_only() && !affine && !temp_delta) {
+      return format_duration(q_, digits);
+    }
+    if (fraction && !den_is_one(q_)) {
+      return format_fraction(q_);
+    }
+    if (den_is_one(q_)) {
+      const bool neg = q_ < 0;
+      std::string s = z_str(z_abs_num(q_));
+      if (neg && s != "0") {
+        s = "-" + s;
+      }
+      return s;
+    }
+    return format_decimal(q_, digits).text;
+  }
+
+  // Real magnitude, possibly with a unit.
+  mpfr_prec_t prec = mpfr_get_prec(real_->x);
+  mpfr_t shown;
+  mpfr_init2(shown, prec);
+  mpfr_set(shown, real_->x, MPFR_RNDN);
+  if (unit_offset != 0) {
+    mpfr_sub_q(shown, shown, unit_offset.get_mpq_t(), MPFR_RNDN);
+  }
+  if (unit_factor != 1) {
+    mpfr_div_q(shown, shown, unit_factor.get_mpq_t(), MPFR_RNDN);
+  }
+  std::string number = format_real(shown, digits);
+  mpfr_clear(shown);
+  if (!unit_symbol.empty()) {
+    return with_symbol(number);
+  }
+  return number;
+}
+
+}  // namespace lc

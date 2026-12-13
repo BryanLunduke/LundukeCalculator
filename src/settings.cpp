@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#include "settings.hpp"
+
+#include <glibmm/fileutils.h>
+#include <glibmm/keyfile.h>
+#include <glibmm/miscutils.h>
+
+#include <glib.h>
+
+namespace lc {
+
+namespace {
+
+int clamp_int(int v, int lo, int hi) {
+  if (v < lo) return lo;
+  if (v > hi) return hi;
+  return v;
+}
+
+}  // namespace
+
+std::string config_directory() {
+  return Glib::build_filename(Glib::get_user_config_dir(), "lunduke-calculator");
+}
+
+std::string data_directory() {
+  return Glib::build_filename(Glib::get_user_data_dir(), "lunduke-calculator");
+}
+
+std::string settings_path() {
+  return Glib::build_filename(config_directory(), "settings.ini");
+}
+
+std::string tape_path() {
+  return Glib::build_filename(data_directory(), "tape.txt");
+}
+
+void ensure_directories() {
+  g_mkdir_with_parents(config_directory().c_str(), 0700);
+  g_mkdir_with_parents(data_directory().c_str(), 0700);
+}
+
+Options Settings::options() const {
+  Options opt;
+  opt.digits = clamp_int(digits, 1, 100000);
+  opt.fraction = fraction;
+  opt.degrees = degrees;
+  opt.word_bits = word_bits;
+  opt.word_signed = word_signed;
+  if (faceplate == 2) {
+    opt.bare_hex = true;
+  }
+  return opt;
+}
+
+void Settings::load() {
+  const std::string path = settings_path();
+  if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) {
+    return;
+  }
+  Glib::KeyFile file;
+  try {
+    if (!file.load_from_file(path, Glib::KEY_FILE_NONE)) {
+      return;
+    }
+  } catch (const Glib::Error&) {
+    return;
+  }
+  auto geti = [&](const char* key, int fallback) {
+    try {
+      if (file.has_key("general", key)) return file.get_integer("general", key);
+    } catch (const Glib::Error&) {
+    }
+    return fallback;
+  };
+  auto getb = [&](const char* key, bool fallback) {
+    try {
+      if (file.has_key("general", key)) return file.get_boolean("general", key);
+    } catch (const Glib::Error&) {
+    }
+    return fallback;
+  };
+  digits = clamp_int(geti("digits", digits), 1, 100000);
+  fraction = getb("fraction", fraction);
+  degrees = getb("degrees", degrees);
+  faceplate = clamp_int(geti("faceplate", faceplate), 0, 2);
+  show_toolbar = getb("show_toolbar", show_toolbar);
+  width = clamp_int(geti("width", width), 640, 4000);
+  height = clamp_int(geti("height", height), 480, 3000);
+  paned = clamp_int(geti("paned", paned), 180, 2000);
+  word_bits = geti("word_bits", word_bits);
+  if (word_bits != 8 && word_bits != 16 && word_bits != 32 && word_bits != 64) {
+    word_bits = 64;
+  }
+  word_signed = getb("word_signed", word_signed);
+  prog_base = geti("prog_base", prog_base);
+  if (prog_base != 2 && prog_base != 8 && prog_base != 10 && prog_base != 16) {
+    prog_base = 10;
+  }
+}
+
+void Settings::save() const {
+  ensure_directories();
+  Glib::KeyFile file;
+  file.set_integer("general", "digits", digits);
+  file.set_boolean("general", "fraction", fraction);
+  file.set_boolean("general", "degrees", degrees);
+  file.set_integer("general", "faceplate", faceplate);
+  file.set_boolean("general", "show_toolbar", show_toolbar);
+  file.set_integer("general", "width", width);
+  file.set_integer("general", "height", height);
+  file.set_integer("general", "paned", paned);
+  file.set_integer("general", "word_bits", word_bits);
+  file.set_boolean("general", "word_signed", word_signed);
+  file.set_integer("general", "prog_base", prog_base);
+  try {
+    file.save_to_file(settings_path());
+  } catch (const Glib::Error&) {
+  }
+}
+
+}  // namespace lc

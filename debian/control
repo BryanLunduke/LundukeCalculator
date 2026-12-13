@@ -1,0 +1,24 @@
+Source: lunduke-calculator
+Section: math
+Priority: optional
+Maintainer: LCOS <lcos@lunduke.com>
+Build-Depends: debhelper-compat (= 13),
+               meson (>= 0.56),
+               ninja-build,
+               pkg-config,
+               g++,
+               libgtkmm-3.0-dev (>= 3.24),
+               libgmp-dev,
+               libmpfr-dev,
+               xvfb
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: lunduke-calculator
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: exact desktop calculator with a paper tape
+ Lunduke Calculator is the desktop calculator for LCOS. Every line lands
+ on a paper tape that can be edited, and the lines below it recalculate.
+ Exact rationals stay exact, and units, dates, and percentages are
+ understood without using the network.

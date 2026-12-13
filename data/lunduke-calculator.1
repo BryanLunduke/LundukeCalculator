@@ -1,0 +1,28 @@
+.TH LUNDUKE-CALCULATOR 1 "December 2026" "LCOS" "User Commands"
+.SH NAME
+lunduke-calculator \- exact desktop calculator with a paper tape
+.SH SYNOPSIS
+.B lunduke-calculator
+[\fB\-\-version\fR]
+[\fB\-\-help\fR]
+[\fB\-\-export-pdf\fR \fIFILE\fR]
+.SH DESCRIPTION
+.B lunduke-calculator
+is the desktop calculator for LCOS. It evaluates exact rational arithmetic
+with GMP, uses MPFR when a result is not rational, and prints every line
+onto a paper tape. Editing an earlier line recalculates every line below it.
+.PP
+The same tape is shared by the Basic, Scientific, and Programmer faceplates.
+Units, dates, times, and percentages are parsed locally. Nothing in the
+program uses the network.
+.SH FILES
+.TP
+.I ~/.config/lunduke-calculator/settings.ini
+Window, precision, angle, and faceplate settings, stored as a key file.
+.TP
+.I ~/.local/share/lunduke-calculator/tape.txt
+The paper tape, one expression per line.
+.SH AUTHOR
+LCOS <lcos@lunduke.com>
+.SH SEE ALSO
+The GNU General Public License, version 3 or later.

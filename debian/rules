@@ -1,0 +1,12 @@
+#!/usr/bin/make -f
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+export CC=gcc
+export CXX=g++
+DEB_BUILD_OPTIONS += noautodbgsym
+export DEB_BUILD_OPTIONS
+
+%:
+	dh $@ --buildsystem=meson
+
+override_dh_auto_test:
+	xvfb-run -a dh_auto_test -- --print-errorlogs
