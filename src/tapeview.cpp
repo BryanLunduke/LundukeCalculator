@@ -4,7 +4,11 @@
 #include "tapeview.hpp"
 
 #include "parse.hpp"
+#include "text.hpp"
+#include "units.hpp"
+#include "value.hpp"
 
+#include <gdkmm/rgba.h>
 #include <glibmm/main.h>
 #include <gtkmm/adjustment.h>
 #include <pangomm/fontdescription.h>
@@ -16,10 +20,186 @@ namespace lc {
 
 namespace {
 
-unsigned fiber(int x, int y) {
-  unsigned n = static_cast<unsigned>(x) * 374761393u + static_cast<unsigned>(y) * 668265263u;
-  n = (n ^ (n >> 13)) * 1274126177u;
-  return n;
+struct Ink {
+  bool dark = false;
+  double paper_r = 0.965, paper_g = 0.945, paper_b = 0.894;
+  double fg_r = 0.12, fg_g = 0.10, fg_b = 0.08;
+  double num_r = 0.05, num_g = 0.18, num_b = 0.42;
+  double name_r = 0.05, name_g = 0.32, name_b = 0.28;
+  double unit_r = 0.35, unit_g = 0.32, unit_b = 0.28;
+  double op_r = 0.15, op_g = 0.12, op_b = 0.10;
+  double comment_r = 0.40, comment_g = 0.38, comment_b = 0.34;
+  double neg_r = 0.62, neg_g = 0.08, neg_b = 0.08;
+  double err_r = 0.55, err_g = 0.12, err_b = 0.10;
+  double rule_r = 0.55, rule_g = 0.42, rule_b = 0.28;
+};
+
+double lum(double r, double g, double b) {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+Ink ink_from(const Glib::RefPtr<Gtk::StyleContext>& ctx) {
+  Ink ink;
+  Gdk::RGBA bg;
+  Gdk::RGBA fg;
+  const bool got_bg = ctx && ctx->lookup_color("theme_bg_color", bg);
+  const bool got_fg = ctx && ctx->lookup_color("theme_fg_color", fg);
+  if (!got_bg) bg.set_rgba(0.94, 0.94, 0.92, 1);
+  if (!got_fg) fg.set_rgba(0.12, 0.12, 0.12, 1);
+  ink.dark = lum(bg.get_red(), bg.get_green(), bg.get_blue()) < 0.45;
+  if (ink.dark) {
+    ink.paper_r = std::min(1.0, bg.get_red() + 0.04);
+    ink.paper_g = std::min(1.0, bg.get_green() + 0.04);
+    ink.paper_b = std::min(1.0, bg.get_blue() + 0.045);
+    ink.fg_r = fg.get_red();
+    ink.fg_g = fg.get_green();
+    ink.fg_b = fg.get_blue();
+    ink.num_r = std::min(1.0, fg.get_red() * 0.75 + 0.25);
+    ink.num_g = std::min(1.0, fg.get_green() * 0.85 + 0.20);
+    ink.num_b = std::min(1.0, fg.get_blue() * 0.55 + 0.55);
+    ink.name_r = std::min(1.0, fg.get_red() * 0.55 + 0.15);
+    ink.name_g = std::min(1.0, fg.get_green() * 0.70 + 0.35);
+    ink.name_b = std::min(1.0, fg.get_blue() * 0.70 + 0.20);
+    ink.unit_r = fg.get_red() * 0.65 + ink.paper_r * 0.35;
+    ink.unit_g = fg.get_green() * 0.65 + ink.paper_g * 0.35;
+    ink.unit_b = fg.get_blue() * 0.65 + ink.paper_b * 0.35;
+    ink.op_r = fg.get_red();
+    ink.op_g = fg.get_green();
+    ink.op_b = fg.get_blue();
+    ink.comment_r = fg.get_red() * 0.55 + ink.paper_r * 0.45;
+    ink.comment_g = fg.get_green() * 0.55 + ink.paper_g * 0.45;
+    ink.comment_b = fg.get_blue() * 0.55 + ink.paper_b * 0.45;
+    ink.neg_r = 1.0;
+    ink.neg_g = 0.45;
+    ink.neg_b = 0.42;
+    ink.err_r = 1.0;
+    ink.err_g = 0.55;
+    ink.err_b = 0.45;
+    ink.rule_r = fg.get_red() * 0.25 + ink.paper_r * 0.75;
+    ink.rule_g = fg.get_green() * 0.25 + ink.paper_g * 0.75;
+    ink.rule_b = fg.get_blue() * 0.25 + ink.paper_b * 0.75;
+  } else {
+    ink.paper_r = 0.90 * 0.965 + 0.10 * bg.get_red();
+    ink.paper_g = 0.90 * 0.945 + 0.10 * bg.get_green();
+    ink.paper_b = 0.90 * 0.894 + 0.10 * bg.get_blue();
+    ink.fg_r = 0.10;
+    ink.fg_g = 0.09;
+    ink.fg_b = 0.08;
+    ink.num_r = 0.04;
+    ink.num_g = 0.16;
+    ink.num_b = 0.40;
+    ink.name_r = 0.02;
+    ink.name_g = 0.32;
+    ink.name_b = 0.26;
+    ink.unit_r = 0.38;
+    ink.unit_g = 0.34;
+    ink.unit_b = 0.28;
+    ink.neg_r = 0.62;
+    ink.neg_g = 0.07;
+    ink.neg_b = 0.06;
+  }
+  return ink;
+}
+
+enum class Tok { Plain, Num, Op, Unit, Name, Comment };
+
+bool op_char(char c) {
+  return c == '+' || c == '-' || c == '*' || c == '/' || c == '^' || c == '%' || c == '=' ||
+         c == '(' || c == ')' || c == ',' || c == '&' || c == '|' || c == '<' || c == '>' || c == '~';
+}
+
+struct Run {
+  Tok tok = Tok::Plain;
+  int begin = 0;
+  int end = 0;
+};
+
+std::vector<Run> color_runs(const std::string& text) {
+  std::vector<Run> runs;
+  const int n = static_cast<int>(text.size());
+  int i = 0;
+  while (i < n) {
+    if (text[static_cast<std::size_t>(i)] == '/' && i + 1 < n && text[static_cast<std::size_t>(i + 1)] == '/') {
+      runs.push_back(Run{Tok::Comment, i, n});
+      break;
+    }
+    const unsigned char c = static_cast<unsigned char>(text[static_cast<std::size_t>(i)]);
+    if (std::isspace(c)) {
+      const int b = i;
+      while (i < n && std::isspace(static_cast<unsigned char>(text[static_cast<std::size_t>(i)]))) ++i;
+      runs.push_back(Run{Tok::Plain, b, i});
+      continue;
+    }
+    if (std::isdigit(c) || (c == '.' && i + 1 < n && std::isdigit(static_cast<unsigned char>(text[static_cast<std::size_t>(i + 1)])))) {
+      const int b = i;
+      if (text[static_cast<std::size_t>(i)] == '.') ++i;
+      while (i < n && std::isdigit(static_cast<unsigned char>(text[static_cast<std::size_t>(i)]))) ++i;
+      if (i < n && text[static_cast<std::size_t>(i)] == '.') {
+        ++i;
+        while (i < n && std::isdigit(static_cast<unsigned char>(text[static_cast<std::size_t>(i)]))) ++i;
+      }
+      runs.push_back(Run{Tok::Num, b, i});
+      continue;
+    }
+    if (op_char(static_cast<char>(c))) {
+      runs.push_back(Run{Tok::Op, i, i + 1});
+      ++i;
+      continue;
+    }
+    if (std::isalpha(c) || c == '_' || c >= 0x80) {
+      const int b = i;
+      ++i;
+      while (i < n) {
+        const unsigned char d = static_cast<unsigned char>(text[static_cast<std::size_t>(i)]);
+        if (std::isalnum(d) || d == '_' || d >= 0x80) ++i;
+        else break;
+      }
+      const std::string word = text.substr(static_cast<std::size_t>(b), static_cast<std::size_t>(i - b));
+      Tok tok = Tok::Name;
+      if (known_unit(word) || known_ingredient(word)) tok = Tok::Unit;
+      runs.push_back(Run{tok, b, i});
+      continue;
+    }
+    runs.push_back(Run{Tok::Plain, i, i + 1});
+    ++i;
+  }
+  return runs;
+}
+
+void split_result(const std::string& text, std::string& head, std::string& tail, bool& numeric, bool& negative) {
+  numeric = false;
+  negative = false;
+  head = text;
+  tail.clear();
+  if (text.empty()) return;
+  std::size_t i = 0;
+  if (text[i] == '-') {
+    negative = true;
+    ++i;
+  } else if (text[i] == '+') {
+    ++i;
+  }
+  if (i >= text.size() || text[i] < '0' || text[i] > '9') return;
+  const std::size_t start_digits = i;
+  while (i < text.size() && ((text[i] >= '0' && text[i] <= '9') || text[i] == ',')) ++i;
+  if (i < text.size() && text[i] == '/') return;
+  numeric = true;
+  if (i < text.size() && text[i] == '.') {
+    head = text.substr(0, i);
+    tail = text.substr(i);
+    return;
+  }
+  head = text.substr(0, i);
+  tail = text.substr(i);
+  (void)start_digits;
+}
+
+int px(const Glib::RefPtr<Pango::Layout>& layout, const std::string& text) {
+  layout->set_text(text.empty() ? " " : text);
+  int w = 0;
+  int h = 0;
+  layout->get_pixel_size(w, h);
+  return text.empty() ? 0 : w;
 }
 
 }  // namespace
@@ -45,6 +225,23 @@ TapeView::TapeView() {
   scroll_.add(canvas_);
   add(scroll_);
   set_size_request(220, 120);
+  mono_ = Pango::FontDescription("DejaVu Sans Mono");
+  mono_.set_size(11 * PANGO_SCALE);
+  head_font_ = Pango::FontDescription("DejaVu Sans");
+  head_font_.set_size(9 * PANGO_SCALE);
+  head_font_.set_weight(Pango::WEIGHT_BOLD);
+}
+
+void TapeView::ensure_layout() {
+  if (fonts_ready_ && layout_) return;
+  layout_ = canvas_.create_pango_layout("");
+  layout_->set_font_description(mono_);
+  layout_->set_text("0");
+  int w = 0;
+  int h = 0;
+  layout_->get_pixel_size(w, h);
+  cached_digit_w_ = std::max(6, w);
+  fonts_ready_ = true;
 }
 
 void TapeView::bind(Tape* tape, const Settings* settings) {
@@ -59,6 +256,7 @@ void TapeView::set_editing(int index) {
 }
 
 void TapeView::refresh() {
+  ensure_layout();
   const int width = std::max(canvas_.get_allocated_width(), 240);
   layout_rows(width);
   const int height = std::max(160, static_cast<int>(content_h_));
@@ -78,77 +276,131 @@ void TapeView::scroll_to_bottom() {
 
 void TapeView::layout_rows(int width) {
   rows_.clear();
+  ensure_layout();
   const double header = 78;
   double y = header;
   if (!tape_) {
     content_h_ = header + 40;
     return;
   }
-  auto layout = canvas_.create_pango_layout("");
-  Pango::FontDescription font("DejaVu Sans Mono");
-  font.set_size(11 * PANGO_SCALE);
-  layout->set_font_description(font);
   const int text_w = std::max(80, width - 56);
   const bool fraction = settings_ && settings_->fraction;
   const int digits = settings_ ? settings_->digits : 20;
+  const bool grouping = !settings_ || settings_->group_digits;
+  layout_->set_font_description(mono_);
+  layout_->set_width(-1);
+  int max_head = 0;
+  int max_tail = 0;
   for (int i = 0; i < static_cast<int>(tape_->lines.size()); ++i) {
     const TapeLine& line = tape_->lines[static_cast<std::size_t>(i)];
-    layout->set_width(text_w * PANGO_SCALE);
-    layout->set_wrap(Pango::WRAP_WORD_CHAR);
-    layout->set_text(line.input.empty() ? std::string(" ") : line.input);
-    int ew = 0;
-    int eh = 0;
-    layout->get_pixel_size(ew, eh);
-    std::string shown = line.error.empty() ? line.result.format(fraction, digits) : line.error;
-    if (shown.empty()) shown = " ";
-    layout->set_text(shown);
-    int rw = 0;
-    int rh = 0;
-    layout->get_pixel_size(rw, rh);
     Row row;
     row.index = i;
+    if (line.kind == LineKind::Blank) {
+      row.y = y;
+      row.h = 14;
+      y += row.h;
+      rows_.push_back(std::move(row));
+      continue;
+    }
+    if (line.kind == LineKind::Heading) {
+      layout_->set_font_description(head_font_);
+      layout_->set_text(line.input.empty() ? " " : line.input);
+      int w = 0;
+      int h = 0;
+      layout_->get_pixel_size(w, h);
+      row.y = y;
+      row.expr_x = 44;
+      row.expr_y = y + 6;
+      row.expr_w = w;
+      row.expr_h = h;
+      row.h = h + 16;
+      y += row.h;
+      rows_.push_back(std::move(row));
+      layout_->set_font_description(mono_);
+      continue;
+    }
+    layout_->set_width(text_w * PANGO_SCALE);
+    layout_->set_wrap(Pango::WRAP_WORD_CHAR);
+    layout_->set_text(line.input.empty() ? std::string(" ") : line.input);
+    int ew = 0;
+    int eh = 0;
+    layout_->get_pixel_size(ew, eh);
+    std::string shown;
+    if (!line.error.empty()) shown = line.error;
+    else if (line.kind == LineKind::Comment) shown.clear();
+    else if (line.result.ok()) {
+      shown = line.result.format(fraction, digits);
+      if (grouping) shown = group_digits(shown);
+    }
+    row.result_text = shown;
+    split_result(shown, row.result_head, row.result_tail, row.numeric, row.negative);
+    layout_->set_width(-1);
+    const int hw = row.numeric ? px(layout_, row.result_head) : px(layout_, shown);
+    const int tw = row.numeric ? px(layout_, row.result_tail.empty() ? " " : row.result_tail) : 0;
+    max_head = std::max(max_head, hw);
+    max_tail = std::max(max_tail, tw);
     row.y = y;
     row.expr_x = 44;
     row.expr_y = y + 4;
     row.expr_w = ew;
     row.expr_h = eh;
-    row.res_h = rh;
-    row.res_w = std::min(rw, text_w);
-    row.res_x = std::max(44.0, width - 16.0 - row.res_w);
-    row.res_y = row.expr_y + eh + 1;
-    row.h = 8 + eh + rh + 8;
-    auto spans = number_spans(line.input);
-    // Approximate hit boxes along the first expression line. Good enough to grab a number.
-    layout->set_width(-1);
-    layout->set_wrap(Pango::WRAP_WORD_CHAR);
+    row.res_h = eh;
+    row.h = 8 + eh + (shown.empty() ? 0 : eh) + 8;
+    if (!line.suggestion.empty() && !line.error.empty()) {
+      layout_->set_text("Did you mean " + line.suggestion + "?");
+      int sw = 0;
+      int sh = 0;
+      layout_->get_pixel_size(sw, sh);
+      row.has_hint = true;
+      row.hint_w = sw + 12;
+      row.hint_h = sh + 4;
+      row.h += row.hint_h + 4;
+    }
+    auto spans = line.kind == LineKind::Comment ? std::vector<NumSpan>{} : number_spans(line.input);
+    layout_->set_width(-1);
     double cx = row.expr_x;
     int cursor = 0;
     for (const NumSpan& span : spans) {
       if (span.begin > cursor) {
-        layout->set_text(line.input.substr(static_cast<std::size_t>(cursor),
+        cx += px(layout_, line.input.substr(static_cast<std::size_t>(cursor),
                                            static_cast<std::size_t>(span.begin - cursor)));
-        int pw = 0;
-        int ph = 0;
-        layout->get_pixel_size(pw, ph);
-        cx += pw;
       }
       const std::string lit = line.input.substr(static_cast<std::size_t>(span.begin),
                                                 static_cast<std::size_t>(span.end - span.begin));
-      layout->set_text(lit);
-      int nw = 0;
-      int nh = 0;
-      layout->get_pixel_size(nw, nh);
+      const int nw = std::max(8, px(layout_, lit));
       NumHit hit;
       hit.begin = span.begin;
       hit.end = span.end;
       hit.x = cx;
-      hit.w = std::max(8, nw);
+      hit.w = nw;
       row.nums.push_back(hit);
       cx += nw;
       cursor = span.end;
     }
     y += row.h;
     rows_.push_back(std::move(row));
+  }
+  const double col = std::max(120.0, width - 16.0 - max_tail);
+  for (Row& row : rows_) {
+    if (!tape_ || row.index < 0 || row.index >= static_cast<int>(tape_->lines.size())) continue;
+    const TapeLine& line = tape_->lines[static_cast<std::size_t>(row.index)];
+    if (line.kind == LineKind::Heading || line.kind == LineKind::Blank || line.kind == LineKind::Comment) continue;
+    layout_->set_width(-1);
+    if (row.numeric && line.error.empty()) {
+      const int hw = px(layout_, row.result_head);
+      row.res_x = col - hw;
+      row.res_y = row.expr_y + row.expr_h + 1;
+      row.res_w = hw + px(layout_, row.result_tail);
+    } else if (!row.result_text.empty()) {
+      const int rw = px(layout_, row.result_text);
+      row.res_w = std::min(rw, text_w);
+      row.res_x = std::max(44.0, width - 16.0 - row.res_w);
+      row.res_y = row.expr_y + row.expr_h + 1;
+    }
+    if (row.has_hint) {
+      row.hint_x = 44;
+      row.hint_y = row.res_y + row.res_h + 2;
+    }
   }
   content_h_ = std::max(header + 80, y + 28);
 }
@@ -161,24 +413,17 @@ int TapeView::row_at(double y) const {
 }
 
 bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
-  int width = std::max(2, canvas_.get_allocated_width());
-  int height = std::max(2, canvas_.get_allocated_height());
+  ensure_layout();
+  const int width = std::max(2, canvas_.get_allocated_width());
+  const int height = std::max(2, canvas_.get_allocated_height());
   const double H = std::min(8000.0, std::max(static_cast<double>(height), content_h_));
+  const Ink ink = ink_from(get_style_context());
 
-  cr->set_source_rgb(0.965, 0.945, 0.894);
+  cr->set_source_rgb(ink.paper_r, ink.paper_g, ink.paper_b);
   cr->rectangle(0, 0, width, H);
   cr->fill();
 
-  // A few paper fibers, one fill so the sheet stays cheap to paint.
-  cr->set_source_rgba(0.45, 0.36, 0.22, 0.05);
-  for (int i = 0; i < 48; ++i) {
-    const int x = static_cast<int>(fiber(i, 3) % static_cast<unsigned>(std::max(width, 1)));
-    const int y = static_cast<int>(fiber(i, 9) % static_cast<unsigned>(std::max(static_cast<int>(H), 1)));
-    cr->rectangle(x, y, 1 + static_cast<int>(fiber(i, 2) % 3), 1);
-  }
-  cr->fill();
-
-  cr->set_source_rgba(0.62, 0.50, 0.32, 0.28);
+  cr->set_source_rgba(ink.rule_r, ink.rule_g, ink.rule_b, ink.dark ? 0.35 : 0.28);
   const double rule_limit = std::min(H, 4000.0);
   for (double y = 18; y < rule_limit; y += 22) {
     cr->move_to(8, y);
@@ -187,90 +432,153 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
   cr->set_line_width(0.6);
   cr->stroke();
 
-  // Roll and perforation.
-  cr->set_source_rgb(0.90, 0.86, 0.78);
+  cr->set_source_rgba(ink.fg_r, ink.fg_g, ink.fg_b, 0.08);
   cr->rectangle(0, 0, width, 16);
   cr->fill();
-  cr->set_source_rgb(0.55, 0.48, 0.40);
-  for (int x = 14; x < width - 8; x += 14) {
-    cr->arc(x, 14, 2.2, 0, 6.283);
-    cr->fill();
-  }
-  cr->set_source_rgb(0.78, 0.22, 0.18);
-  cr->set_line_width(1.4);
+  cr->set_source_rgba(ink.neg_r, ink.neg_g, ink.neg_b, 0.85);
+  cr->set_line_width(1.2);
   cr->move_to(34, 22);
   cr->line_to(34, H);
   cr->stroke();
 
-  auto layout = canvas_.create_pango_layout("");
-  Pango::FontDescription head("DejaVu Sans");
-  head.set_size(9 * PANGO_SCALE);
-  head.set_weight(Pango::WEIGHT_BOLD);
-  layout->set_font_description(head);
-  layout->set_text("LUNDUKE");
-  cr->set_source_rgb(0.35, 0.24, 0.16);
+  layout_->set_font_description(head_font_);
+  layout_->set_text("LUNDUKE");
+  cr->set_source_rgb(ink.fg_r, ink.fg_g, ink.fg_b);
   cr->move_to(44, 22);
-  layout->show_in_cairo_context(cr);
+  layout_->show_in_cairo_context(cr);
   Pango::FontDescription sub("DejaVu Sans");
   sub.set_size(8 * PANGO_SCALE);
-  layout->set_font_description(sub);
-  layout->set_text("CALCULATOR TAPE");
+  layout_->set_font_description(sub);
+  layout_->set_text("CALCULATOR TAPE");
   cr->move_to(44, 36);
-  layout->show_in_cairo_context(cr);
-  cr->set_source_rgba(0.35, 0.24, 0.16, 0.45);
-  cr->set_line_width(0.8);
-  cr->move_to(44, 54);
-  cr->line_to(width - 16, 54);
-  cr->stroke();
-  cr->move_to(44, 57);
-  cr->line_to(width - 16, 57);
-  cr->stroke();
+  layout_->show_in_cairo_context(cr);
 
-  Pango::FontDescription mono("DejaVu Sans Mono");
-  mono.set_size(11 * PANGO_SCALE);
-  layout->set_font_description(mono);
-  const int text_w = std::max(80, width - 56);
-  layout->set_width(text_w * PANGO_SCALE);
-  layout->set_wrap(Pango::WRAP_WORD_CHAR);
-
+  layout_->set_font_description(mono_);
   if (!tape_ || tape_->lines.empty()) {
-    cr->set_source_rgba(0.35, 0.28, 0.18, 0.55);
-    layout->set_text("The tape is empty.\nType a line and press Enter.");
+    cr->set_source_rgba(ink.fg_r, ink.fg_g, ink.fg_b, 0.55);
+    layout_->set_text("The tape is empty.\nType a line and press Enter.");
     cr->move_to(44, 68);
-    layout->show_in_cairo_context(cr);
+    layout_->show_in_cairo_context(cr);
   }
 
-  const bool fraction = settings_ && settings_->fraction;
-  const int digits = settings_ ? settings_->digits : 20;
   for (const Row& row : rows_) {
     if (row.index < 0 || !tape_ || row.index >= static_cast<int>(tape_->lines.size())) continue;
     const TapeLine& line = tape_->lines[static_cast<std::size_t>(row.index)];
+    if (line.kind == LineKind::Blank) continue;
     if (row.index == hover_ || row.index == editing_) {
-      cr->set_source_rgba(0.55, 0.42, 0.12, row.index == editing_ ? 0.16 : 0.08);
+      cr->set_source_rgba(ink.fg_r, ink.fg_g, ink.fg_b, row.index == editing_ ? 0.10 : 0.05);
       cr->rectangle(4, row.y, width - 8, row.h);
       cr->fill();
     }
-    cr->set_source_rgb(0.16, 0.13, 0.09);
-    const std::string input = line.input;
-    layout->set_text(input);
-    cr->move_to(row.expr_x, row.expr_y);
-    layout->show_in_cairo_context(cr);
-
-    std::string shown;
-    if (!line.error.empty()) {
-      cr->set_source_rgb(0.55, 0.16, 0.13);
-      shown = line.error;
-    } else {
-      cr->set_source_rgb(0.11, 0.16, 0.28);
-      shown = line.result.format(fraction, digits);
+    if (line.kind == LineKind::Heading) {
+      layout_->set_font_description(head_font_);
+      layout_->set_text(line.input);
+      cr->set_source_rgb(ink.fg_r, ink.fg_g, ink.fg_b);
+      cr->move_to(row.expr_x, row.expr_y);
+      layout_->show_in_cairo_context(cr);
+      cr->set_source_rgba(ink.rule_r, ink.rule_g, ink.rule_b, 0.9);
+      cr->set_line_width(1);
+      cr->move_to(row.expr_x, row.expr_y + row.expr_h + 2);
+      cr->line_to(width - 16, row.expr_y + row.expr_h + 2);
+      cr->stroke();
+      layout_->set_font_description(mono_);
+      continue;
     }
-    layout->set_text(shown);
-    cr->move_to(row.res_x, row.res_y);
-    layout->show_in_cairo_context(cr);
-
-    // Number underlines hint that a figure can be dragged.
+    layout_->set_width(-1);
+    double x = row.expr_x;
+    if (line.kind == LineKind::Comment) {
+      cr->set_source_rgb(ink.comment_r, ink.comment_g, ink.comment_b);
+      layout_->set_text(line.input);
+      cr->move_to(x, row.expr_y);
+      layout_->show_in_cairo_context(cr);
+      continue;
+    }
+    for (const Run& run : color_runs(line.input)) {
+      const std::string piece = line.input.substr(static_cast<std::size_t>(run.begin),
+                                                 static_cast<std::size_t>(run.end - run.begin));
+      if (run.tok == Tok::Num) cr->set_source_rgb(ink.num_r, ink.num_g, ink.num_b);
+      else if (run.tok == Tok::Op) cr->set_source_rgb(ink.op_r, ink.op_g, ink.op_b);
+      else if (run.tok == Tok::Unit) cr->set_source_rgb(ink.unit_r, ink.unit_g, ink.unit_b);
+      else if (run.tok == Tok::Name) cr->set_source_rgb(ink.name_r, ink.name_g, ink.name_b);
+      else if (run.tok == Tok::Comment) cr->set_source_rgb(ink.comment_r, ink.comment_g, ink.comment_b);
+      else cr->set_source_rgb(ink.fg_r, ink.fg_g, ink.fg_b);
+      layout_->set_text(piece);
+      cr->move_to(x, row.expr_y);
+      layout_->show_in_cairo_context(cr);
+      int w = 0;
+      int h = 0;
+      layout_->get_pixel_size(w, h);
+      if (!line.error.empty() && line.error_begin >= 0 && run.end > line.error_begin && run.begin < line.error_end) {
+        const int from = std::max(run.begin, line.error_begin);
+        const int to = std::min(run.end, line.error_end);
+        const int pre = px(layout_, line.input.substr(static_cast<std::size_t>(run.begin),
+                                                      static_cast<std::size_t>(from - run.begin)));
+        const int uw = px(layout_, line.input.substr(static_cast<std::size_t>(from),
+                                                     static_cast<std::size_t>(to - from)));
+        cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
+        cr->set_line_width(1.2);
+        const double uy = row.expr_y + row.expr_h - 1;
+        cr->move_to(x + pre, uy);
+        cr->line_to(x + pre + std::max(4, uw), uy);
+        cr->stroke();
+      }
+      x += w;
+    }
+    if (!line.error.empty()) {
+      cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
+      layout_->set_text(line.error);
+      cr->move_to(row.res_x, row.res_y);
+      layout_->show_in_cairo_context(cr);
+    } else if (!row.result_text.empty()) {
+      if (row.negative) cr->set_source_rgb(ink.neg_r, ink.neg_g, ink.neg_b);
+      else cr->set_source_rgb(ink.num_r, ink.num_g, ink.num_b);
+      if (row.numeric) {
+        layout_->set_text(row.result_head);
+        cr->move_to(row.res_x, row.res_y);
+        layout_->show_in_cairo_context(cr);
+        int hw = 0;
+        int hh = 0;
+        layout_->get_pixel_size(hw, hh);
+        if (!row.result_tail.empty()) {
+          const bool unit = row.result_tail.size() > 1 && row.result_tail[0] != '.';
+          if (row.result_tail[0] == '.') {
+            const auto sp = row.result_tail.find(' ');
+            layout_->set_text(sp == std::string::npos ? row.result_tail : row.result_tail.substr(0, sp));
+            cr->move_to(row.res_x + hw, row.res_y);
+            layout_->show_in_cairo_context(cr);
+            int dw = 0;
+            int dh = 0;
+            layout_->get_pixel_size(dw, dh);
+            if (sp != std::string::npos) {
+              cr->set_source_rgb(ink.unit_r, ink.unit_g, ink.unit_b);
+              layout_->set_text(row.result_tail.substr(sp));
+              cr->move_to(row.res_x + hw + dw, row.res_y);
+              layout_->show_in_cairo_context(cr);
+            }
+          } else if (unit) {
+            cr->set_source_rgb(ink.unit_r, ink.unit_g, ink.unit_b);
+            layout_->set_text(row.result_tail);
+            cr->move_to(row.res_x + hw, row.res_y);
+            layout_->show_in_cairo_context(cr);
+          }
+        }
+      } else {
+        layout_->set_text(row.result_text);
+        cr->move_to(row.res_x, row.res_y);
+        layout_->show_in_cairo_context(cr);
+      }
+    }
+    if (row.has_hint) {
+      cr->set_source_rgba(ink.num_r, ink.num_g, ink.num_b, ink.dark ? 0.28 : 0.12);
+      cr->rectangle(row.hint_x, row.hint_y, row.hint_w, row.hint_h);
+      cr->fill();
+      cr->set_source_rgb(ink.num_r, ink.num_g, ink.num_b);
+      layout_->set_text("Did you mean " + line.suggestion + "?");
+      cr->move_to(row.hint_x + 6, row.hint_y + 2);
+      layout_->show_in_cairo_context(cr);
+    }
     if (row.index == hover_) {
-      cr->set_source_rgba(0.45, 0.28, 0.08, 0.35);
+      cr->set_source_rgba(ink.num_r, ink.num_g, ink.num_b, 0.45);
       cr->set_line_width(1);
       for (const NumHit& num : row.nums) {
         cr->move_to(num.x, row.expr_y + row.expr_h - 1);
@@ -279,11 +587,6 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
       cr->stroke();
     }
   }
-
-  // Soft right-edge shade, like paper lifting off the desk.
-  cr->set_source_rgba(0.35, 0.28, 0.16, 0.08);
-  cr->rectangle(width - 8, 0, 8, H);
-  cr->fill();
   return true;
 }
 
@@ -297,7 +600,13 @@ bool TapeView::on_press(GdkEventButton* event) {
   for (const Row& row : rows_) {
     if (event->y < row.y || event->y >= row.y + row.h) continue;
     press_line_ = row.index;
-    if (event->y >= row.res_y - 2) press_result_ = true;
+    if (row.has_hint && event->x >= row.hint_x && event->x <= row.hint_x + row.hint_w &&
+        event->y >= row.hint_y && event->y <= row.hint_y + row.hint_h) {
+      signal_accept_suggestion.emit(row.index);
+      press_line_ = -1;
+      return true;
+    }
+    if (event->y >= row.res_y - 2 && event->y < row.res_y + row.res_h + 2) press_result_ = true;
     for (const NumHit& num : row.nums) {
       if (event->x >= num.x - 2 && event->x <= num.x + num.w + 2 && event->y < row.res_y) {
         press_num_ = true;
@@ -348,6 +657,10 @@ bool TapeView::on_release(GdkEventButton* event) {
       signal_copy.emit(line.result.edit_text(fraction, digits));
     }
     return true;
+  }
+  if (press_line_ >= 0 && press_line_ < static_cast<int>(tape_->lines.size())) {
+    const LineKind kind = tape_->lines[static_cast<std::size_t>(press_line_)].kind;
+    if (kind == LineKind::Blank) return true;
   }
   signal_edit_line.emit(press_line_);
   return true;

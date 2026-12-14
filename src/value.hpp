@@ -82,6 +82,8 @@ class Value {
   mpq_class unit_offset;
   std::string unit_symbol;
   bool unit_locked = false;
+  // Fuel consumption (L/100km) is stored as the reciprocal of distance/volume.
+  bool unit_inverse = false;
   bool affine = false;
   bool temp_delta = false;
   bool is_percent = false;
@@ -110,5 +112,8 @@ class Value {
 mpq_class q_make(long num, long den = 1);
 mpz_class z_pow_ui(unsigned long base, unsigned long exp);
 std::string format_real(mpfr_srcptr x, int digits);
+// Insert thousands separators into a plain decimal result. Leaves dates,
+// fractions, durations, and anything already punctuated alone.
+std::string group_digits(const std::string& text);
 
 }  // namespace lc

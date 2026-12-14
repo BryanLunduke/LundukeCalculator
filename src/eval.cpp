@@ -5,15 +5,19 @@
 
 #include "date.hpp"
 #include "fail.hpp"
+#include "suggest.hpp"
 #include "text.hpp"
 #include "units.hpp"
 
 #include <algorithm>
+#include <cstdlib>
+#include <chrono>
 #include <cmath>
 #include <ctime>
 #include <limits>
 #include <map>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -27,6 +31,12 @@ std::string too_big() {
 
 bool add_ll(long long a, long long b, long long& out);
 bool mul_ll(long long a, long long b, long long& out);
+
+struct CancelSignal {};
+
+bool stop_requested(const Options& opt) {
+  return opt.cancel && opt.cancel->load(std::memory_order_relaxed);
+}
 
 mpfr_prec_t prec_for(int digits) {
   if (digits < 1) digits = 1;
@@ -213,21 +223,39 @@ struct Resolved {
   bool plain_atom = false;
 };
 
-Resolved resolve_unit(const UNode& n) {
+void scale_typography(UnitInfo& info, const Options& opt) {
+  if (info.scale == 0) return;
+  const mpq_class inch = q_make(127, 5000);
+  const int dpi = opt.typography_dpi < 1 ? 96 : opt.typography_dpi;
+  const int em = opt.em_pixels < 1 ? 16 : opt.em_pixels;
+  mpq_class px = inch / dpi;
+  px.canonicalize();
+  if (info.scale == 2) {
+    px *= em;
+    px.canonicalize();
+  }
+  info.factor = px;
+}
+
+Resolved resolve_unit(const UNode& n, const Options& opt) {
   if (n.type == UNode::Type::Atom) {
     const UnitInfo* u = lookup_unit(n.name);
     if (!u) {
-      throw Fail("Unknown unit '" + n.name + "'");
+      throw Fail("Unknown unit '" + n.name + "'", false, n.begin, n.end);
     }
     if (u->temperature && n.exp != 1) {
-      throw Fail("Can't raise a temperature to a power");
+      throw Fail("Can't raise a temperature to a power", false, n.begin, n.end);
+    }
+    if (u->inverse && n.exp != 1) {
+      throw Fail("That fuel unit can't be raised to a power", false, n.begin, n.end);
     }
     Resolved r;
     r.info = *u;
+    scale_typography(r.info, opt);
     r.symbol = n.symbol.empty() ? u->symbol : n.symbol;
     r.plain_atom = n.exp == 1;
     if (n.exp != 1) {
-      r.info.factor = pow_q(u->factor, n.exp);
+      r.info.factor = pow_q(r.info.factor, n.exp);
       r.info.dim = u->dim * n.exp;
       r.info.offset = 0;
       r.info.temperature = false;
@@ -240,8 +268,8 @@ Resolved resolve_unit(const UNode& n) {
   if (n.kids.size() != 2) {
     throw Fail("That unit is incomplete");
   }
-  Resolved left = resolve_unit(n.kids[0]);
-  Resolved right = resolve_unit(n.kids[1]);
+  Resolved left = resolve_unit(n.kids[0], opt);
+  Resolved right = resolve_unit(n.kids[1], opt);
   if (left.info.temperature || right.info.temperature) {
     throw Fail("Can't combine temperatures into a compound unit");
   }
@@ -271,6 +299,19 @@ Value apply_resolved(const Value& coef, const Resolved& ru, const Options& opt) 
     return Value::error("Put the unit right after a plain number");
   }
   const std::string symbol = ru.symbol.empty() ? ru.info.symbol : ru.symbol;
+  if (ru.info.inverse) {
+    if (!coef.is_rational()) return Value::error("That fuel figure needs an exact number");
+    if (coef.q() == 0) return Value::error("That fuel figure can't be zero");
+    mpq_class si = q_make(1, 1) / (coef.q() * ru.info.factor);
+    si.canonicalize();
+    Value v = Value::rational(si);
+    v.dim = ru.info.dim;
+    v.unit_factor = ru.info.factor;
+    v.unit_symbol = symbol;
+    v.unit_inverse = true;
+    v.unit_locked = true;
+    return v;
+  }
   if (ru.info.temperature) {
     if (coef.is_rational()) {
       Value v = Value::rational(coef.q() * ru.info.factor + ru.info.offset);
@@ -362,6 +403,7 @@ Value convert_resolved(const Value& v, const Resolved& ru) {
   r.unit_factor = ru.info.factor;
   r.unit_offset = 0;
   r.unit_locked = true;
+  r.unit_inverse = ru.info.inverse;
   r.ambiguous_meter = false;
   r.customary = false;
   return r;
@@ -873,6 +915,23 @@ Value date_plus_whole_days(const Value& date, const mpq_class& days) {
   return r;
 }
 
+Value inverse_from_shown(const mpq_class& shown, const Value& like) {
+  if (shown == 0) return Value::error("That fuel figure can't be zero");
+  mpq_class si = q_make(1, 1) / (shown * like.unit_factor);
+  si.canonicalize();
+  Value r = Value::rational(si);
+  r.dim = like.dim;
+  r.unit_inverse = true;
+  r.unit_factor = like.unit_factor;
+  r.unit_symbol = like.unit_symbol;
+  r.unit_locked = true;
+  return r;
+}
+
+bool shown_of(const Value& v, mpq_class& out) {
+  return v.is_rational() && v.try_shown(out);
+}
+
 Value add_values(const Value& aa, const Value& bb, const Options& opt) {
   Value a = aa;
   Value b = bb;
@@ -930,6 +989,22 @@ Value add_values(const Value& aa, const Value& bb, const Options& opt) {
       return add_temp(b, a, false, opt);
     }
     return add_temp(a, b, false, opt);
+  }
+
+  if (a.unit_inverse || b.unit_inverse) {
+    mpq_class sa;
+    mpq_class sb;
+    if (a.unit_inverse && b.unit_inverse && a.unit_symbol == b.unit_symbol && shown_of(a, sa) &&
+        shown_of(b, sb)) {
+      return inverse_from_shown(sa + sb, a);
+    }
+    if (a.unit_inverse && b.dimensionless() && !b.is_date && shown_of(a, sa) && b.is_rational()) {
+      return inverse_from_shown(sa + b.q(), a);
+    }
+    if (b.unit_inverse && a.dimensionless() && !a.is_date && shown_of(b, sb) && a.is_rational()) {
+      return inverse_from_shown(sb + a.q(), b);
+    }
+    return Value::error("Convert both fuel figures to the same unit before adding");
   }
 
   if (a.dim != b.dim) {
@@ -1024,6 +1099,18 @@ Value sub_values(const Value& aa, const Value& bb, const Options& opt) {
   if (a.affine || b.affine || a.temp_delta || b.temp_delta) {
     return add_temp(a, b, true, opt);
   }
+  if (a.unit_inverse || b.unit_inverse) {
+    mpq_class sa;
+    mpq_class sb;
+    if (a.unit_inverse && b.unit_inverse && a.unit_symbol == b.unit_symbol && shown_of(a, sa) &&
+        shown_of(b, sb)) {
+      return inverse_from_shown(sa - sb, a);
+    }
+    if (a.unit_inverse && b.dimensionless() && !b.is_date && shown_of(a, sa) && b.is_rational()) {
+      return inverse_from_shown(sa - b.q(), a);
+    }
+    return Value::error("Convert both fuel figures to the same unit before subtracting");
+  }
   if (a.dim != b.dim) {
     return Value::error("Can't subtract " + dimension_name(b.dim, false, false) + " from " +
                         dimension_name(a.dim, false, false));
@@ -1076,6 +1163,16 @@ Value mul_values(const Value& aa, const Value& bb, const Options& opt) {
   }
   if (a.affine && b.dimensionless()) return scale_temp(a, b, opt);
   if (b.affine && a.dimensionless()) return scale_temp(b, a, opt);
+  if (a.unit_inverse || b.unit_inverse) {
+    mpq_class shown;
+    if (a.unit_inverse && b.dimensionless() && !b.is_date && shown_of(a, shown) && b.is_rational()) {
+      return inverse_from_shown(shown * b.q(), a);
+    }
+    if (b.unit_inverse && a.dimensionless() && !a.is_date && shown_of(b, shown) && a.is_rational()) {
+      return inverse_from_shown(shown * a.q(), b);
+    }
+    return Value::error("Can't multiply those fuel figures");
+  }
 
   Value r = mul_mag(a, b, opt);
   r.dim = a.dim + b.dim;
@@ -1148,6 +1245,14 @@ Value div_values(const Value& a, const Value& b, const Options& opt) {
       return scale_temp(a, inv, opt);
     }
     return Value::error("Can't divide temperatures");
+  }
+  if (a.unit_inverse || b.unit_inverse) {
+    mpq_class shown;
+    if (a.unit_inverse && b.dimensionless() && !b.is_date && shown_of(a, shown) && b.is_rational() &&
+        !is_zero_q(b.q())) {
+      return inverse_from_shown(shown / b.q(), a);
+    }
+    return Value::error("Can't divide those fuel figures");
   }
   Value r;
   if (a.is_rational() && b.is_rational()) {
@@ -1324,7 +1429,16 @@ Value factorial_of(const Value& v, const Options& opt) {
     return Value::error("That factorial is too big (limit is " + std::to_string(opt.max_factorial) + ")");
   }
   mpz_class r = 1;
+  if (const char* hold = std::getenv("LUNDUKE_CALC_BUSY_HOLD")) {
+    const int ms = std::atoi(hold);
+    for (int waited = 0; waited < ms; waited += 20) {
+      if (stop_requested(opt)) throw CancelSignal();
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+  }
   for (long i = 2; i <= n; ++i) {
+    if (stop_requested(opt)) throw CancelSignal();
+    if ((i & 63) == 0) std::this_thread::yield();
     r *= i;
     if (static_cast<long>(mpz_sizeinbase(r.get_mpz_t(), 2)) > opt.max_bits) {
       return Value::error(too_big());
@@ -1822,6 +1936,8 @@ struct Runner {
   Environment& env;
   const Options& opt;
   int depth = 0;
+  int err_begin_ = -1;
+  int err_end_ = -1;
 
   Value eval_additive(const Node* n) {
     struct Term {
@@ -1896,6 +2012,7 @@ struct Runner {
     return acc;
   }
 
+  Value eval_node(const Node* n);
   Value eval(const Node* n) {
     struct Depth {
       int& d;
@@ -1903,9 +2020,22 @@ struct Runner {
       ~Depth() { --d; }
     };
     if (!n) return Value::error("Nothing to evaluate");
+    if (stop_requested(opt)) throw CancelSignal();
     if (depth > 2048) throw Fail("That expression is nested too deeply");
     Depth guard(depth);
-    switch (n->kind) {
+    const int before = err_begin_;
+    Value v = eval_node(n);
+    if (!v.ok() && before < 0 && err_begin_ < 0) {
+      err_begin_ = n->begin;
+      err_end_ = n->end;
+    }
+    return v;
+  }
+};
+
+Value Runner::eval_node(const Node* n) {
+  if (!n) return Value::error("Nothing to evaluate");
+  switch (n->kind) {
       case Node::Kind::Number:
         return Value::rational(n->number);
       case Node::Kind::Ident:
@@ -1967,9 +2097,13 @@ struct Runner {
         if (n->kids.empty()) return Value::error("Missing a number before the unit");
         Value coef = eval(n->kids[0].get());
         try {
-          Resolved ru = resolve_unit(n->unit);
+          Resolved ru = resolve_unit(n->unit, opt);
           return apply_resolved(coef, ru, opt);
         } catch (const Fail& e) {
+          if (err_begin_ < 0 && e.begin >= 0) {
+            err_begin_ = e.begin;
+            err_end_ = e.end;
+          }
           return Value::error(e.what());
         }
       }
@@ -1977,9 +2111,13 @@ struct Runner {
         if (n->kids.empty()) return Value::error("Nothing to convert");
         Value v = eval(n->kids[0].get());
         try {
-          Resolved ru = resolve_unit(n->unit);
+          Resolved ru = resolve_unit(n->unit, opt);
           return convert_resolved(v, ru);
         } catch (const Fail& e) {
+          if (err_begin_ < 0 && e.begin >= 0) {
+            err_begin_ = e.begin;
+            err_end_ = e.end;
+          }
           return Value::error(e.what());
         }
       }
@@ -2021,10 +2159,113 @@ struct Runner {
         v.is_date = true;
         return v;
       }
+      case Node::Kind::Aggregate: {
+        if (env.above.empty()) {
+          if (n->text == "average") return Value::error("Nothing above to average");
+          return Value::rational(0);
+        }
+        Value sum = env.above[0];
+        for (std::size_t i = 1; i < env.above.size(); ++i) {
+          sum = add_values(sum, env.above[i], opt);
+          if (!sum.ok()) return sum;
+        }
+        if (n->text == "average") {
+          return div_values(sum, Value::rational(q_make(static_cast<long>(env.above.size()), 1)), opt);
+        }
+        return sum;
+      }
+      case Node::Kind::Density: {
+        if (n->kids.empty()) return Value::error("Name the ingredient after a volume");
+        Value vol = eval(n->kids[0].get());
+        if (!vol.ok()) return vol;
+        if (!(vol.dim.L == 3 && vol.dim.M == 0 && vol.dim.T == 0 && vol.dim.K == 0 && vol.dim.B == 0)) {
+          return Value::error("Ingredient amounts start from a volume, for example 1 cup flour");
+        }
+        const UnitInfo* cup = lookup_unit("cup");
+        if (!cup || !vol.is_rational()) return Value::error("That ingredient amount needs an exact volume");
+        const mpq_class grams = grams_per_us_cup(n->text);
+        if (grams == 0 && !known_ingredient(n->text)) return Value::error("Unknown ingredient '" + n->text + "'");
+        mpq_class per_m3 = (grams / 1000) / cup->factor;
+        per_m3.canonicalize();
+        Value mass = Value::rational(vol.q() * per_m3);
+        mass.dim.M = 1;
+        mass.unit_factor = 1;
+        mass.unit_symbol = "kg";
+        return mass;
+      }
+      case Node::Kind::Phrase: {
+        std::vector<Value> args;
+        args.reserve(n->kids.size());
+        for (const auto& kid : n->kids) {
+          Value v = eval(kid.get());
+          if (!v.ok()) return v;
+          args.push_back(std::move(v));
+        }
+        auto ratio = [](const Value& v, mpq_class& q) {
+          if (!v.is_rational() || v.is_date || v.affine || v.is_percent) return false;
+          if (!v.dimensionless()) return false;
+          q = v.q();
+          return true;
+        };
+        if (n->text == "off" && args.size() == 2) {
+          mpq_class p;
+          if (!ratio(args[0], p)) return Value::error("Percent off needs a plain percent");
+          Value factor = Value::rational(q_make(1, 1) - p / 100);
+          return mul_values(args[1], factor, opt);
+        }
+        if (n->text == "whatpct" && args.size() == 2) {
+          if (!args[0].is_rational() || !args[1].is_rational()) return Value::error("That percent needs exact numbers");
+          if (args[1].q() == 0) return Value::error("Can't divide by zero");
+          Value r = div_values(args[0], args[1], opt);
+          if (!r.ok()) return r;
+          if (!r.is_rational() || !r.dimensionless()) return Value::error("Those two values aren't a percent");
+          r.is_percent = true;
+          return r;
+        }
+        if (n->text == "ofwhat" && args.size() == 2) {
+          mpq_class p;
+          if (!ratio(args[0], p) || p == 0) return Value::error("That percent needs a non-zero number");
+          if (!args[1].is_rational()) return Value::error("That amount needs to be exact");
+          Value denom = Value::rational(p / 100);
+          return div_values(args[1], denom, opt);
+        }
+        if (n->text == "tip" && args.size() >= 2) {
+          mpq_class p;
+          if (!ratio(args[0], p)) return Value::error("A tip needs a plain percent");
+          Value rate = Value::rational(p / 100);
+          Value tip = mul_values(args[1], rate, opt);
+          if (!tip.ok()) return tip;
+          if (args.size() == 2) return tip;
+          Value total = add_values(args[1], tip, opt);
+          if (!total.ok()) return total;
+          return div_values(total, args[2], opt);
+        }
+        if (n->text == "split" && args.size() == 2) {
+          return div_values(args[0], args[1], opt);
+        }
+        if ((n->text == "increase" || n->text == "decrease") && args.size() == 2) {
+          mpq_class p;
+          if (!ratio(args[1], p)) return Value::error("That percent needs a plain number");
+          const mpq_class signed_p = n->text == "decrease" ? -p : p;
+          Value factor = Value::rational(q_make(1, 1) + signed_p / 100);
+          return mul_values(args[0], factor, opt);
+        }
+        if (n->text == "change" && args.size() == 2) {
+          if (!args[0].is_rational() || !args[1].is_rational()) return Value::error("Percent change needs exact numbers");
+          if (args[0].q() == 0) return Value::error("Can't measure a change from zero");
+          Value delta = sub_values(args[1], args[0], opt);
+          if (!delta.ok()) return delta;
+          Value r = div_values(delta, args[0], opt);
+          if (!r.ok()) return r;
+          if (!r.is_rational() || !r.dimensionless()) return Value::error("Those two values aren't a percent change");
+          r.is_percent = true;
+          return r;
+        }
+        return Value::error("That phrase isn't one this calculator knows");
+      }
     }
     return Value::error("Can't evaluate that");
-  }
-};
+}
 
 std::string grouped_bin(const std::string& bits) {
   std::string out;
@@ -2051,18 +2292,26 @@ ParseOutput Engine::parse(const std::string& input, const Options& opt) const {
 EvalOutput Engine::eval_tree(const Node* node, Environment& env, const Options& opt) const {
   EvalOutput out;
   try {
-    Runner runner{env, opt, 0};
+    Runner runner{env, opt};
     Value raw = runner.eval(node);
     out.truncated = programmer_fraction(raw, opt);
     out.value = mask_programmer(raw, opt);
+    out.error_begin = runner.err_begin_;
+    out.error_end = runner.err_end_;
+  } catch (const CancelSignal&) {
+    out.cancelled = true;
+    out.value = Value::error("Cancelled");
   } catch (const Fail& e) {
     out.value = Value::error(e.what());
     out.incomplete = e.incomplete;
+    out.error_begin = e.begin;
+    out.error_end = e.end;
   } catch (const std::bad_alloc&) {
     out.value = Value::error("That number is too big to fit in memory");
   } catch (const std::exception& e) {
     out.value = Value::error(std::string("Couldn't finish that: ") + e.what());
   }
+  if (!out.value.ok()) decorate_error(out, env);
   return out;
 }
 
@@ -2071,7 +2320,10 @@ EvalOutput Engine::evaluate(const std::string& input, Environment& env, const Op
   EvalOutput out;
   if (!parsed.root) {
     out.incomplete = parsed.incomplete;
+    out.error_begin = parsed.error_begin;
+    out.error_end = parsed.error_end;
     out.value = Value::error(parsed.error.empty() ? "Can't parse that" : parsed.error);
+    decorate_error(out, env);
     return out;
   }
   return eval_tree(parsed.root.get(), env, opt);

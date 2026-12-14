@@ -7,13 +7,19 @@
   <summary>Exact desktop calculator with a paper tape</summary>
   <description>
     <p>Lunduke Calculator is the desktop calculator for LCOS. It keeps an exact paper tape, understands units, dates, and percentages, and includes basic, scientific, and programmer faceplates.</p>
-    <p>Arithmetic stays exact when it can: one tenth plus two tenths is three tenths, and a named line can be edited later so everything below it recalculates.</p>
+    <p>Arithmetic stays exact when it can: one tenth plus two tenths is three tenths, and a named line can be edited later so only what depends on it recalculates.</p>
+    <p>Version 1.2 adds a notebook of tapes, headings and totals, background calculation you can cancel, accounting-style results, and a programmer toolkit for floating-point bits.</p>
   </description>
   <launchable type="desktop-id">org.lunduke.Calculator.desktop</launchable>
   <provides>
     <binary>lunduke-calculator</binary>
   </provides>
   <releases>
+    <release version="1.2.0" date="2026-12-14">
+      <description>
+        <p>Background calculation with cancel, dependency-only recalculation, notebook tapes, accounting-style results, natural phrases, more units, and a programmer toolkit.</p>
+      </description>
+    </release>
     <release version="1.1.0-3" date="2026-12-14"/>
     <release version="1.1.0" date="2026-12-13"/>
   </releases>

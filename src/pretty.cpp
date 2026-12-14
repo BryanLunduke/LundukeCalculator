@@ -217,6 +217,59 @@ Box layout_node(const Glib::RefPtr<Pango::Layout>& layout, const Node* n, double
       Box rhs = n->kids.empty() ? text_box(layout, "", px) : layout_node(layout, n->kids[0].get(), px, 0);
       return row_of({text_box(layout, n->text + " = ", px), std::move(rhs)});
     }
+    case Node::Kind::Aggregate:
+      return text_box(layout, n->text == "average" ? "average above" : "sum above", px);
+    case Node::Kind::Density: {
+      Box vol = n->kids.empty() ? text_box(layout, "", px) : layout_node(layout, n->kids[0].get(), px, 3);
+      return row_of({std::move(vol), text_box(layout, " " + n->text, px)});
+    }
+    case Node::Kind::Phrase: {
+      auto kid = [&](std::size_t i) {
+        if (i >= n->kids.size()) return text_box(layout, "?", px);
+        return layout_node(layout, n->kids[i].get(), px, 0);
+      };
+      std::vector<Box> parts;
+      if (n->text == "off") {
+        parts.push_back(kid(0));
+        parts.push_back(text_box(layout, "% off ", px));
+        parts.push_back(kid(1));
+      } else if (n->text == "whatpct") {
+        parts.push_back(kid(0));
+        parts.push_back(text_box(layout, " is what % of ", px));
+        parts.push_back(kid(1));
+      } else if (n->text == "ofwhat") {
+        parts.push_back(kid(0));
+        parts.push_back(text_box(layout, "% of what is ", px));
+        parts.push_back(kid(1));
+      } else if (n->text == "tip") {
+        parts.push_back(text_box(layout, "tip ", px));
+        parts.push_back(kid(0));
+        parts.push_back(text_box(layout, "% on ", px));
+        parts.push_back(kid(1));
+        if (n->kids.size() > 2) {
+          parts.push_back(text_box(layout, " split ", px));
+          parts.push_back(kid(2));
+        }
+      } else if (n->text == "split") {
+        parts.push_back(kid(0));
+        parts.push_back(text_box(layout, " split ", px));
+        parts.push_back(kid(1));
+      } else if (n->text == "increase" || n->text == "decrease") {
+        parts.push_back(text_box(layout, n->text + " ", px));
+        parts.push_back(kid(0));
+        parts.push_back(text_box(layout, " by ", px));
+        parts.push_back(kid(1));
+        parts.push_back(text_box(layout, "%", px));
+      } else if (n->text == "change") {
+        parts.push_back(text_box(layout, "% change from ", px));
+        parts.push_back(kid(0));
+        parts.push_back(text_box(layout, " to ", px));
+        parts.push_back(kid(1));
+      } else {
+        parts.push_back(text_box(layout, n->text, px));
+      }
+      return row_of(std::move(parts));
+    }
   }
   return text_box(layout, n->text, px);
 }

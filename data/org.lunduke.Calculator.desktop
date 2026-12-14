@@ -1,10 +1,11 @@
 [Desktop Entry]
 Name=Lunduke Calculator
 Comment=Exact desktop calculator with a paper tape
-Exec=lunduke-calculator
+Exec=lunduke-calculator %f
 Icon=org.lunduke.Calculator
 Terminal=false
 Type=Application
 Categories=Utility;Calculator;
 Keywords=calculator;math;tape;units;
+MimeType=text/x-lunduke-tape;
 StartupWMClass=lunduke-calculator

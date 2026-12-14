@@ -10,25 +10,52 @@
 
 namespace lc {
 
+enum class LineKind { Expr, Heading, Comment, Blank };
+
 struct TapeLine {
   std::string input;
   Value result;
   std::string error;
+  int error_begin = -1;
+  int error_end = -1;
+  std::string suggestion;
+  LineKind kind = LineKind::Expr;
+  std::string defined;
+  std::vector<std::string> refs;
+  bool uses_ans = false;
+  bool uses_section = false;
+  bool in_cycle = false;
+  bool analyzed = false;
 };
 
 class Tape {
  public:
   std::vector<TapeLine> lines;
   Environment env;
+  // Lines actually evaluated by the most recent recalculate call.
+  int last_eval_count = 0;
 
   void clear();
   void add_line(const std::string& input);
   void set_line(int index, const std::string& input);
   void remove_line(int index);
   void recalculate(const Engine& engine, const Options& opt);
+  // Re-evaluates index and every line that depends on it.
+  void recalculate_from(const Engine& engine, const Options& opt, int index);
+  Environment environment_before(int index) const;
 
   std::string serialize() const;
   void deserialize(const std::string& text);
+
+ private:
+  void analyze_line(int index, const Options& opt);
+  void rebuild_graph();
+  void eval_dirty(const Engine& engine, const Options& opt, const std::vector<char>& dirty);
+
+  std::vector<std::vector<int>> deps_;
+  std::vector<std::vector<int>> rev_;
 };
+
+bool magic_tape_line(const std::string& trimmed);
 
 }  // namespace lc

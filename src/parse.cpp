@@ -5,6 +5,7 @@
 
 #include "date.hpp"
 #include "fail.hpp"
+#include "phrase.hpp"
 #include "text.hpp"
 #include "units.hpp"
 
@@ -568,7 +569,7 @@ struct Parser {
   }
 
   [[noreturn]] void fail(const std::string& m, bool inc = false) const {
-    throw Fail(m, inc);
+    throw Fail(m, inc, cur().begin, cur().end);
   }
 
   struct DepthGuard {
@@ -581,10 +582,24 @@ struct Parser {
     ~DepthGuard() { --p->depth; }
   };
 
+  bool is_fl_oz_at(int index) const {
+    if (index < 0 || index + 1 >= static_cast<int>(tokens.size())) return false;
+    const Token& a = tokens[static_cast<std::size_t>(index)];
+    const Token& b = tokens[static_cast<std::size_t>(index + 1)];
+    return a.kind == Token::Kind::Id && b.kind == Token::Kind::Id && ieq(a.text, "fl") && ieq(b.text, "oz");
+  }
+
   bool is_unit_token(int index) const {
     if (index < 0 || index >= static_cast<int>(tokens.size())) return false;
+    if (is_fl_oz_at(index)) return true;
     const Token& t = tokens[static_cast<std::size_t>(index)];
     return t.kind == Token::Kind::Id && known_unit(t.text);
+  }
+
+  bool is_volume_name(const std::string& name) const {
+    const UnitInfo* info = lookup_unit(name);
+    return info && info->dim.L == 3 && info->dim.M == 0 && info->dim.T == 0 && info->dim.B == 0 &&
+           info->dim.K == 0 && !info->inverse;
   }
 
   bool keyword_id() const {
@@ -639,7 +654,39 @@ struct Parser {
     if (!is_unit_token(pos)) {
       fail("Expected a unit");
     }
+    if (is_fl_oz_at(pos)) {
+      const Token fl = advance();
+      const Token oz = advance();
+      const UnitInfo* info = lookup_unit("floz");
+      UNode u;
+      u.type = UNode::Type::Atom;
+      u.name = "floz";
+      u.exp = 1;
+      u.symbol = info ? info->symbol : "fl oz";
+      u.begin = fl.begin;
+      u.end = oz.end;
+      return u;
+    }
     const Token name = advance();
+    if ((ieq(name.text, "l") || ieq(name.text, "liter") || ieq(name.text, "litre")) &&
+        at(Token::Kind::Slash) && pos + 2 < static_cast<int>(tokens.size()) &&
+        tokens[static_cast<std::size_t>(pos + 1)].kind == Token::Kind::Num &&
+        tokens[static_cast<std::size_t>(pos + 1)].number == 100 &&
+        tokens[static_cast<std::size_t>(pos + 2)].kind == Token::Kind::Id &&
+        ieq(tokens[static_cast<std::size_t>(pos + 2)].text, "km")) {
+      advance();
+      advance();
+      const Token km = advance();
+      const UnitInfo* info = lookup_unit("l/100km");
+      UNode u;
+      u.type = UNode::Type::Atom;
+      u.name = "L/100km";
+      u.exp = 1;
+      u.symbol = info ? info->symbol : "L/100km";
+      u.begin = name.begin;
+      u.end = km.end;
+      return u;
+    }
     int exp = 1;
     // 5km2 is 5 km^2 when the digit is jammed against the unit name.
     // "km 2" keeps the space and is not an exponent.
@@ -681,6 +728,8 @@ struct Parser {
     u.type = UNode::Type::Atom;
     u.name = name.text;
     u.exp = exp;
+    u.begin = name.begin;
+    u.end = name.end;
     u.symbol = info ? info->symbol : name.text;
     if (exp != 1) {
       u.symbol += "^" + std::to_string(exp);
@@ -804,6 +853,45 @@ struct Parser {
     }
     if (at(Token::Kind::Id)) {
       const Token name = cur();
+      if ((id_is("sum") || id_is("average")) && pos + 1 < static_cast<int>(tokens.size()) &&
+          tokens[static_cast<std::size_t>(pos + 1)].kind == Token::Kind::Id &&
+          ieq(tokens[static_cast<std::size_t>(pos + 1)].text, "above")) {
+        const Token first = advance();
+        const Token second = advance();
+        auto n = std::make_unique<Node>();
+        n->kind = Node::Kind::Aggregate;
+        n->text = ieq(first.text, "average") ? "average" : "sum";
+        n->begin = first.begin;
+        n->end = second.end;
+        return n;
+      }
+      if (id_is("total")) {
+        const Token first = advance();
+        auto n = std::make_unique<Node>();
+        n->kind = Node::Kind::Aggregate;
+        n->text = "sum";
+        n->begin = first.begin;
+        n->end = first.end;
+        return n;
+      }
+      if (is_volume_name(name.text) && pos + 1 < static_cast<int>(tokens.size()) &&
+          tokens[static_cast<std::size_t>(pos + 1)].kind == Token::Kind::Id &&
+          known_ingredient(tokens[static_cast<std::size_t>(pos + 1)].text)) {
+        auto one = make_num(1);
+        one->begin = name.begin;
+        one->end = name.begin;
+        UNode unit = parse_unit_atom();
+        auto wrapped = wrap_unit(std::move(one), std::move(unit));
+        wrapped->end = tokens[static_cast<std::size_t>(pos - 1)].end;
+        const Token ing = advance();
+        auto n = std::make_unique<Node>();
+        n->kind = Node::Kind::Density;
+        n->text = canonical_ingredient(ing.text);
+        n->begin = name.begin;
+        n->end = ing.end;
+        n->kids.push_back(std::move(wrapped));
+        return n;
+      }
       if (month_from_name(name.text) && pos + 1 < static_cast<int>(tokens.size()) &&
           tokens[static_cast<std::size_t>(pos + 1)].kind == Token::Kind::Num) {
         advance();
@@ -878,11 +966,27 @@ struct Parser {
       if (is_unit_token(pos)) {
         // One unit expression, then a chain like "5 ft 11 in". A following
         // "in" is the conversion keyword and belongs to parse_expr.
+        // "cup flour in g" already carries a unit, so that "in" is not inches.
+        const bool conversion = (id_is("in") || id_is("to")) &&
+                                (e->kind == Node::Kind::Unit || e->kind == Node::Kind::Density ||
+                                 e->kind == Node::Kind::Convert);
+        if (conversion) break;
         UNode unit = parse_unit_expr();
         e = wrap_unit(std::move(e), std::move(unit));
+        if (pos > 0) e->end = tokens[static_cast<std::size_t>(pos - 1)].end;
         while (at(Token::Kind::Num) && is_unit_token(pos + 1)) {
           auto rhs = parse_number_with_unit();
           e = make_bin("+", std::move(e), std::move(rhs), true);
+        }
+        if (at(Token::Kind::Id) && known_ingredient(cur().text)) {
+          const Token ing = advance();
+          auto n = std::make_unique<Node>();
+          n->kind = Node::Kind::Density;
+          n->text = canonical_ingredient(ing.text);
+          n->begin = e->begin;
+          n->end = ing.end;
+          n->kids.push_back(std::move(e));
+          e = std::move(n);
         }
         break;
       }
@@ -1085,7 +1189,8 @@ struct Parser {
         fail("Expected a value after '='", true);
       }
       const std::string low = lower_ascii(name.text);
-      if (low == "ans" || low == "_" || low == "pi" || low == "e" || low == "today") {
+      if (low == "ans" || low == "_" || low == "pi" || low == "e" || low == "today" ||
+          low == "total" || low == "sum" || low == "average") {
         fail(name.text + " is reserved");
       }
       auto rhs = parse_expr();
@@ -1132,14 +1237,68 @@ std::string fixed_places(const mpq_class& q, int frac) {
 
 }  // namespace
 
-ParseOutput parse_expression(const std::string& input, int input_base) {
+void shift_spans(Node* node, int delta) {
+  if (!node || delta == 0) return;
+  node->begin += delta;
+  node->end += delta;
+  node->unit.begin += delta;
+  node->unit.end += delta;
+  for (UNode& kid : node->unit.kids) {
+    kid.begin += delta;
+    kid.end += delta;
+  }
+  for (auto& kid : node->kids) shift_spans(kid.get(), delta);
+}
+
+ParseOutput parse_phrase_tree(const PhraseMatch& match, int input_base, int lead) {
+  ParseOutput out;
+  auto root = std::make_unique<Node>();
+  root->kind = Node::Kind::Phrase;
+  root->text = match.kind;
+  root->begin = 0;
+  root->end = 0;
+  for (std::size_t i = 0; i < match.parts.size(); ++i) {
+    ParseOutput part = parse_expression(match.parts[i], input_base, false);
+    if (!part.root) {
+      out.error = part.error;
+      out.incomplete = part.incomplete;
+      const int base = lead + (i < match.begins.size() ? match.begins[i] : 0);
+      if (part.error_begin >= 0) {
+        out.error_begin = part.error_begin + base;
+        out.error_end = part.error_end + base;
+      }
+      return out;
+    }
+    const int base = lead + (i < match.begins.size() ? match.begins[i] : 0);
+    shift_spans(part.root.get(), base);
+    if (i == 0) root->begin = part.root->begin;
+    root->end = part.root->end;
+    root->kids.push_back(std::move(part.root));
+  }
+  out.root = std::move(root);
+  return out;
+}
+
+ParseOutput parse_expression(const std::string& input_in, int input_base, bool phrases) {
   ParseOutput out;
   if (input_base != 2 && input_base != 8 && input_base != 10 && input_base != 16) {
     input_base = 10;
   }
-  if (input.size() > 100000) {
+  if (input_in.size() > 100000) {
     out.error = "That input is too long to read";
     return out;
+  }
+  const std::string input = strip_line_comment(input_in);
+  if (phrases && input_base == 10) {
+    int lead = 0;
+    while (lead < static_cast<int>(input.size()) &&
+           std::isspace(static_cast<unsigned char>(input[static_cast<std::size_t>(lead)]))) {
+      ++lead;
+    }
+    PhraseMatch matched = match_phrase(input);
+    if (matched.ok) {
+      return parse_phrase_tree(matched, input_base, lead);
+    }
   }
   LexOut lexed = lex(input, input_base);
   if (!lexed.error.empty()) {
@@ -1170,6 +1329,8 @@ ParseOutput parse_expression(const std::string& input, int input_base) {
   } catch (const Fail& e) {
     out.error = e.what();
     out.incomplete = e.incomplete;
+    out.error_begin = e.begin;
+    out.error_end = e.end;
     out.root.reset();
   }
   return out;

@@ -406,6 +406,7 @@ void Value::copy_from(const Value& o) {
   pure_calendar = o.pure_calendar;
   calendar_months = o.calendar_months;
   meter_coef = o.meter_coef;
+  unit_inverse = o.unit_inverse;
   if (o.real_) {
     real_.reset(new RealBuf(*o.real_));
   } else {
@@ -449,6 +450,7 @@ Value& Value::operator=(Value&& o) noexcept {
     pure_calendar = o.pure_calendar;
     calendar_months = o.calendar_months;
     meter_coef = std::move(o.meter_coef);
+    unit_inverse = o.unit_inverse;
     real_ = std::move(o.real_);
     o.kind_ = Kind::Empty;
   }
@@ -513,6 +515,16 @@ bool Value::try_si(mpq_class& out) const {
 bool Value::try_shown(mpq_class& out) const {
   if (kind_ != Kind::Rational) {
     return false;
+  }
+  if (unit_inverse) {
+    mpq_class denom = q_ * unit_factor;
+    denom.canonicalize();
+    if (denom == 0) {
+      return false;
+    }
+    out = q_make(1, 1) / denom;
+    out.canonicalize();
+    return true;
   }
   out = q_;
   if (unit_offset != 0) {
@@ -679,6 +691,35 @@ std::string exact_literal(const mpq_class& q_in) {
 }
 
 }  // namespace
+
+std::string group_digits(const std::string& text) {
+  if (text.empty()) return text;
+  std::size_t i = 0;
+  if (text[i] == '-' || text[i] == '+') ++i;
+  const std::size_t int_begin = i;
+  if (i >= text.size() || text[i] < '0' || text[i] > '9') return text;
+  while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
+  const std::size_t int_end = i;
+  if (int_end - int_begin <= 3) return text;
+  if (i < text.size() && text[i] == '/') return text;
+  if (i < text.size() && text[i] != '.' && text[i] != ' ') return text;
+  if (i < text.size() && text[i] == '.') {
+    ++i;
+    if (i >= text.size() || text[i] < '0' || text[i] > '9') return text;
+    while (i < text.size() && text[i] >= '0' && text[i] <= '9') ++i;
+  }
+  if (i < text.size() && text[i] != ' ') return text;
+  std::string grouped;
+  grouped.reserve(text.size() + 8);
+  if (int_begin > 0) grouped.append(text, 0, int_begin);
+  const std::size_t n = int_end - int_begin;
+  for (std::size_t k = 0; k < n; ++k) {
+    if (k > 0 && (n - k) % 3 == 0) grouped.push_back(',');
+    grouped.push_back(text[int_begin + k]);
+  }
+  grouped.append(text, int_end, std::string::npos);
+  return grouped;
+}
 
 std::string Value::edit_text(bool fraction, int digits) const {
   if (kind_ != Kind::Rational && kind_ != Kind::Real) {

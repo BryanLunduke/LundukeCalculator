@@ -82,8 +82,10 @@ int main(int argc, char** argv) {
     } else if (arg == "--help") {
       std::cout << "lunduke-calculator " << LC_VERSION
                 << "\nA desktop calculator for LCOS.\n\n"
-                   "  --version\n  --help\n  --export-pdf FILE\n";
+                   "  --version\n  --help\n  --export-pdf FILE\n  [TAPE-FILE]\n";
       return 0;
+    } else if (!arg.empty() && arg[0] != '-') {
+      g_setenv("LUNDUKE_CALC_OPEN", arg.c_str(), TRUE);
     } else {
       args.push_back(argv[i]);
     }
@@ -92,7 +94,17 @@ int main(int argc, char** argv) {
   int count = static_cast<int>(args.size());
   char** forwarded = args.data();
   Gtk::Main kit(count, forwarded);
+  if (std::getenv("LUNDUKE_CALC_TIMING")) {
+    std::cerr << "after_gtk_ms=" << (g_get_monotonic_time() - started) / 1000.0 << "\n";
+  }
 
+  load_icon();
+  if (std::getenv("LUNDUKE_CALC_TIMING")) {
+    std::cerr << "after_icon_ms=" << (g_get_monotonic_time() - started) / 1000.0 << "\n";
+  }
+
+  lc::MainWindow window(started, self_test);
+  window.show_all();
   try {
     auto css = Gtk::CssProvider::create();
     css->load_from_data(kCss);
@@ -103,10 +115,6 @@ int main(int argc, char** argv) {
   } catch (const Glib::Error& err) {
     std::cerr << err.what() << "\n";
   }
-  load_icon();
-
-  lc::MainWindow window(started, self_test);
-  window.show_all();
   if (!pdf.empty() || self_test) {
     Glib::signal_idle().connect([&window, pdf, self_test] {
       if (!pdf.empty()) window.export_pdf(pdf);
