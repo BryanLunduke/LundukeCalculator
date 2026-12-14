@@ -3,28 +3,53 @@
 The desktop calculator for LCOS. It is a GTK 3 application with a paper
 tape, exact rational arithmetic, and three faceplates that share that tape.
 
-Version 1.1.0. License: GPL-3.0-or-later.
+Version 1.2.0. License: GPL-3.0-or-later.
 
 ## What it does
 
 * Every calculation is printed on a scrolling paper tape. Click a line to
-  edit it and everything below recalculates. Drag a number left or right to
-  scrub it. Click a result to copy it. The tape is saved under
-  `~/.local/share/lunduke-calculator/` and comes back next time.
+  edit it and that line plus anything that depends on it recalculates.
+  Drag a number left or right to scrub it; dependent lines follow.
+  Click a result to copy it. The first tab is saved as
+  `~/.local/share/lunduke-calculator/tape.txt` and comes back next time.
+  File > New Tape opens another tab. Save As writes a plain-text `.tape`
+  file (type `text/x-lunduke-tape`) that you can read without the program.
 * Arithmetic stays exact when it can. `0.1 + 0.2` is `0.3`, and
   `1/3 + 1/6` is `1/2`. Powers such as `2^1000` are full integers. Pi and
   other irrationals use MPFR at the precision chosen in Preferences.
-* Natural input covers units, dates, times, and percentages, all offline:
-  `5 ft 11 in in cm`, `350 mi / 11 gal in mpg`, `100 km/h in mph`,
-  `2 GiB in MB`, `32 F in C`, `Dec 25 - today`, `3h 40m + 2h 35m`,
-  `15% of 84.20`, `84.20 + 15%`, `15% + 84.20`.
+* Natural input covers units, dates, times, percentages, and a few
+  everyday phrases, all offline:
+  `5 ft 11 in in cm`, `350 mi / 11 gal in mpg`, `30 mpg in L/100km`,
+  `100 km/h in mph`, `8 Mbps in MB/s`, `1 cup flour in g`,
+  `1 in in px`, `32 F in C`, `Dec 25 - today`, `3h 40m + 2h 35m`,
+  `15% of 84.20`, `84.20 + 15%`, `15% + 84.20`, `20% off 80`,
+  `15 is what % of 60`, `what % of 60 is 15`, `20% of what is 15`,
+  `tip 18% on 64.20`, `tip 18% on 64.20 split 3`, `64.20 split 3`,
+  `increase 50 by 10%`, `decrease 50 by 10%`, `% change from 50 to 60`.
+  Pasting `$1,234.56` or `1.234,56 EUR` keeps the number and drops the
+  currency mark. A pasted column can become one line each, or their sum.
 * Name a line with `rent = 1450` and use `rent` later. `ans` or `_` is the
   previous result.
 * Basic, Scientific, and Programmer faceplates share the tape. Programmer
   mode shows hex, decimal, octal, and binary together, with clickable bits
-  at 8, 16, 32, or 64 bits.
+  at 8, 16, 32, or 64 bits, plus a float32/float64 bit inspector, an ASCII
+  table, and named bit fields. Those pages are built the first time you
+  open Programmer mode.
 * The display draws fractions, roots, and superscripts as you type, with a
   live result before Enter.
+* Lines that start with `#` are headings. `//` starts a comment, either
+  on its own line or after an expression. `sum above`, `total`, and
+  `average above` use the successful values since the last heading or
+  blank line, and they do not include themselves.
+* A wrong name is underlined. If something close exists, the tape offers
+  it; click the offer or press Tab while editing the line.
+* Results line up on the decimal point. Negatives are carbon red, units
+  are a quieter color taken from the theme, and the input is tinted by
+  numbers, names, and units. Digit grouping is a Preferences switch.
+  `px` is an inch divided by the dpi in Preferences (96 by default), and
+  `em` is that many pixels (16 by default).
+* Long jobs such as `10000!` run on a background thread. The window stays
+  responsive, shows a working indicator, and Esc or Stop abandons the job.
 * File, Edit, View, Mode, and Help are a classic menu bar. The window
   follows the GTK theme. There is no header bar and no network access.
 
@@ -72,7 +97,41 @@ The binary is `build/lunduke-calculator`. Settings go in
 ./packaging/build-deb.sh
 ```
 
-That produces `lunduke-calculator_1.1.0-3_amd64.deb`.
+That produces `lunduke-calculator_1.2.0-1_amd64.deb`.
+
+## Phrases and totals
+
+| You type | Result |
+| --- | --- |
+| `20% off 80` | 64 |
+| `80 + 20%` | 96 |
+| `15 is what % of 60` | 25% |
+| `what % of 60 is 15` | 25% |
+| `20% of what is 15` | 75 |
+| `tip 18% on 64.20` | the tip, 11.556 |
+| `tip 18% on 64.20 split 3` | the bill plus tip, divided by 3 |
+| `64.20 split 3` | 21.4 |
+| `increase 50 by 10%` | 55 |
+| `decrease 50 by 10%` | 45 |
+| `% change from 50 to 60` | 20% |
+
+`sum above` and `total` add every successful value since the last heading
+or the last blank line. `average above` divides that sum by how many
+values there were. A second total in the same section does not include
+the first total. A blank line or a new heading starts a fresh section.
+`ans` still means the previous result, and a heading does not clear it.
+
+Cooking densities are grams in one US cup: flour 120, sugar 200, brown
+sugar 220, butter 227, water the exact cup in millilitres, milk 245,
+rice 185, salt 292, honey 340, oil 218, cocoa 86. `cup flour in g` is
+120 g. `pt` is a printer's point (1/72 inch), not a pint; a pint is
+`pint`. `mpg` is US miles per gallon. `ukmpg` uses the imperial gallon.
+`L/100km` converts as the reciprocal of that distance per volume.
+`bps`, `kbps`, `Mbps`, and `Gbps` are bits per second. `B/s` and
+`KiB/s` are bytes per second, written as a compound unit.
+
+On a 10,000-line tape of independent numbers, editing line 1 evaluates
+only that line. The engine test prints `recalc_10k_ms`.
 
 ## Later, not in this version
 

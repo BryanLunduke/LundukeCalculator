@@ -27,6 +27,7 @@ class TapeView : public Gtk::Frame {
   sigc::signal<void, Glib::ustring> signal_copy;
   sigc::signal<void, int, Glib::ustring> signal_scrub;
   sigc::signal<void> signal_scrub_done;
+  sigc::signal<void, int> signal_accept_suggestion;
 
  private:
   struct NumHit {
@@ -47,6 +48,16 @@ class TapeView : public Gtk::Frame {
     double res_y = 0;
     double res_w = 0;
     double res_h = 0;
+    double hint_x = 0;
+    double hint_y = 0;
+    double hint_w = 0;
+    double hint_h = 0;
+    bool has_hint = false;
+    std::string result_text;
+    std::string result_head;
+    std::string result_tail;
+    bool negative = false;
+    bool numeric = false;
     std::vector<NumHit> nums;
   };
 
@@ -56,6 +67,12 @@ class TapeView : public Gtk::Frame {
   bool on_motion(GdkEventMotion* event);
   void layout_rows(int width);
   int row_at(double y) const;
+  void ensure_layout();
+  Glib::RefPtr<Pango::Layout> layout_;
+  Pango::FontDescription mono_;
+  Pango::FontDescription head_font_;
+  bool fonts_ready_ = false;
+  int cached_digit_w_ = 8;
 
   Gtk::ScrolledWindow scroll_;
   Gtk::DrawingArea canvas_;

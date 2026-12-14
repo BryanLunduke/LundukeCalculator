@@ -5,10 +5,16 @@
 
 #include "pagelayout.hpp"
 #include "parse.hpp"
+#include "paste.hpp"
 #include "text.hpp"
 #include "version.hpp"
 
+#include <glibmm/miscutils.h>
+
 #include <gdkmm/pixbuf.h>
+#include <glib.h>
+
+#include <gtkmm/filefilter.h>
 
 #include <gdk/gdkkeysyms.h>
 #include <glibmm/fileutils.h>
@@ -73,18 +79,33 @@ const char* kExamples[][2] = {
     {"rent = 1450", "Name a line, then use it"},
     {"sin(30)", "Exact in degree mode"},
     {"0xFF AND 0x0F", "Programmer logic"},
+    {"20% off 80", "A natural phrase"},
+    {"15 is what % of 60", "What percent"},
+    {"tip 18% on 64.20 split 3", "Tip, then split the total"},
+    {"# Groceries", "A heading. sum above stops here"},
+    {"sum above", "Total since the last heading or blank line"},
+    {"1 cup flour in g", "A cooking density"},
+    {"30 mpg in L/100km", "Fuel economy, reciprocal units"},
 };
 
 }  // namespace
 
 MainWindow::MainWindow(gint64 started_us, bool self_test)
     : started_us_(started_us), self_test_(self_test) {
+  if (std::getenv("LUNDUKE_CALC_TIMING")) {
+    std::cerr << "ctor_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
+  }
+  docs_.push_back(TapeDoc{});
   set_title(LC_APP_NAME);
   set_default_icon_name(LC_APP_ID);
   accel_ = Gtk::AccelGroup::create();
   add_accel_group(accel_);
+  worker_.dispatcher().connect([this] { on_calc_done(); });
 
   load_session();
+  if (std::getenv("LUNDUKE_CALC_TIMING")) {
+    std::cerr << "after_session_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
+  }
   if (const char* geom = std::getenv("LUNDUKE_CALC_GEOMETRY")) {
     int w = 800;
     int h = 600;
@@ -96,9 +117,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   set_default_size(settings_.width, settings_.height);
   set_size_request(640, 480);
 
-  build_menu();
+  build_menu_shell();
+  if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_menu_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
   build_toolbar();
-  build_programmer();
+  if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_toolbar_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
 
   entry_.set_placeholder_text("Type a calculation and press Enter");
   entry_.get_style_context()->add_class("calc-entry");
@@ -113,9 +135,8 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   pretty_scroll_.set_size_request(-1, 140);
   pretty_scroll_.add(pretty_);
 
-  stack_.add(basic_pad_, "basic");
-  stack_.add(sci_pad_, "sci");
-  stack_.add(prog_pad_, "prog");
+  ensure_pad(0);
+  if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_pad_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
   stack_.set_hexpand(true);
   stack_.set_vexpand(true);
 
@@ -128,17 +149,30 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   right_.pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
   right_.set_hexpand(true);
 
-  paned_.pack1(tape_view_, true, false);
+  auto* first_page = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL));
+  first_page->pack_start(tape_view_, Gtk::PACK_EXPAND_WIDGET);
+  tape_pages_.push_back(first_page);
+  notebook_.append_page(*first_page, docs_[0].title);
+  notebook_.signal_switch_page().connect([this](Gtk::Widget*, guint page) {
+    if (updating_) return;
+    switch_doc(static_cast<int>(page));
+  });
+  paned_.pack1(notebook_, true, false);
   paned_.pack2(right_, true, false);
   paned_.set_position(settings_.paned);
   paned_.set_wide_handle(false);
 
   status_.set_xalign(0);
+  spinner_.set_no_show_all(true);
+  spinner_.set_margin_end(6);
   status_.set_margin_start(6);
   status_.set_margin_end(6);
   status_.set_margin_top(2);
   status_.set_margin_bottom(2);
-  status_frame_.add(status_);
+  auto* status_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 4));
+  status_row->pack_start(spinner_, Gtk::PACK_SHRINK);
+  status_row->pack_start(status_, Gtk::PACK_EXPAND_WIDGET);
+  status_frame_.add(*status_row);
   status_frame_.set_shadow_type(Gtk::SHADOW_IN);
 
   root_.pack_start(menu_, Gtk::PACK_SHRINK);
@@ -147,15 +181,23 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   root_.pack_start(status_frame_, Gtk::PACK_SHRINK);
   add(root_);
 
-  tape_view_.bind(&tape_, &settings_);
+  tape_view_.bind(&tape(), &settings_);
   wire();
-  set_face(settings_.faceplate);
-  refresh_preview();
+  if (settings_.faceplate == 0) set_face(0);
   tape_view_.refresh();
 
   signal_map().connect_notify([this] {
-    set_face(settings_.faceplate);
+    if (std::getenv("LUNDUKE_CALC_TIMING")) {
+      std::cerr << "map_enter_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
+    }
+    resize(settings_.width, settings_.height);
+    move(0, 0);
     if (!settings_.show_toolbar) toolbar_.hide();
+    if (settings_.faceplate != 0) set_face(settings_.faceplate);
+    if (const char* tool = std::getenv("LUNDUKE_CALC_TOOL")) {
+      if (tools_) tools_->select_page(tool);
+    }
+    entry_.grab_focus();
     if (!reported_) {
       reported_ = true;
       startup_ms_ = (g_get_monotonic_time() - started_us_) / 1000.0;
@@ -163,8 +205,27 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
         std::cerr << "startup_ms=" << startup_ms_ << "\n";
       }
     }
-    entry_.grab_focus();
     tape_view_.scroll_to_bottom();
+    Glib::signal_idle().connect_once([this] {
+      build_menu();
+      if (const char* extra = std::getenv("LUNDUKE_CALC_TAPE2")) {
+        try {
+          new_tape_tab();
+          tape().deserialize(Glib::file_get_contents(extra));
+          recalc();
+        } catch (const Glib::Error&) {
+        }
+      }
+      if (std::getenv("LUNDUKE_CALC_PASTE_PROMPT")) {
+        offer_column_paste({"12.50", "4.25", "18.00"});
+      }
+      if (const char* typed = std::getenv("LUNDUKE_CALC_COMMIT")) {
+        if (entry_.get_text().empty()) entry_.set_text(typed);
+        commit_entry();
+      } else {
+        submit_calc(-1);
+      }
+    });
   });
   signal_delete_event().connect([this](GdkEventAny*) {
     save_state();
@@ -179,9 +240,24 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   if (const char* typed = std::getenv("LUNDUKE_CALC_ENTRY")) {
     entry_.set_text(typed);
   }
+  if (std::getenv("LUNDUKE_CALC_TIMING")) {
+    std::cerr << "after_window_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
+  }
+}
+
+void MainWindow::build_menu_shell() {
+  const char* names[] = {"_File", "_Edit", "_View", "_Mode", "_Help"};
+  for (const char* name : names) {
+    auto* item = Gtk::manage(new Gtk::MenuItem(name, true));
+    item->set_submenu(*Gtk::manage(new Gtk::Menu()));
+    menu_.append(*item);
+  }
 }
 
 void MainWindow::build_menu() {
+  if (menus_ready_) return;
+  menus_ready_ = true;
+  for (Gtk::Widget* child : menu_.get_children()) menu_.remove(*child);
   auto item = [&](const char* label, const sigc::slot<void>& slot, guint key = 0) {
     auto* menu_item = Gtk::manage(new Gtk::MenuItem(label, true));
     menu_item->signal_activate().connect(slot);
@@ -192,10 +268,16 @@ void MainWindow::build_menu() {
   };
 
   auto* file_menu = Gtk::manage(new Gtk::Menu());
-  file_menu->append(*item("_New Tape", [this] { clear_tape(); }, GDK_KEY_n));
+  file_menu->append(*item("_New Tape", [this] { new_tape_tab(); }, GDK_KEY_n));
   file_menu->append(*item("_Open…", [this] { open_tape(); }, GDK_KEY_o));
   file_menu->append(*item("_Save", [this] { save_tape(); set_status("Tape saved"); }, GDK_KEY_s));
   file_menu->append(*item("Save _As…", [this] { save_tape_as(); }));
+  file_menu->append(*item("_Close Tape", [this] { close_tape_tab(); }, GDK_KEY_w));
+  recent_menu_ = Gtk::manage(new Gtk::Menu());
+  auto* recent_item = Gtk::manage(new Gtk::MenuItem("_Recent", true));
+  recent_item->set_submenu(*recent_menu_);
+  file_menu->append(*recent_item);
+  rebuild_recent_menu();
   file_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
   file_menu->append(*item("_Print…", [this] { print_tape(); }, GDK_KEY_p));
   file_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
@@ -216,12 +298,13 @@ void MainWindow::build_menu() {
   mi_redo_->add_accelerator("activate", accel_, GDK_KEY_y, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
   edit_menu->append(*mi_redo_);
   update_history_menu();
-  edit_menu->append(*item("_Paste", [this] { entry_.paste_clipboard(); }));
+  edit_menu->append(*item("_Paste", [this] { handle_paste(); }, GDK_KEY_v));
+  edit_menu->append(*item("Clear _Tape", [this] { clear_tape(); }));
   edit_menu->append(*item("Clear _Entry", [this] { cancel_edit(); entry_.set_text(""); }));
   edit_menu->append(*item("_Delete Last Line", [this] {
-    if (!tape_.lines.empty()) {
+    if (!tape().lines.empty()) {
       push_undo();
-      tape_.remove_line(static_cast<int>(tape_.lines.size()) - 1);
+      tape().remove_line(static_cast<int>(tape().lines.size()) - 1);
       recalc();
       save_tape();
     }
@@ -286,7 +369,10 @@ void MainWindow::build_menu() {
   auto* about = Gtk::manage(new Gtk::MenuItem("_About", true));
   about->add_accelerator("activate", accel_, GDK_KEY_F1, Gdk::ModifierType(0), Gtk::ACCEL_VISIBLE);
   about->signal_activate().connect([this] { show_about(); });
+  auto* whats_new = Gtk::manage(new Gtk::MenuItem("_What's New", true));
+  whats_new->signal_activate().connect([this] { show_whats_new(); });
   help_menu->append(*examples);
+  help_menu->append(*whats_new);
   help_menu->append(*about);
   auto* help = Gtk::manage(new Gtk::MenuItem("_Help", true));
   help->set_submenu(*help_menu);
@@ -339,6 +425,16 @@ void MainWindow::build_toolbar() {
   toolbar_.append(*Gtk::manage(new Gtk::SeparatorToolItem()));
   toolbar_.append(frac_btn_);
   toolbar_.append(deg_btn_);
+  toolbar_.append(*Gtk::manage(new Gtk::SeparatorToolItem()));
+  stop_btn_.set_sensitive(false);
+  stop_btn_.set_tooltip_text("Stop the calculation");
+  stop_btn_.signal_clicked().connect([this] {
+    worker_.cancel();
+    ++generation_;
+    show_busy(false);
+    set_status("Stopped");
+  });
+  toolbar_.append(stop_btn_);
   if (!settings_.show_toolbar) toolbar_.set_no_show_all(true);
 }
 
@@ -383,7 +479,7 @@ void MainWindow::build_programmer() {
     else if (base_oct_.get_active()) settings_.prog_base = 8;
     else if (base_bin_.get_active()) settings_.prog_base = 2;
     else settings_.prog_base = 10;
-    prog_pad_.set_input_base(settings_.prog_base);
+    if (prog_pad_) prog_pad_->set_input_base(settings_.prog_base);
     update_programmer(preview_);
   };
   base_hex_.signal_toggled().connect(on_base);
@@ -438,55 +534,62 @@ void MainWindow::build_programmer() {
   prog_box_.pack_start(base_row_, Gtk::PACK_SHRINK);
   prog_box_.pack_start(width_row_, Gtk::PACK_SHRINK);
   prog_box_.pack_start(bit_grid_, Gtk::PACK_SHRINK);
-  prog_pad_.set_input_base(settings_.prog_base);
+  if (prog_pad_) prog_pad_->set_input_base(settings_.prog_base);
 }
 
 void MainWindow::wire() {
-  auto on_insert = [this](const Glib::ustring& text) { insert_text(text); };
-  auto on_action = [this](const Glib::ustring& action) { this->on_action(action); };
-  basic_pad_.signal_insert.connect(on_insert);
-  sci_pad_.signal_insert.connect(on_insert);
-  prog_pad_.signal_insert.connect(on_insert);
-  basic_pad_.signal_action.connect(on_action);
-  sci_pad_.signal_action.connect(on_action);
-  prog_pad_.signal_action.connect(on_action);
-
   entry_.signal_changed().connect([this] {
     if (updating_) return;
     if (editing_ >= 0) {
-      tape_.set_line(editing_, entry_.get_text());
-      recalc();
+      tape().set_line(editing_, entry_.get_text());
+      recalc_from(editing_);
     }
     refresh_preview();
   });
   entry_.signal_activate().connect([this] { commit_entry(); });
+  g_signal_connect(entry_.gobj(), "paste-clipboard", G_CALLBACK(paste_thunk), this);
   entry_.signal_key_press_event().connect([this](GdkEventKey* event) {
-    basic_pad_.flash_key(event->keyval);
-    sci_pad_.flash_key(event->keyval);
-    prog_pad_.flash_key(event->keyval);
+    if (basic_pad_) basic_pad_->flash_key(event->keyval);
+    if (sci_pad_) sci_pad_->flash_key(event->keyval);
+    if (prog_pad_) prog_pad_->flash_key(event->keyval);
     if (event->keyval == GDK_KEY_Escape) {
+      if (busy_) {
+        worker_.cancel();
+        show_busy(false);
+        set_status("Stopped");
+        return true;
+      }
+      if (editing_ >= 0 && !tape().lines[static_cast<std::size_t>(editing_)].suggestion.empty()) {
+        accept_suggestion(editing_);
+        return true;
+      }
       if (editing_ >= 0) cancel_edit();
       else entry_.set_text("");
       return true;
     }
-    if (event->keyval == GDK_KEY_Up && !tape_.lines.empty()) {
+    if (event->keyval == GDK_KEY_Tab && editing_ >= 0 &&
+        !tape().lines[static_cast<std::size_t>(editing_)].suggestion.empty()) {
+      accept_suggestion(editing_);
+      return true;
+    }
+    if (event->keyval == GDK_KEY_Up && !tape().lines.empty()) {
       if (editing_ < 0) {
         if (!entry_.get_text().empty()) return false;
-        begin_edit(static_cast<int>(tape_.lines.size()) - 1);
+        begin_edit(static_cast<int>(tape().lines.size()) - 1);
         return true;
       }
       if (editing_ > 0) begin_edit(editing_ - 1);
       return true;
     }
     if (event->keyval == GDK_KEY_Down && editing_ >= 0) {
-      if (editing_ + 1 < static_cast<int>(tape_.lines.size())) begin_edit(editing_ + 1);
+      if (editing_ + 1 < static_cast<int>(tape().lines.size())) begin_edit(editing_ + 1);
       return true;
     }
-    if (event->keyval == GDK_KEY_F2 && !tape_.lines.empty()) {
+    if (event->keyval == GDK_KEY_F2 && !tape().lines.empty()) {
       begin_edit(0);
       return true;
     }
-    if (event->keyval == GDK_KEY_Home && (event->state & GDK_CONTROL_MASK) && !tape_.lines.empty()) {
+    if (event->keyval == GDK_KEY_Home && (event->state & GDK_CONTROL_MASK) && !tape().lines.empty()) {
       begin_edit(0);
       return true;
     }
@@ -503,13 +606,14 @@ void MainWindow::wire() {
       push_undo();
       scrub_saved_ = true;
     }
-    tape_.set_line(index, text);
-    recalc();
+    tape().set_line(index, text);
+    recalc_from(index);
   });
   tape_view_.signal_scrub_done.connect([this] {
     scrub_saved_ = false;
     save_tape();
   });
+  tape_view_.signal_accept_suggestion.connect([this](int index) { accept_suggestion(index); });
 }
 
 void MainWindow::load_session() {
@@ -518,20 +622,27 @@ void MainWindow::load_session() {
   const bool demo = std::getenv("LUNDUKE_CALC_DEMO") != nullptr;
   if (!demo && Glib::file_test(tape_path(), Glib::FILE_TEST_EXISTS)) {
     try {
-      tape_.deserialize(Glib::file_get_contents(tape_path()));
+      tape().deserialize(Glib::file_get_contents(tape_path()));
     } catch (const Glib::Error&) {
-      tape_.clear();
+      tape().clear();
+    }
+  }
+  if (const char* open_path = std::getenv("LUNDUKE_CALC_OPEN")) {
+    try {
+      tape().deserialize(Glib::file_get_contents(open_path));
+      docs_[0].path = open_path;
+      docs_[0].title = Glib::path_get_basename(open_path);
+    } catch (const Glib::Error&) {
     }
   }
   if (demo) {
-    tape_.clear();
+    tape().clear();
     const char* lines[] = {
         "rent = 1450", "rent * 12", "0.1 + 0.2", "1/3 + 1/6",
         "5 ft 11 in in cm", "3h 40m + 2h 35m", "15% of 84.20", "84.20 + 15%",
         "2^10", "100 km/h in mph"};
-    for (const char* line : lines) tape_.add_line(line);
+    for (const char* line : lines) tape().add_line(line);
   }
-  recalc();
 }
 
 Options MainWindow::current_options() const {
@@ -539,17 +650,115 @@ Options MainWindow::current_options() const {
 }
 
 void MainWindow::recalc() {
-  // settings_.options() returns a temporary. The tape view holds a pointer to it
-  // only through bind(), which we re-bind after each options change via refresh.
-  tape_.recalculate(engine_, current_options());
-  tape_view_.refresh();
-  refresh_preview();
+  submit_calc(-1);
+}
+
+void MainWindow::recalc_from(int index) {
+  submit_calc(index);
+}
+
+void MainWindow::submit_calc(int edited) {
+  CalcRequest request;
+  request.generation = ++generation_;
+  request.doc = active_doc_;
+  request.edited = edited;
+  request.opt = current_options();
+  request.inputs.reserve(tape().lines.size());
+  for (const TapeLine& line : tape().lines) request.inputs.push_back(line.input);
+  const std::string preview = entry_.get_text();
+  if (!trim_copy(preview).empty()) {
+    request.preview = preview;
+    request.preview_at = editing_;
+  }
+  calc_pending_ = true;
+  bool heavy = request.preview.find('!') != std::string::npos;
+  for (const std::string& line : request.inputs) {
+    if (line.find('!') != std::string::npos) heavy = true;
+  }
+  if (heavy) show_busy(true);
+  else if (!busy_) {
+    const auto gen = request.generation;
+    Glib::signal_timeout().connect_once([this, gen] {
+      if (calc_pending_ && gen == generation_) show_busy(true);
+    }, 80);
+  }
+  worker_.submit(std::move(request));
+}
+
+void MainWindow::show_busy(bool on) {
+  busy_ = on;
+  stop_btn_.set_sensitive(on);
+  if (on) {
+    spinner_.set_no_show_all(false);
+    spinner_.show();
+    spinner_.start();
+    set_status("Working…  Esc or Stop cancels");
+  } else {
+    spinner_.stop();
+    spinner_.hide();
+  }
+}
+
+void MainWindow::on_calc_done() {
+  CalcResult result;
+  bool applied = false;
+  while (worker_.take(result)) {
+    if (result.cancelled || result.generation != generation_ || result.doc != active_doc_) continue;
+    if (result.lines.size() != tape().lines.size()) continue;
+    for (std::size_t i = 0; i < result.lines.size(); ++i) {
+      TapeLine& dst = tape().lines[i];
+      const TapeLine& src = result.lines[i];
+      if (dst.input != src.input) continue;
+      dst.result = src.result;
+      dst.error = src.error;
+      dst.error_begin = src.error_begin;
+      dst.error_end = src.error_end;
+      dst.suggestion = src.suggestion;
+      dst.kind = src.kind;
+      dst.defined = src.defined;
+      dst.refs = src.refs;
+      dst.uses_ans = src.uses_ans;
+      dst.uses_section = src.uses_section;
+      dst.in_cycle = src.in_cycle;
+      dst.analyzed = src.analyzed;
+    }
+    tape().env = result.lines.empty() ? Environment{} : tape().environment_before(static_cast<int>(tape().lines.size()));
+    if (result.have_preview && result.preview.value.ok()) preview_ = result.preview.value;
+    else if (result.have_preview) preview_ = result.preview.value;
+    applied = true;
+    if (result.have_preview) {
+      const bool incomplete = result.preview.incomplete || trim_copy(entry_.get_text()).empty();
+      std::string err;
+      if (!incomplete && !result.preview.value.ok()) err = result.preview.value.error();
+      pretty_.show_input(nullptr, result.preview.value, settings_.fraction, settings_.digits, incomplete,
+                         entry_.get_text(), err);
+      if (settings_.faceplate == 2 && tools_) tools_->show_value(result.preview.value, settings_.word_bits, settings_.word_signed);
+    }
+  }
+  calc_pending_ = false;
+  if (applied) {
+    show_busy(false);
+    tape_view_.refresh();
+    refresh_status();
+    if (std::getenv("LUNDUKE_CALC_SHOW") && !tape().lines.empty()) {
+      const TapeLine& line = tape().lines.back();
+      std::cerr << "line=" << line.input << " result=" << (line.error.empty() ? line.result.format(false, 12) : line.error)
+                << "\n";
+    }
+  }
 }
 
 void MainWindow::refresh_preview() {
   const Options opt = current_options();
   const std::string text = entry_.get_text();
-  Environment env = editing_ >= 0 ? env_before(editing_) : tape_.env;
+  const bool heavy = text.find('!') != std::string::npos || text.size() > 300;
+  if (heavy) {
+    if (editing_ < 0) submit_calc(-2);
+    pretty_.show_input(engine_.parse(text, opt).root, Value(), true, settings_.digits, true, text, "");
+    set_status("Working…  Esc or Stop cancels");
+    return;
+  }
+  Environment env = editing_ >= 0 ? tape().environment_before(editing_) : tape().env;
   ParseOutput parsed = engine_.parse(text, current_options());
   EvalOutput ev = engine_.preview(text, env, opt);
   preview_ = ev.value;
@@ -559,6 +768,7 @@ void MainWindow::refresh_preview() {
   if (!incomplete && !ev.value.ok()) err = ev.value.error();
   pretty_.show_input(std::move(parsed.root), ev.value, settings_.fraction, settings_.digits, incomplete,
                      text, err);
+  if (settings_.faceplate == 2 && tools_) tools_->show_value(ev.value, settings_.word_bits, settings_.word_signed);
   if (settings_.faceplate == 2) update_programmer(ev.value);
   refresh_status();
 }
@@ -587,8 +797,62 @@ void MainWindow::set_status(const Glib::ustring& text) {
   status_.set_text(text);
 }
 
+void MainWindow::ensure_pad(int face) {
+  auto connect = [this](Keypad& pad) {
+    pad.signal_insert.connect([this](const Glib::ustring& text) { insert_text(text); });
+    pad.signal_action.connect([this](const Glib::ustring& action) { on_action(action); });
+  };
+  if (face == 0 && !basic_pad_) {
+    basic_pad_ = std::make_unique<Keypad>(Keypad::Face::Basic);
+    stack_.add(*basic_pad_, "basic");
+    connect(*basic_pad_);
+  } else if (face == 1 && !sci_pad_) {
+    sci_pad_ = std::make_unique<Keypad>(Keypad::Face::Scientific);
+    stack_.add(*sci_pad_, "sci");
+    connect(*sci_pad_);
+    sci_pad_->show_all();
+  } else if (face == 2 && !prog_pad_) {
+    prog_pad_ = std::make_unique<Keypad>(Keypad::Face::Programmer);
+    stack_.add(*prog_pad_, "prog");
+    connect(*prog_pad_);
+    prog_pad_->set_input_base(settings_.prog_base);
+    prog_pad_->show_all();
+  }
+}
+
+void MainWindow::ensure_programmer() {
+  if (tools_ready_) return;
+  tools_ready_ = true;
+  build_programmer();
+  tools_ = std::make_unique<SideTools>();
+  prog_box_.pack_start(*tools_, Gtk::PACK_SHRINK);
+  // The classic word widgets were packed into prog_box_. Move them onto the Word page.
+  std::vector<Gtk::Widget*> kids = prog_box_.get_children();
+  for (Gtk::Widget* child : kids) {
+    if (child == tools_.get()) continue;
+    prog_box_.remove(*child);
+    tools_->word_page().pack_start(*child, Gtk::PACK_SHRINK);
+  }
+  tools_->signal_insert.connect([this](const Glib::ustring& text) { insert_text(text); });
+  tools_->signal_literal.connect([this](const std::string& literal) {
+    updating_ = true;
+    entry_.set_text(literal);
+    entry_.set_position(static_cast<int>(literal.size()));
+    updating_ = false;
+    if (editing_ >= 0) {
+      tape().set_line(editing_, literal);
+      recalc_from(editing_);
+    }
+    refresh_preview();
+  });
+  if (const char* tool = std::getenv("LUNDUKE_CALC_TOOL")) tools_->select_page(tool);
+  tools_->show_all();
+}
+
 void MainWindow::set_face(int face) {
   if (face < 0 || face > 2) face = 0;
+  ensure_pad(face);
+  if (face == 2) ensure_programmer();
   settings_.faceplate = face;
   updating_ = true;
   basic_btn_.set_active(face == 0);
@@ -660,7 +924,7 @@ void MainWindow::toggle_bit(int bit) {
   entry_.set_position(static_cast<int>(entry_.get_text().size()));
   updating_ = false;
   if (editing_ >= 0) {
-    tape_.set_line(editing_, entry_.get_text());
+    tape().set_line(editing_, entry_.get_text());
     recalc();
   }
   refresh_preview();
@@ -728,7 +992,7 @@ void MainWindow::commit_entry() {
   if (editing_ >= 0) {
     std::string text = entry_.get_text();
     if (settings_.faceplate == 2) text = canonicalize_input(text, settings_.prog_base);
-    tape_.set_line(editing_, text);
+    tape().set_line(editing_, text);
     edit_saved_ = false;
     editing_ = -1;
     tape_view_.set_editing(-1);
@@ -745,7 +1009,7 @@ void MainWindow::commit_entry() {
   if (text.empty()) return;
   if (settings_.faceplate == 2) text = canonicalize_input(text, settings_.prog_base);
   push_undo();
-  tape_.add_line(text);
+  tape().add_line(text);
   updating_ = true;
   entry_.set_text("");
   updating_ = false;
@@ -755,9 +1019,9 @@ void MainWindow::commit_entry() {
 }
 
 void MainWindow::begin_edit(int index) {
-  if (index < 0 || index >= static_cast<int>(tape_.lines.size())) return;
+  if (index < 0 || index >= static_cast<int>(tape().lines.size())) return;
   editing_ = index;
-  edit_original_ = tape_.lines[static_cast<std::size_t>(index)].input;
+  edit_original_ = tape().lines[static_cast<std::size_t>(index)].input;
   const auto undo_before = undo_.size();
   push_undo();
   edit_saved_ = undo_.size() != undo_before;
@@ -773,7 +1037,7 @@ void MainWindow::begin_edit(int index) {
 
 void MainWindow::cancel_edit() {
   if (editing_ < 0) return;
-  tape_.set_line(editing_, edit_original_);
+  tape().set_line(editing_, edit_original_);
   if (edit_saved_ && !undo_.empty()) undo_.pop_back();
   edit_saved_ = false;
   editing_ = -1;
@@ -785,24 +1049,20 @@ void MainWindow::cancel_edit() {
 }
 
 Environment MainWindow::env_before(int index) const {
-  Environment env;
-  const Options opt = current_options();
-  Engine engine;
-  const int n = std::min(index, static_cast<int>(tape_.lines.size()));
-  for (int i = 0; i < n; ++i) {
-    EvalOutput out = engine.evaluate(tape_.lines[static_cast<std::size_t>(i)].input, env, opt);
-    if (out.value.ok()) {
-      env.ans = out.value;
-      env.has_ans = true;
-    }
-  }
-  return env;
+  return tape().environment_before(index);
 }
 
 void MainWindow::save_tape() {
   ensure_directories();
+  const std::string text = tape().serialize();
   try {
-    Glib::file_set_contents(tape_path(), tape_.serialize());
+    if (active_doc_ == 0) Glib::file_set_contents(tape_path(), text);
+    const std::string& path = docs_[static_cast<std::size_t>(active_doc_)].path;
+    if (!path.empty()) Glib::file_set_contents(path, text);
+    else if (active_doc_ != 0) {
+      const std::string fallback = Glib::build_filename(data_directory(), "tape-" + std::to_string(active_doc_ + 1) + ".tape");
+      Glib::file_set_contents(fallback, text);
+    }
   } catch (const Glib::Error&) {
   }
 }
@@ -821,7 +1081,7 @@ void MainWindow::save_state() {
 }
 
 void MainWindow::clear_tape() {
-  if (!tape_.lines.empty()) {
+  if (!tape().lines.empty()) {
     Gtk::MessageDialog dlg(*this, "Clear the whole tape?", false, Gtk::MESSAGE_QUESTION, Gtk::BUTTONS_NONE, true);
     dlg.set_secondary_text("The lines on the paper tape will be erased from this session.");
     dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
@@ -830,22 +1090,32 @@ void MainWindow::clear_tape() {
   }
   push_undo();
   editing_ = -1;
-  tape_.clear();
+  tape().clear();
   recalc();
   save_tape();
 }
 
 void MainWindow::open_tape() {
   Gtk::FileChooserDialog dlg(*this, "Open a tape", Gtk::FILE_CHOOSER_ACTION_OPEN);
+  auto filter = Gtk::FileFilter::create();
+  filter->set_name("Lunduke tapes");
+  filter->add_pattern("*.tape");
+  filter->add_pattern("*.txt");
+  dlg.add_filter(filter);
   dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
   dlg.add_button("_Open", Gtk::RESPONSE_ACCEPT);
   if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
+  const std::string path = dlg.get_filename();
   try {
-    push_undo();
-    tape_.deserialize(Glib::file_get_contents(dlg.get_filename()));
+    const std::string text = Glib::file_get_contents(path);
+    if (!tape().lines.empty() || !docs_[static_cast<std::size_t>(active_doc_)].path.empty()) new_tape_tab();
+    tape().deserialize(text);
+    docs_[static_cast<std::size_t>(active_doc_)].path = path;
+    docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
+    notebook_.set_tab_label_text(tape_view_, docs_[static_cast<std::size_t>(active_doc_)].title);
+    remember_recent(path);
     editing_ = -1;
     recalc();
-    save_tape();
     tape_view_.scroll_to_bottom();
   } catch (const Glib::Error& err) {
     set_status(err.what());
@@ -855,13 +1125,24 @@ void MainWindow::open_tape() {
 void MainWindow::save_tape_as() {
   Gtk::FileChooserDialog dlg(*this, "Save tape as text", Gtk::FILE_CHOOSER_ACTION_SAVE);
   dlg.set_do_overwrite_confirmation(true);
-  dlg.set_current_name("tape.txt");
+  dlg.set_current_name("tape.tape");
+  auto filter = Gtk::FileFilter::create();
+  filter->set_name("Lunduke tapes");
+  filter->add_pattern("*.tape");
+  filter->add_pattern("*.txt");
+  dlg.add_filter(filter);
   dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
   dlg.add_button("_Save", Gtk::RESPONSE_ACCEPT);
   if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
   try {
-    Glib::file_set_contents(dlg.get_filename(), tape_.serialize());
-    set_status("Wrote " + dlg.get_filename());
+    const std::string path = dlg.get_filename();
+    Glib::file_set_contents(path, tape().serialize());
+    docs_[static_cast<std::size_t>(active_doc_)].path = path;
+    docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
+    notebook_.set_tab_label_text(tape_view_, docs_[static_cast<std::size_t>(active_doc_)].title);
+    remember_recent(path);
+    if (active_doc_ == 0) Glib::file_set_contents(tape_path(), tape().serialize());
+    set_status("Wrote " + path);
   } catch (const Glib::Error& err) {
     set_status(err.what());
   }
@@ -880,10 +1161,10 @@ void MainWindow::draw_tape_page(const Glib::RefPtr<Gtk::PrintContext>& ctx, int 
   layout->show_in_cairo_context(cr);
   double y = plan.top;
   const int begin = page * plan.lines_per_page;
-  const int end = std::min(begin + plan.lines_per_page, static_cast<int>(tape_.lines.size()));
+  const int end = std::min(begin + plan.lines_per_page, static_cast<int>(tape().lines.size()));
   for (int i = begin; i < end; ++i) {
     if (y + plan.row > ctx->get_height() - plan.bottom) break;
-    const TapeLine& line = tape_.lines[static_cast<std::size_t>(i)];
+    const TapeLine& line = tape().lines[static_cast<std::size_t>(i)];
     layout->set_text(line.input);
     cr->move_to(40, y);
     layout->show_in_cairo_context(cr);
@@ -901,7 +1182,7 @@ void MainWindow::print_tape() {
   op->set_job_name("Lunduke Calculator tape");
   auto plan = std::make_shared<PagePlan>();
   op->signal_begin_print().connect([op, plan, this](const Glib::RefPtr<Gtk::PrintContext>& ctx) {
-    *plan = plan_pages(static_cast<int>(tape_.lines.size()), ctx->get_height());
+    *plan = plan_pages(static_cast<int>(tape().lines.size()), ctx->get_height());
     op->set_n_pages(plan->pages);
   });
   op->signal_draw_page().connect([this, plan](const Glib::RefPtr<Gtk::PrintContext>& ctx, int page) {
@@ -916,7 +1197,7 @@ void MainWindow::export_pdf(const std::string& path) {
   op->set_job_name("Lunduke Calculator tape");
   auto plan = std::make_shared<PagePlan>();
   op->signal_begin_print().connect([op, plan, this](const Glib::RefPtr<Gtk::PrintContext>& ctx) {
-    *plan = plan_pages(static_cast<int>(tape_.lines.size()), ctx->get_height());
+    *plan = plan_pages(static_cast<int>(tape().lines.size()), ctx->get_height());
     op->set_n_pages(plan->pages);
   });
   op->signal_draw_page().connect([this, plan](const Glib::RefPtr<Gtk::PrintContext>& ctx, int page) {
@@ -945,6 +1226,21 @@ void MainWindow::show_preferences() {
                                           "This is how many digits pi and other irrationals show."));
   note->set_xalign(0);
   box->pack_start(*note, Gtk::PACK_SHRINK);
+  auto* group = Gtk::manage(new Gtk::CheckButton("Group digits in results"));
+  group->set_active(settings_.group_digits);
+  box->pack_start(*group, Gtk::PACK_SHRINK);
+  auto* dpi_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 8));
+  dpi_row->pack_start(*Gtk::manage(new Gtk::Label("Screen dpi for px")), Gtk::PACK_SHRINK);
+  auto* dpi = Gtk::manage(new Gtk::SpinButton(1, 0));
+  dpi->set_range(36, 600);
+  dpi->set_value(settings_.dpi);
+  dpi_row->pack_start(*dpi, Gtk::PACK_SHRINK);
+  dpi_row->pack_start(*Gtk::manage(new Gtk::Label("em (px)")), Gtk::PACK_SHRINK);
+  auto* em = Gtk::manage(new Gtk::SpinButton(1, 0));
+  em->set_range(1, 256);
+  em->set_value(settings_.em_px);
+  dpi_row->pack_start(*em, Gtk::PACK_SHRINK);
+  box->pack_start(*dpi_row, Gtk::PACK_SHRINK);
   box->set_margin_start(12);
   box->set_margin_end(12);
   box->set_margin_top(12);
@@ -953,8 +1249,15 @@ void MainWindow::show_preferences() {
   dlg.show_all();
   dlg.run();
   const int digits = static_cast<int>(spin->get_value());
-  if (digits != settings_.digits) {
+  const bool grouped = group->get_active();
+  const int dpi_value = static_cast<int>(dpi->get_value());
+  const int em_value = static_cast<int>(em->get_value());
+  if (digits != settings_.digits || grouped != settings_.group_digits || dpi_value != settings_.dpi ||
+      em_value != settings_.em_px) {
     settings_.digits = digits;
+    settings_.group_digits = grouped;
+    settings_.dpi = dpi_value;
+    settings_.em_px = em_value;
     recalc();
     save_state();
   }
@@ -997,8 +1300,8 @@ void MainWindow::show_about() {
 
 TapeMemento MainWindow::capture_tape() const {
   TapeMemento m;
-  m.lines.reserve(tape_.lines.size());
-  for (const TapeLine& line : tape_.lines) m.lines.push_back(line.input);
+  m.lines.reserve(tape().lines.size());
+  for (const TapeLine& line : tape().lines) m.lines.push_back(line.input);
   return m;
 }
 
@@ -1022,8 +1325,8 @@ void MainWindow::restore_tape(const TapeMemento& m) {
   editing_ = -1;
   edit_saved_ = false;
   tape_view_.set_editing(-1);
-  tape_.clear();
-  for (const std::string& line : m.lines) tape_.add_line(line);
+  tape().clear();
+  for (const std::string& line : m.lines) tape().add_line(line);
   updating_ = true;
   entry_.set_text("");
   updating_ = false;
@@ -1095,6 +1398,197 @@ void MainWindow::show_examples() {
   scroll->add(*box);
   dlg.get_content_area()->pack_start(*scroll, Gtk::PACK_EXPAND_WIDGET);
   dlg.show_all();
+  dlg.run();
+}
+
+void MainWindow::accept_suggestion(int index) {
+  if (index < 0 || index >= static_cast<int>(tape().lines.size())) return;
+  TapeLine& line = tape().lines[static_cast<std::size_t>(index)];
+  if (line.suggestion.empty() || line.error_begin < 0 || line.error_end < line.error_begin ||
+      line.error_end > static_cast<int>(line.input.size())) {
+    return;
+  }
+  push_undo();
+  line.input = line.input.substr(0, static_cast<std::size_t>(line.error_begin)) + line.suggestion +
+               line.input.substr(static_cast<std::size_t>(line.error_end));
+  if (editing_ == index) {
+    updating_ = true;
+    entry_.set_text(line.input);
+    updating_ = false;
+  }
+  recalc_from(index);
+  set_status("Used " + line.suggestion);
+}
+
+void MainWindow::reparent_tape() {
+  if (active_doc_ < 0 || active_doc_ >= static_cast<int>(tape_pages_.size())) return;
+  Gtk::Box* page = tape_pages_[static_cast<std::size_t>(active_doc_)];
+  if (tape_view_.get_parent() && tape_view_.get_parent() != page) {
+    tape_view_.get_parent()->remove(tape_view_);
+  }
+  if (!tape_view_.get_parent()) page->pack_start(tape_view_, Gtk::PACK_EXPAND_WIDGET);
+  tape_view_.show();
+  page->show();
+}
+
+void MainWindow::new_tape_tab() {
+  TapeDoc doc;
+  doc.title = "Tape " + std::to_string(docs_.size() + 1);
+  docs_.push_back(std::move(doc));
+  auto* page = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL));
+  tape_pages_.push_back(page);
+  updating_ = true;
+  active_doc_ = static_cast<int>(docs_.size()) - 1;
+  notebook_.append_page(*page, docs_[static_cast<std::size_t>(active_doc_)].title);
+  reparent_tape();
+  page->show_all();
+  notebook_.set_current_page(active_doc_);
+  updating_ = false;
+  editing_ = -1;
+  tape_view_.bind(&tape(), &settings_);
+  tape_view_.refresh();
+  recalc();
+}
+
+void MainWindow::close_tape_tab() {
+  if (docs_.size() <= 1) {
+    clear_tape();
+    docs_[0].path.clear();
+    docs_[0].title = "Tape";
+    notebook_.set_tab_label_text(tape_view_, "Tape");
+    return;
+  }
+  const int closing = active_doc_;
+  if (tape_view_.get_parent()) tape_view_.get_parent()->remove(tape_view_);
+  docs_.erase(docs_.begin() + closing);
+  if (closing >= 0 && closing < static_cast<int>(tape_pages_.size())) {
+    tape_pages_.erase(tape_pages_.begin() + closing);
+  }
+  if (active_doc_ >= static_cast<int>(docs_.size())) active_doc_ = static_cast<int>(docs_.size()) - 1;
+  updating_ = true;
+  if (notebook_.get_n_pages() > closing) notebook_.remove_page(closing);
+  notebook_.set_current_page(active_doc_);
+  reparent_tape();
+  updating_ = false;
+  tape_view_.bind(&tape(), &settings_);
+  recalc();
+}
+
+void MainWindow::switch_doc(int index) {
+  if (index < 0 || index >= static_cast<int>(docs_.size()) || index == active_doc_) return;
+  ++generation_;
+  worker_.cancel();
+  active_doc_ = index;
+  editing_ = -1;
+  tape_view_.set_editing(-1);
+  reparent_tape();
+  tape_view_.bind(&tape(), &settings_);
+  const std::string& title = docs_[static_cast<std::size_t>(index)].title;
+  notebook_.set_tab_label_text(tape_view_, title);
+  recalc();
+}
+
+void MainWindow::remember_recent(const std::string& path) {
+  if (path.empty()) return;
+  std::vector<std::string> next;
+  next.push_back(path);
+  for (const std::string& old : settings_.recent) {
+    if (old != path) next.push_back(old);
+    if (next.size() == 8) break;
+  }
+  settings_.recent = std::move(next);
+  settings_.save();
+  rebuild_recent_menu();
+}
+
+void MainWindow::rebuild_recent_menu() {
+  if (!recent_menu_) return;
+  for (Gtk::Widget* child : recent_menu_->get_children()) recent_menu_->remove(*child);
+  if (settings_.recent.empty()) {
+    auto* empty = Gtk::manage(new Gtk::MenuItem("(none)"));
+    empty->set_sensitive(false);
+    recent_menu_->append(*empty);
+  }
+  for (const std::string& path : settings_.recent) {
+    auto* item = Gtk::manage(new Gtk::MenuItem(Glib::path_get_basename(path)));
+    item->signal_activate().connect([this, path] {
+      try {
+        new_tape_tab();
+        tape().deserialize(Glib::file_get_contents(path));
+        docs_[static_cast<std::size_t>(active_doc_)].path = path;
+        docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
+        notebook_.set_tab_label_text(tape_view_, docs_[static_cast<std::size_t>(active_doc_)].title);
+        recalc();
+      } catch (const Glib::Error& err) {
+        set_status(err.what());
+      }
+    });
+    recent_menu_->append(*item);
+  }
+  recent_menu_->show_all();
+}
+
+void MainWindow::paste_thunk(GtkEntry* entry, gpointer data) {
+  auto* self = static_cast<MainWindow*>(data);
+  if (self->handle_paste()) g_signal_stop_emission_by_name(entry, "paste-clipboard");
+}
+
+bool MainWindow::handle_paste() {
+  Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
+  if (clip.empty()) return false;
+  const SmartPaste parsed = interpret_paste(clip);
+  if (parsed.column && parsed.numbers.size() >= 2) {
+    offer_column_paste(parsed.numbers);
+    return true;
+  }
+  if (parsed.single) {
+    int pos = entry_.get_position();
+    entry_.insert_text(parsed.text, static_cast<int>(parsed.text.size()), pos);
+    entry_.set_position(pos);
+    return true;
+  }
+  return false;
+}
+
+void MainWindow::offer_column_paste(const std::vector<std::string>& numbers) {
+  Gtk::MessageDialog dlg(*this, "Paste this column of numbers?", false, Gtk::MESSAGE_QUESTION, Gtk::BUTTONS_NONE, true);
+  dlg.set_secondary_text(std::to_string(numbers.size()) + " numbers. Add each as its own line, or insert their sum.");
+  dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+  dlg.add_button("Insert _sum", Gtk::RESPONSE_ACCEPT);
+  dlg.add_button("Add _lines", Gtk::RESPONSE_YES);
+  const int response = dlg.run();
+  if (response == Gtk::RESPONSE_CANCEL) return;
+  push_undo();
+  if (response == Gtk::RESPONSE_YES) {
+    for (const std::string& number : numbers) tape().add_line(number);
+  } else if (response == Gtk::RESPONSE_ACCEPT) {
+    std::string expr;
+    for (std::size_t i = 0; i < numbers.size(); ++i) {
+      if (i) expr += "+";
+      expr += numbers[i];
+    }
+    tape().add_line(expr);
+  } else {
+    return;
+  }
+  recalc();
+  tape_view_.scroll_to_bottom();
+}
+
+void MainWindow::show_whats_new() {
+  Gtk::MessageDialog dlg(*this, "What's new in 1.2", false, Gtk::MESSAGE_INFO, Gtk::BUTTONS_CLOSE, true);
+  dlg.set_secondary_text(
+      "Calculations run in the background and Esc or Stop cancels a long one.\n"
+      "Editing a line recalculates only the lines that depend on it.\n"
+      "Tapes are notebooks: headings (#), comments (//), sum above, total, and average above.\n"
+      "File > New Tape opens another tab. Tapes save as plain .tape text.\n"
+      "Drag a number and every dependent line follows.\n"
+      "Results line up on the decimal, negatives are carbon red, and units are muted.\n"
+      "A mistake is underlined, with a suggestion you can accept with a click or Tab.\n"
+      "Pasting $1,234.56 or a column of numbers is cleaned up, or offered as a sum.\n"
+      "Phrases: 20% off 80, 15 is what % of 60, tip 18% on 64.20 split 3, % change from 50 to 60.\n"
+      "New units cover data rates, UK fuel economy, cooking densities, and type (pt, px, em).\n"
+      "Programmer mode adds a float bit inspector, an ASCII table, and named bit fields.");
   dlg.run();
 }
 

@@ -10,8 +10,13 @@
 #include "settings.hpp"
 #include "tape.hpp"
 #include "tapeview.hpp"
+#include "tools.hpp"
+#include "worker.hpp"
 
 #include <gtkmm/menuitem.h>
+#include <gtkmm/notebook.h>
+#include <gtkmm/spinner.h>
+#include <gtkmm/toolbutton.h>
 
 #include <gtkmm/box.h>
 #include <gtkmm/checkbutton.h>
@@ -33,6 +38,9 @@
 #include <gtkmm/printcontext.h>
 #include <gtkmm/window.h>
 
+#include <cstdint>
+#include <deque>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -40,6 +48,12 @@ namespace lc {
 
 struct TapeMemento {
   std::vector<std::string> lines;
+};
+
+struct TapeDoc {
+  std::string title = "Tape";
+  std::string path;
+  Tape tape;
 };
 
 class MainWindow : public Gtk::Window {
@@ -50,6 +64,8 @@ class MainWindow : public Gtk::Window {
 
  private:
   void build_menu();
+  void build_menu_shell();
+  bool menus_ready_ = false;
   void build_toolbar();
   void build_programmer();
   void wire();
@@ -57,6 +73,25 @@ class MainWindow : public Gtk::Window {
   void save_state();
   void save_tape();
   void recalc();
+  void recalc_from(int index);
+  void submit_calc(int edited);
+  void on_calc_done();
+  void show_busy(bool on);
+  void accept_suggestion(int index);
+  void new_tape_tab();
+  void close_tape_tab();
+  void switch_doc(int index);
+  void reparent_tape();
+  void remember_recent(const std::string& path);
+  void rebuild_recent_menu();
+  Tape& tape() { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
+  const Tape& tape() const { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
+  void ensure_pad(int face);
+  void ensure_programmer();
+  bool handle_paste();
+  static void paste_thunk(GtkEntry* entry, gpointer data);
+  void offer_column_paste(const std::vector<std::string>& numbers);
+  void show_whats_new();
   void refresh_preview();
   void refresh_status();
   void set_face(int face);
@@ -100,18 +135,28 @@ class MainWindow : public Gtk::Window {
 
   Settings settings_;
   Engine engine_;
-  Tape tape_;
+  std::deque<TapeDoc> docs_;
+  int active_doc_ = 0;
+  CalcWorker worker_;
+  std::uint64_t generation_ = 0;
+  bool busy_ = false;
+  bool calc_pending_ = false;
+  bool tools_ready_ = false;
 
   Glib::RefPtr<Gtk::AccelGroup> accel_;
   Gtk::Box root_{Gtk::ORIENTATION_VERTICAL};
   Gtk::MenuBar menu_;
   Gtk::Toolbar toolbar_;
+  Gtk::ToolButton stop_btn_{"Stop"};
+  Gtk::Spinner spinner_;
   Gtk::RadioToolButton basic_btn_{"Basic"};
   Gtk::RadioToolButton sci_btn_{"Scientific"};
   Gtk::RadioToolButton prog_btn_{"Programmer"};
   Gtk::ToggleToolButton frac_btn_{"Decimal"};
   Gtk::ToggleToolButton deg_btn_{"Degrees"};
   Gtk::Paned paned_{Gtk::ORIENTATION_HORIZONTAL};
+  Gtk::Notebook notebook_;
+  std::vector<Gtk::Box*> tape_pages_;
   TapeView tape_view_;
   Gtk::Box right_{Gtk::ORIENTATION_VERTICAL};
   Gtk::ScrolledWindow pretty_scroll_;
@@ -137,9 +182,10 @@ class MainWindow : public Gtk::Window {
   Gtk::Grid bit_grid_;
   std::vector<Gtk::Button*> bit_btns_;
   Gtk::Stack stack_;
-  Keypad basic_pad_{Keypad::Face::Basic};
-  Keypad sci_pad_{Keypad::Face::Scientific};
-  Keypad prog_pad_{Keypad::Face::Programmer};
+  std::unique_ptr<Keypad> basic_pad_;
+  std::unique_ptr<Keypad> sci_pad_;
+  std::unique_ptr<Keypad> prog_pad_;
+  std::unique_ptr<SideTools> tools_;
   Gtk::Frame status_frame_;
   Gtk::Label status_;
 
@@ -150,6 +196,7 @@ class MainWindow : public Gtk::Window {
   Gtk::CheckMenuItem* mi_fraction_ = nullptr;
   Gtk::MenuItem* mi_undo_ = nullptr;
   Gtk::MenuItem* mi_redo_ = nullptr;
+  Gtk::Menu* recent_menu_ = nullptr;
   std::vector<TapeMemento> undo_;
   std::vector<TapeMemento> redo_;
   bool history_lock_ = false;

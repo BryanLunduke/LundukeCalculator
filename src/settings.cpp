@@ -57,6 +57,8 @@ Options Settings::options() const {
     // itself when the base is 16.
     opt.bare_hex = prog_base == 16;
   }
+  opt.typography_dpi = dpi < 1 ? 96 : dpi;
+  opt.em_pixels = em_px < 1 ? 16 : em_px;
   return opt;
 }
 
@@ -104,6 +106,20 @@ void Settings::load() {
   if (prog_base != 2 && prog_base != 8 && prog_base != 10 && prog_base != 16) {
     prog_base = 10;
   }
+  group_digits = getb("group_digits", group_digits);
+  dpi = clamp_int(geti("dpi", dpi), 36, 600);
+  em_px = clamp_int(geti("em_px", em_px), 1, 256);
+  recent.clear();
+  for (int i = 1; i <= 8; ++i) {
+    const std::string key = "recent" + std::to_string(i);
+    try {
+      if (file.has_key("general", key)) {
+        const std::string path = file.get_string("general", key);
+        if (!path.empty()) recent.push_back(path);
+      }
+    } catch (const Glib::Error&) {
+    }
+  }
 }
 
 void Settings::save() const {
@@ -120,6 +136,13 @@ void Settings::save() const {
   file.set_integer("general", "word_bits", word_bits);
   file.set_boolean("general", "word_signed", word_signed);
   file.set_integer("general", "prog_base", prog_base);
+  file.set_boolean("general", "group_digits", group_digits);
+  file.set_integer("general", "dpi", dpi);
+  file.set_integer("general", "em_px", em_px);
+  for (int i = 0; i < 8; ++i) {
+    const std::string key = "recent" + std::to_string(i + 1);
+    file.set_string("general", key, i < static_cast<int>(recent.size()) ? recent[static_cast<std::size_t>(i)] : "");
+  }
   try {
     file.save_to_file(settings_path());
   } catch (const Glib::Error&) {

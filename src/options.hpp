@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <atomic>
+
 namespace lc {
 
 // Knobs shared by the evaluator, the tape, and (later) a grapher or RPN face.
@@ -25,6 +27,11 @@ struct Options {
   // (2, 8, 10, or 16) decides how unprefixed digits are read.
   bool programmer = false;
   int input_base = 10;
+  // Typography: px is an inch divided by dpi, and em is em_pixels of those.
+  int typography_dpi = 96;
+  int em_pixels = 16;
+  // Set by the background evaluator. A null pointer means "run to completion".
+  std::atomic<bool>* cancel = nullptr;
 };
 
 }  // namespace lc

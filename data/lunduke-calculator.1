@@ -6,22 +6,44 @@ lunduke-calculator \- exact desktop calculator with a paper tape
 [\fB\-\-version\fR]
 [\fB\-\-help\fR]
 [\fB\-\-export-pdf\fR \fIFILE\fR]
+[\fITAPE\fR]
 .SH DESCRIPTION
 .B lunduke-calculator
 is the desktop calculator for LCOS. It evaluates exact rational arithmetic
 with GMP, uses MPFR when a result is not rational, and prints every line
-onto a paper tape. Editing an earlier line recalculates every line below it.
+onto a paper tape. Editing a line recalculates that line and the lines that
+depend on it. Long calculations run off the main thread and can be cancelled
+with Esc or the Stop button.
 .PP
 The same tape is shared by the Basic, Scientific, and Programmer faceplates.
-Units, dates, times, and percentages are parsed locally. Nothing in the
-program uses the network.
+Programmer mode adds an IEEE-754 bit inspector, an ASCII table, and named
+bit fields. Units, dates, times, percentages, and a handful of everyday
+phrases are parsed locally. Nothing in the program uses the network.
+.PP
+A line that starts with
+.B #
+is a heading. A line that is only
+.B //
+text, or a
+.B //
+note after an expression, is a comment and is not evaluated.
+.B sum above\fR, \fBtotal\fR, and \fBaverage above
+add or average the successful values since the last heading or blank line,
+and do not include themselves.
+.B 20% off 80\fR, \fB15 is what % of 60\fR, \fBtip 18% on 64.20 split 3\fR,
+and
+.B % change from 50 to 60
+are phrases. Currency marks in pasted text are ignored.
 .SH FILES
 .TP
 .I ~/.config/lunduke-calculator/settings.ini
-Window, precision, angle, and faceplate settings, stored as a key file.
+Window, precision, angle, digit grouping, dpi, and faceplate settings.
 .TP
 .I ~/.local/share/lunduke-calculator/tape.txt
-The paper tape, one expression per line.
+The first tape tab, one line per row, including headings and comments.
+.TP
+.I *.tape
+A notebook page saved as plain text. The type is text/x-lunduke-tape.
 .SH AUTHOR
 LCOS <lcos@lunduke.com>
 .SH SEE ALSO

@@ -6,6 +6,7 @@
 #include "options.hpp"
 
 #include <string>
+#include <vector>
 
 namespace lc {
 
@@ -21,6 +22,10 @@ struct Settings {
   int word_bits = 64;
   bool word_signed = false;
   int prog_base = 10;
+  bool group_digits = true;
+  int dpi = 96;
+  int em_px = 16;
+  std::vector<std::string> recent;
 
   Options options() const;
   void load();

@@ -16,12 +16,15 @@ struct UNode {
   std::string name;
   std::string symbol;
   int exp = 1;
+  int begin = 0;
+  int end = 0;
   std::vector<UNode> kids;
 };
 
 struct Node {
   enum class Kind {
-    Number, Ident, Unary, Binary, Call, Convert, Assign, Date, Unit
+    Number, Ident, Unary, Binary, Call, Convert, Assign, Date, Unit,
+    Phrase, Aggregate, Density
   } kind = Kind::Number;
   std::string text;
   mpq_class number;
@@ -42,6 +45,8 @@ struct ParseOutput {
   std::unique_ptr<Node> root;
   std::string error;
   bool incomplete = false;
+  int error_begin = -1;
+  int error_end = -1;
   bool ok() const { return static_cast<bool>(root); }
 };
 
@@ -51,7 +56,9 @@ struct NumSpan {
 };
 
 // input_base 10 is decimal. 2, 8, and 16 read unprefixed integers in that base.
-ParseOutput parse_expression(const std::string& input, int input_base = 10);
+// phrases is false while a natural phrase parses its own pieces, so a piece
+// is not matched as another phrase.
+ParseOutput parse_expression(const std::string& input, int input_base = 10, bool phrases = true);
 std::vector<NumSpan> number_spans(const std::string& input);
 std::string nudge_literal(const std::string& literal, int steps);
 std::string nudge_span(const std::string& line, NumSpan span, int steps);

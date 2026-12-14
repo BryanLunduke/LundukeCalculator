@@ -10,8 +10,10 @@ namespace lc {
 
 struct Fail : std::runtime_error {
   bool incomplete;
-  Fail(const std::string& message, bool inc = false)
-      : std::runtime_error(message), incomplete(inc) {}
+  int begin;
+  int end;
+  Fail(const std::string& message, bool inc = false, int b = -1, int e = -1)
+      : std::runtime_error(message), incomplete(inc), begin(b), end(e) {}
 };
 
 }  // namespace lc

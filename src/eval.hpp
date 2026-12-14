@@ -21,6 +21,8 @@ struct Environment {
   std::map<std::string, Value> vars;
   Value ans = Value::rational(0);
   bool has_ans = false;
+  // Successful values since the last heading or blank line, excluding totals.
+  std::vector<Value> above;
 };
 
 struct EvalOutput {
@@ -28,6 +30,10 @@ struct EvalOutput {
   bool incomplete = false;
   // Programmer mode truncated a non-integer toward zero before masking.
   bool truncated = false;
+  bool cancelled = false;
+  int error_begin = -1;
+  int error_end = -1;
+  std::string suggestion;
 };
 
 struct WordView {

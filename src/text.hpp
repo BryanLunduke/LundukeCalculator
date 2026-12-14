@@ -37,4 +37,14 @@ inline bool starts_with(const std::string& s, const std::string& p) {
   return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
 }
 
+// A "//" starts a trailing note. The characters before it are the expression.
+inline std::string strip_line_comment(const std::string& in) {
+  for (std::size_t i = 0; i + 1 < in.size(); ++i) {
+    if (in[i] == '/' && in[i + 1] == '/') {
+      return in.substr(0, i);
+    }
+  }
+  return in;
+}
+
 }  // namespace lc

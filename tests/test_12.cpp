@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#include "eval.hpp"
+#include "floatbits.hpp"
+#include "paste.hpp"
+#include "suggest.hpp"
+#include "tape.hpp"
+
+#include <atomic>
+#include <chrono>
+#include <iostream>
+#include <string>
+#include <thread>
+
+namespace {
+
+int* g_passed = nullptr;
+int* g_failed = nullptr;
+
+void expect(bool cond, const std::string& msg) {
+  if (!cond) {
+    std::cerr << "FAIL " << msg << "\n";
+    ++*g_failed;
+  } else {
+    ++*g_passed;
+  }
+}
+
+void expect_eq(const std::string& got, const std::string& want, const std::string& msg) {
+  if (got != want) {
+    std::cerr << "FAIL " << msg << "\n  got  [" << got << "]\n  want [" << want << "]\n";
+    ++*g_failed;
+  } else {
+    ++*g_passed;
+  }
+}
+
+std::string fmt(const std::string& expr, const lc::Options& opt = lc::Options()) {
+  lc::Engine engine;
+  lc::Environment env;
+  lc::EvalOutput out = engine.evaluate(expr, env, opt);
+  if (!out.value.ok()) return "ERR:" + out.value.error();
+  return out.value.format(opt.fraction, opt.digits);
+}
+
+bool starts(const std::string& got, const std::string& prefix) {
+  return got.size() >= prefix.size() && got.compare(0, prefix.size(), prefix) == 0;
+}
+
+void test_phrases() {
+  expect_eq(fmt("20% off 80"), "64", "20% off 80");
+  expect_eq(fmt("80 + 20%"), "96", "80 + 20% still works");
+  expect_eq(fmt("15 is what % of 60"), "25%", "15 is what % of 60");
+  expect_eq(fmt("what % of 60 is 15"), "25%", "what % of 60 is 15");
+  expect_eq(fmt("20% of what is 15"), "75", "20% of what is 15");
+  expect_eq(fmt("tip 18% on 64.20"), "11.556", "tip amount");
+  expect_eq(fmt("tip 18% on 64.20 split 3"), "25.252", "tip split three ways of the total");
+  expect_eq(fmt("64.20 split 3"), "21.4", "split a bill");
+  expect_eq(fmt("increase 50 by 10%"), "55", "increase by percent");
+  expect_eq(fmt("decrease 50 by 10%"), "45", "decrease by percent");
+  expect_eq(fmt("% change from 50 to 60"), "20%", "percent change");
+  expect_eq(fmt("20% off 80 // sale"), "64", "phrase with a trailing comment");
+}
+
+void test_new_units() {
+  expect_eq(fmt("8 bit/s in B/s"), "1 B/s", "bits per second to bytes");
+  expect_eq(fmt("1000 kbit/s in Mbps"), "1 Mbit/s", "kbit/s to Mbit/s");
+  expect_eq(fmt("1 KiB/s in B/s"), "1024 B/s", "KiB/s compound");
+  expect(starts(fmt("8 Mbps in MB/s"), "1 "), "megabits to megabytes " + fmt("8 Mbps in MB/s"));
+  expect(starts(fmt("30 mpg in L/100km"), "7.84"), "30 mpg US is about 7.84 L/100km, got " + fmt("30 mpg in L/100km"));
+  expect(starts(fmt("8 L/100km in mpg"), "29.4"), "8 L/100km back to mpg, got " + fmt("8 L/100km in mpg"));
+  const std::string uk = fmt("30 ukmpg in L/100km");
+  expect(starts(uk, "9.41"), "UK gallon is larger, so 30 ukmpg uses more fuel, got " + uk);
+  expect(fmt("30 mpg in ukmpg").find("mpg UK") != std::string::npos, "mpg to UK mpg keeps the unit");
+  expect_eq(fmt("1 cup flour in g"), "120 g", "cup of flour");
+  expect_eq(fmt("cup sugar in g"), "200 g", "bare cup of sugar");
+  expect_eq(fmt("2 tbsp butter in g"), "28.375 g", "tablespoons of butter");
+  expect(starts(fmt("1 cup water in g"), "236.588"), "cup of water " + fmt("1 cup water in g"));
+  expect_eq(fmt("1 mcup in ml"), "250 mL", "metric cup");
+  expect_eq(fmt("1 pint in cup"), "2 cup", "pint is two cups");
+  expect_eq(fmt("4 fl oz in cup"), "0.5 cup", "fluid ounces");
+  expect_eq(fmt("1 in in px"), "96 px", "inch at 96 dpi");
+  expect(starts(fmt("1 pt in px"), "1.3333333333333333333"), "point to pixels " + fmt("1 pt in px"));
+  expect_eq(fmt("1 em in px"), "16 px", "em is 16 px by default");
+  expect_eq(fmt("6 pc in in"), "1 in", "six picas are an inch");
+  lc::Options dpi;
+  dpi.typography_dpi = 72;
+  dpi.em_pixels = 12;
+  expect_eq(fmt("1 in in px", dpi), "72 px", "configurable dpi");
+  expect_eq(fmt("1 em in px", dpi), "12 px", "configurable em");
+}
+
+void test_notebook_tape() {
+  lc::Engine engine;
+  lc::Options opt;
+  lc::Tape tape;
+  tape.add_line("# Groceries");
+  tape.add_line("2");
+  tape.add_line("3 // produce");
+  tape.add_line("// skip me");
+  tape.add_line("sum above");
+  tape.add_line("");
+  tape.add_line("10");
+  tape.add_line("average above");
+  tape.add_line("# Other");
+  tape.add_line("4");
+  tape.add_line("total");
+  tape.recalculate(engine, opt);
+  expect(tape.lines[0].kind == lc::LineKind::Heading, "heading kind");
+  expect(tape.lines[0].error.empty(), "heading is not an error");
+  expect_eq(tape.lines[1].result.format(false, 20), "2", "grocery line");
+  expect_eq(tape.lines[2].result.format(false, 20), "3", "trailing comment still evaluates");
+  expect(tape.lines[3].kind == lc::LineKind::Comment, "full-line comment");
+  expect_eq(tape.lines[4].result.format(false, 20), "5", "sum above ignores the comment");
+  expect(tape.lines[5].kind == lc::LineKind::Blank, "blank separator");
+  expect_eq(tape.lines[7].result.format(false, 20), "10", "average after a blank sees only 10");
+  expect_eq(tape.lines[10].result.format(false, 20), "4", "total is scoped to the heading");
+
+  tape.add_line("alpha = beta");
+  tape.add_line("beta = alpha");
+  tape.recalculate(engine, opt);
+  expect(tape.lines[11].error.find("cycle") != std::string::npos, "forward cycle " + tape.lines[11].error);
+  expect(tape.lines[12].error.find("cycle") != std::string::npos, "backward cycle");
+
+  lc::Tape self;
+  self.add_line("alpha = alpha + 1");
+  self.recalculate(engine, opt);
+  expect(self.lines[0].error.find("cycle") != std::string::npos, "self cycle");
+
+  const std::string saved = tape.serialize();
+  lc::Tape loaded;
+  loaded.deserialize(saved);
+  loaded.recalculate(engine, opt);
+  expect(loaded.lines.size() == tape.lines.size(), "headings round-trip");
+  expect(loaded.lines[0].input[0] == '#', "heading text kept");
+  expect_eq(loaded.lines[4].result.format(false, 20), "5", "reloaded sum");
+
+  lc::Tape legacy;
+  legacy.deserialize("# lunduke-calculator tape 1\nrent = 1450\nrent * 12\n");
+  legacy.recalculate(engine, opt);
+  expect(legacy.lines.size() == 2, "old magic line is not a heading");
+  expect_eq(legacy.lines[1].result.format(false, 20), "17400", "old tape still calculates");
+}
+
+void test_dependencies() {
+  lc::Engine engine;
+  lc::Options opt;
+  lc::Tape tape;
+  tape.add_line("rent = 1450");
+  tape.add_line("rent * 12");
+  tape.add_line("1 + 1");
+  tape.recalculate(engine, opt);
+  tape.set_line(0, "rent = 1500");
+  tape.recalculate_from(engine, opt, 0);
+  expect_eq(tape.lines[0].result.format(false, 20), "1500", "edited name");
+  expect_eq(tape.lines[1].result.format(false, 20), "18000", "dependent followed");
+  expect_eq(tape.lines[2].result.format(false, 20), "2", "independent line kept");
+  expect(tape.last_eval_count == 2, "only the name and its user, count " + std::to_string(tape.last_eval_count));
+
+  lc::Tape wide;
+  for (int i = 0; i < 10000; ++i) wide.add_line(std::to_string(i + 1));
+  wide.recalculate(engine, opt);
+  expect_eq(wide.lines[9999].result.format(false, 20), "10000", "last independent line");
+  wide.set_line(0, "7");
+  const auto t0 = std::chrono::steady_clock::now();
+  wide.recalculate_from(engine, opt, 0);
+  const auto ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  std::cout << "recalc_10k_ms=" << ms << " evals=" << wide.last_eval_count << "\n";
+  expect(wide.last_eval_count == 1, "one line of ten thousand was evaluated");
+#ifdef __SANITIZE_ADDRESS__
+  const double limit = 400.0;
+#else
+  const double limit = 50.0;
+#endif
+  expect(ms < limit, "editing line 1 of 10000 is near-instant, ms=" + std::to_string(ms));
+  expect_eq(wide.lines[0].result.format(false, 20), "7", "edited first line");
+  expect_eq(wide.lines[1].result.format(false, 20), "2", "second line was not recomputed into something else");
+  expect_eq(wide.lines[9999].result.format(false, 20), "10000", "tail stayed put");
+}
+
+void test_suggest_paste_bits() {
+  lc::Engine engine;
+  lc::Environment env;
+  lc::Options opt;
+  lc::EvalOutput miss = engine.evaluate("5 metr", env, opt);
+  expect(!miss.value.ok(), "metr is not a unit");
+  expect(miss.error_begin >= 0 && miss.error_end > miss.error_begin, "error span is set");
+  expect_eq(miss.suggestion, "meter", "did you mean meter, got " + miss.suggestion);
+  lc::EvalOutput fn = engine.evaluate("sqr(4)", env, opt);
+  expect_eq(fn.suggestion, "sqrt", "did you mean sqrt, got " + fn.suggestion);
+
+  lc::SmartPaste money = lc::interpret_paste("$1,234.56");
+  expect(money.single, "dollar amount is rewritten");
+  expect_eq(money.text, "1234.56", "grouped dollars");
+  lc::SmartPaste euro = lc::interpret_paste("1.234,56 EUR");
+  expect_eq(euro.text, "1234.56", "European grouping");
+  lc::SmartPaste ambiguous = lc::interpret_paste("1,234");
+  expect(!ambiguous.single && !ambiguous.column, "a lone 1,234 is left alone");
+  lc::SmartPaste hinted = lc::interpret_paste("$1,234");
+  expect_eq(hinted.text, "1234", "currency makes 1,234 thousands");
+  lc::SmartPaste col = lc::interpret_paste("1.25\n2.50\n3\n");
+  expect(col.column && col.numbers.size() == 3, "column of numbers");
+  expect_eq(fmt(col.numbers[0] + "+" + col.numbers[1] + "+" + col.numbers[2]), "6.75", "column sum");
+
+  const lc::IeeeView one = lc::decode_ieee(0x3f800000ULL, 32);
+  expect_eq(one.exact, "1", "float32 one");
+  expect(one.sign == 0 && one.exponent == 127 && one.mantissa == 0, "float32 fields of 1");
+  const lc::IeeeView tenth = lc::decode_ieee(0x3dcccccdULL, 32);
+  expect_eq(tenth.exact, "0.100000001490116119384765625", "exact float32 0.1");
+  expect(lc::encode_ieee(one.sign, one.exponent, one.mantissa, 32) == 0x3f800000ULL, "encode round-trip");
+  const lc::IeeeView neg = lc::decode_ieee(lc::ieee_from_float_bits(-2.0f), 32);
+  expect_eq(neg.exact, "-2", "float32 -2");
+  expect_eq(neg.kind, "normal", "normal kind");
+
+  mpz_class word = 0;
+  word = lc::insert_field(word, 0, 7, mpz_class(0xAB), 32);
+  word = lc::insert_field(word, 8, 15, mpz_class(0x0C), 32);
+  expect(lc::extract_field(word, 0, 7) == 0xAB, "low byte field");
+  expect(lc::extract_field(word, 8, 15) == 0x0C, "next byte field");
+
+  std::uint32_t cp = 0;
+  expect(lc::parse_codepoint("U+00A3", cp) && cp == 0xA3, "code point lookup");
+  expect_eq(lc::utf8_from_codepoint(0xA3), "\xC2\xA3", "utf-8 pound");
+  expect(std::string(lc::ascii_name(10)) == "LF", "line feed name");
+
+  expect_eq(lc::group_digits("17400"), "17,400", "group an integer");
+  expect_eq(lc::group_digits("-1234.5 cm"), "-1,234.5 cm", "group a signed quantity");
+  expect_eq(lc::group_digits("1/2"), "1/2", "leave a fraction");
+  expect_eq(lc::group_digits("6h 15m"), "6h 15m", "leave a duration");
+}
+
+void test_cancel() {
+  std::atomic<bool> stop{true};
+  lc::Options opt;
+  opt.cancel = &stop;
+  {
+    lc::Engine engine;
+    lc::Environment env;
+    lc::EvalOutput early = engine.evaluate("10000!", env, opt);
+    expect(early.cancelled, "pre-set cancel stops 10000! immediately, err=" + early.value.error());
+  }
+  stop = false;
+  std::atomic<bool> finished{false};
+  lc::EvalOutput out;
+  std::thread worker([&] {
+    lc::Engine engine;
+    lc::Environment env;
+    out = engine.evaluate("10000!", env, opt);
+    finished = true;
+  });
+  stop = true;
+  worker.join();
+  expect(finished.load(), "cancelled factorial returned");
+  expect(out.cancelled || (out.value.error().find("Cancelled") != std::string::npos),
+         "factorial noticed the cancel flag");
+}
+
+}  // namespace
+
+void test_release_12_impl(int& passed, int& failed) {
+  g_passed = &passed;
+  g_failed = &failed;
+  test_phrases();
+  test_new_units();
+  test_notebook_tape();
+  test_dependencies();
+  test_suggest_paste_bits();
+  test_cancel();
+}

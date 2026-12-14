@@ -510,6 +510,8 @@ void test_preview_and_bindings() {
 
 }  // namespace
 
+void test_release_12_impl(int& passed, int& failed);
+
 int main() {
   test_exact();
   test_units_and_dates();
@@ -519,6 +521,7 @@ int main() {
   test_qa_fixes();
   test_round3();
   test_preview_and_bindings();
+  test_release_12_impl(g_passed, g_failed);
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;
 }
