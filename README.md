@@ -31,10 +31,10 @@ Version 1.2.0. License: GPL-3.0-or-later.
 * Name a line with `rent = 1450` and use `rent` later. `ans` or `_` is the
   previous result.
 * Basic, Scientific, and Programmer faceplates share the tape. Programmer
-  mode shows hex, decimal, octal, and binary together, with clickable bits
-  at 8, 16, 32, or 64 bits, plus a float32/float64 bit inspector, an ASCII
-  table, and named bit fields. Those pages are built the first time you
-  open Programmer mode.
+  mode is a calculator: grouped hex, decimal, octal, and binary readouts
+  (click a row to set the input base), BYTE/WORD/DWORD/QWORD, and an
+  optional bit grid. Float Inspector, Character Table, and Bitfield Editor
+  open from the Tools menu.
 * The display draws fractions, roots, and superscripts as you type, with a
   live result before Enter.
 * Lines that start with `#` are headings. `//` starts a comment, either

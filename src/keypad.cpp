@@ -24,13 +24,13 @@ void arm_flash(Gtk::Button* button) {
 }  // namespace
 
 Keypad::Keypad(Face face) : face_(face) {
-  const int gap = face == Face::Programmer ? 2 : 4;
+  const int gap = face == Face::Programmer ? 0 : 4;
   set_row_spacing(gap);
   set_column_spacing(gap);
   set_margin_start(6);
   set_margin_end(6);
-  set_margin_top(4);
-  set_margin_bottom(6);
+  set_margin_top(face == Face::Programmer ? 2 : 4);
+  set_margin_bottom(face == Face::Programmer ? 2 : 6);
   const char* css = face == Face::Basic ? "key key-basic" : "key key-sci";
   auto key = [&](const char* label, const char* insert, const char* action, guint kv, int c, int r,
                  int span = 1) {
@@ -173,7 +173,7 @@ Keypad::Keypad(Face face) : face_(face) {
     key("3", "3", "", GDK_KEY_3, 2, 4);
     key("−", "-", "", GDK_KEY_minus, 3, 4);
     key("±", "", "negate", 0, 4, 4);
-    key("%", "%", "", GDK_KEY_percent, 5, 4);
+    key("MOD", " mod ", "", 0, 5, 4);
     key("0", "0", "", GDK_KEY_0, 0, 5);
     key(".", ".", "", GDK_KEY_period, 1, 5);
     key("+", "+", "", GDK_KEY_plus, 2, 5);

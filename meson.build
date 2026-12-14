@@ -65,6 +65,7 @@ app_src = files(
   'src/pretty.cpp',
   'src/tapeview.cpp',
   'src/keypad.cpp',
+  'src/progface.cpp',
   'src/settings.cpp',
   'src/worker.cpp',
   'src/tools.cpp',

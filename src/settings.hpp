@@ -18,7 +18,11 @@ struct Settings {
   bool show_toolbar = true;
   int width = 800;
   int height = 600;
-  int paned = 330;
+  int paned = 320;
+  int paned_basic = 320;
+  int paned_sci = 280;
+  int paned_prog = 220;
+  bool show_bits = false;
   int word_bits = 64;
   bool word_signed = false;
   int prog_base = 10;

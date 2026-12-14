@@ -7,6 +7,7 @@
 #include "keypad.hpp"
 #include "pagelayout.hpp"
 #include "pretty.hpp"
+#include "progface.hpp"
 #include "settings.hpp"
 #include "tape.hpp"
 #include "tapeview.hpp"
@@ -69,7 +70,11 @@ class MainWindow : public Gtk::Window {
   void build_menu_shell();
   bool menus_ready_ = false;
   void build_toolbar();
-  void build_programmer();
+  void ensure_tools();
+  void open_tool(const std::string& name);
+  void set_prog_base(int base);
+  void set_prog_width(int bits);
+  void sync_tools();
   void wire();
   void load_session();
   void save_state();
@@ -144,7 +149,6 @@ class MainWindow : public Gtk::Window {
   std::uint64_t generation_ = 0;
   bool busy_ = false;
   bool calc_pending_ = false;
-  bool tools_ready_ = false;
 
   Glib::RefPtr<Gtk::AccelGroup> accel_;
   Gtk::Box root_{Gtk::ORIENTATION_VERTICAL};
@@ -166,29 +170,18 @@ class MainWindow : public Gtk::Window {
   PrettyView pretty_;
   bool entry_truncated_ = false;
   Gtk::Entry entry_;
-  Gtk::Box prog_box_{Gtk::ORIENTATION_VERTICAL, 4};
-  Gtk::Box base_row_{Gtk::ORIENTATION_HORIZONTAL, 6};
-  Gtk::Box width_row_{Gtk::ORIENTATION_HORIZONTAL, 6};
-  Gtk::Label hex_{"HEX"};
-  Gtk::Label dec_{"DEC"};
-  Gtk::Label oct_{"OCT"};
-  Gtk::Label bin_{"BIN"};
-  Gtk::RadioButton base_hex_{"Hex"};
-  Gtk::RadioButton base_dec_{"Dec"};
-  Gtk::RadioButton base_oct_{"Oct"};
-  Gtk::RadioButton base_bin_{"Bin"};
-  Gtk::RadioButton bits8_{"8"};
-  Gtk::RadioButton bits16_{"16"};
-  Gtk::RadioButton bits32_{"32"};
-  Gtk::RadioButton bits64_{"64"};
-  Gtk::CheckButton signed_btn_{"Signed"};
-  Gtk::Grid bit_grid_;
-  std::vector<Gtk::Button*> bit_btns_;
+  std::unique_ptr<ProgFace> prog_;
+  Gtk::Box keypad_row_{Gtk::ORIENTATION_HORIZONTAL, 4};
   Gtk::Stack stack_;
   std::unique_ptr<Keypad> basic_pad_;
   std::unique_ptr<Keypad> sci_pad_;
   std::unique_ptr<Keypad> prog_pad_;
-  std::unique_ptr<SideTools> tools_;
+  std::unique_ptr<FloatWindow> float_win_;
+  std::unique_ptr<AsciiWindow> ascii_win_;
+  std::unique_ptr<FieldWindow> field_win_;
+  Gtk::ToolButton float_btn_{"Float"};
+  Gtk::ToolButton ascii_btn_{"ASCII"};
+  Gtk::ToolButton field_btn_{"Fields"};
   Gtk::Frame status_frame_;
   Gtk::Label status_;
 

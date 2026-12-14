@@ -7,59 +7,110 @@
 
 #include <gtkmm/box.h>
 #include <gtkmm/checkbutton.h>
+#include <gtkmm/drawingarea.h>
 #include <gtkmm/entry.h>
 #include <gtkmm/label.h>
-#include <gtkmm/notebook.h>
+#include <gtkmm/liststore.h>
 #include <gtkmm/radiobutton.h>
+#include <gtkmm/treeview.h>
+#include <gtkmm/window.h>
 
 #include <string>
+#include <vector>
 
 namespace lc {
 
-// Programmer pages besides the classic word view: IEEE-754, ASCII, bitfields.
-// The word page is filled by the window so the existing bit grid stays put.
-class SideTools : public Gtk::Notebook {
+// Theme-colored sign | exponent | mantissa strip.
+class BitStrip : public Gtk::DrawingArea {
  public:
-  SideTools();
-  Gtk::Box& word_page() { return word_box_; }
-  void show_value(const Value& value, int bits, bool signed_mode);
-  void select_page(const std::string& name);
+  BitStrip();
+  void set_fields(int sign, int exp_bits, int mant_bits);
 
-  sigc::signal<void, Glib::ustring> signal_insert;
+ protected:
+  bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override;
+
+ private:
+  int sign_ = 0;
+  int exp_bits_ = 8;
+  int mant_bits_ = 23;
+};
+
+// IEEE-754 inspector. Non-modal; the calculator keeps running underneath.
+class FloatWindow : public Gtk::Window {
+ public:
+  explicit FloatWindow(Gtk::Window& parent);
+  void show_value(const Value& value, int bits, bool signed_mode);
+
   sigc::signal<void, std::string> signal_literal;
 
  private:
-  void build_float();
-  void build_ascii();
-  void build_fields();
-  void push_literal(std::uint64_t bits, int width);
-  void refresh_fields();
+  void apply();
+  bool on_delete_event(GdkEventAny* event) override;
+
+  bool updating_ = false;
+  Gtk::RadioButton f32_{"float32"};
+  Gtk::RadioButton f64_{"float64"};
+  Gtk::Label value_;
+  Gtk::Label kind_;
+  Gtk::CheckButton sign_;
+  Gtk::Entry exponent_;
+  Gtk::Entry unbiased_;
+  Gtk::Entry mantissa_;
+  Gtk::Label exact_;
+  BitStrip strip_;
+};
+
+class AsciiWindow : public Gtk::Window {
+ public:
+  explicit AsciiWindow(Gtk::Window& parent);
+  void show_value(const Value& value, int bits, bool signed_mode);
+
+  sigc::signal<void, Glib::ustring> signal_insert;
+
+ private:
+  bool on_delete_event(GdkEventAny* event) override;
+  void lookup();
+
+  Gtk::Entry code_;
+  Gtk::Label code_info_;
+};
+
+class FieldWindow : public Gtk::Window {
+ public:
+  explicit FieldWindow(Gtk::Window& parent);
+  void show_value(const Value& value, int bits, bool signed_mode);
+
+  sigc::signal<void, std::string> signal_literal;
+
+ private:
+  class Columns : public Gtk::TreeModel::ColumnRecord {
+   public:
+    Columns() {
+      add(name);
+      add(bits);
+      add(value);
+      add(lo);
+      add(hi);
+    }
+    Gtk::TreeModelColumn<Glib::ustring> name;
+    Gtk::TreeModelColumn<Glib::ustring> bits;
+    Gtk::TreeModelColumn<Glib::ustring> value;
+    Gtk::TreeModelColumn<int> lo;
+    Gtk::TreeModelColumn<int> hi;
+  };
+
+  bool on_delete_event(GdkEventAny* event) override;
+  void add_field(const std::string& name, int lo, int hi);
+  void refresh();
+  void push();
 
   bool updating_ = false;
   int width_ = 64;
   mpz_class word_;
-  Gtk::Box word_box_{Gtk::ORIENTATION_VERTICAL, 2};
-  Gtk::Box float_box_{Gtk::ORIENTATION_VERTICAL, 2};
-  Gtk::Box ascii_box_{Gtk::ORIENTATION_VERTICAL, 2};
-  Gtk::Box field_box_{Gtk::ORIENTATION_VERTICAL, 2};
-  Gtk::RadioButton f32_{"float32"};
-  Gtk::RadioButton f64_{"float64"};
-  Gtk::CheckButton sign_{"Sign"};
-  Gtk::Entry exponent_;
-  Gtk::Entry mantissa_;
-  Gtk::Label exact_;
-  Gtk::Label kind_;
-  Gtk::Entry code_;
-  Gtk::Label code_info_;
-  Gtk::Entry field_add_;
-  Gtk::Box field_rows_{Gtk::ORIENTATION_VERTICAL, 1};
-  struct Field {
-    std::string name;
-    int lo = 0;
-    int hi = 0;
-    Gtk::Entry* entry = nullptr;
-  };
-  std::vector<Field> fields_;
+  Columns columns_;
+  Glib::RefPtr<Gtk::ListStore> store_;
+  Gtk::TreeView view_;
+  Gtk::Entry add_;
 };
 
 }  // namespace lc

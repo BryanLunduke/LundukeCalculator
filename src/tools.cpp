@@ -6,14 +6,12 @@
 #include "floatbits.hpp"
 #include "text.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 #include <gtkmm/button.h>
-#include <gtkmm/checkbutton.h>
-#include <gtkmm/entry.h>
+#include <gtkmm/cellrenderertext.h>
 #include <gtkmm/grid.h>
-#include <gtkmm/label.h>
-#include <gtkmm/radiobutton.h>
 #include <gtkmm/scrolledwindow.h>
 
 namespace lc {
@@ -40,42 +38,16 @@ mpz_class low_bits(const Value& value, int width) {
 }
 
 std::uint64_t low64(const mpz_class& word) {
-  if (!mpz_fits_ulong_p(word.get_mpz_t())) {
-    mpz_class masked = word;
-    mpz_class mask;
-    mpz_ui_pow_ui(mask.get_mpz_t(), 2, 64);
-    mask -= 1;
-    masked &= mask;
-    if (!mpz_fits_ulong_p(masked.get_mpz_t())) return 0;
-    return mpz_get_ui(masked.get_mpz_t());
-  }
-  return mpz_get_ui(word.get_mpz_t());
+  mpz_class masked = word;
+  mpz_class mask;
+  mpz_ui_pow_ui(mask.get_mpz_t(), 2, 64);
+  mask -= 1;
+  masked &= mask;
+  if (!mpz_fits_ulong_p(masked.get_mpz_t())) return 0;
+  return mpz_get_ui(masked.get_mpz_t());
 }
 
-}  // namespace
-
-SideTools::SideTools() {
-  set_scrollable(true);
-  set_show_border(true);
-  word_box_.set_margin_start(2);
-  word_box_.set_margin_end(2);
-  append_page(word_box_, "Word");
-  build_float();
-  build_ascii();
-  build_fields();
-  append_page(float_box_, "Float");
-  append_page(ascii_box_, "ASCII");
-  append_page(field_box_, "Fields");
-}
-
-void SideTools::select_page(const std::string& name) {
-  if (name == "float") set_current_page(1);
-  else if (name == "ascii") set_current_page(2);
-  else if (name == "fields" || name == "field") set_current_page(3);
-  else set_current_page(0);
-}
-
-void SideTools::push_literal(std::uint64_t bits, int width) {
+std::string hex_word(std::uint64_t bits, int width) {
   if (width <= 32) bits &= 0xffffffffULL;
   std::string hex = "0x";
   const int nibbles = width <= 32 ? 8 : 16;
@@ -83,83 +55,271 @@ void SideTools::push_literal(std::uint64_t bits, int width) {
     const int n = static_cast<int>((bits >> (i * 4)) & 0xF);
     hex.push_back(static_cast<char>(n < 10 ? '0' + n : 'A' + n - 10));
   }
-  signal_literal.emit(hex);
+  return hex;
 }
 
-void SideTools::build_float() {
+std::string class_name(const std::string& kind) {
+  if (kind == "normal") return "Normal";
+  if (kind == "subnormal") return "Subnormal";
+  if (kind == "infinite") return "Infinity";
+  if (kind == "nan") return "NaN";
+  if (kind == "zero") return "Zero";
+  if (kind.empty()) return "—";
+  return kind;
+}
+
+Gdk::RGBA mix_color(const Gdk::RGBA& a, const Gdk::RGBA& b, double t) {
+  Gdk::RGBA out;
+  out.set_red(a.get_red() * (1.0 - t) + b.get_red() * t);
+  out.set_green(a.get_green() * (1.0 - t) + b.get_green() * t);
+  out.set_blue(a.get_blue() * (1.0 - t) + b.get_blue() * t);
+  out.set_alpha(1);
+  return out;
+}
+
+void place(Gtk::Window& window, Gtk::Window& parent, int w, int h) {
+  window.set_transient_for(parent);
+  window.set_modal(false);
+  window.set_default_size(w, h);
+  window.set_position(Gtk::WIN_POS_CENTER_ON_PARENT);
+}
+
+Gtk::Label* field_label(const char* text) {
+  auto* label = Gtk::manage(new Gtk::Label(text));
+  label->set_xalign(1);
+  label->set_margin_end(8);
+  return label;
+}
+
+}  // namespace
+
+BitStrip::BitStrip() {
+  set_size_request(120, 28);
+  set_hexpand(true);
+}
+
+void BitStrip::set_fields(int sign, int exp_bits, int mant_bits) {
+  sign_ = sign ? 1 : 0;
+  exp_bits_ = exp_bits < 1 ? 1 : exp_bits;
+  mant_bits_ = mant_bits < 1 ? 1 : mant_bits;
+  queue_draw();
+}
+
+bool BitStrip::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
+  const int width = std::max(1, get_allocated_width());
+  const int height = std::max(1, get_allocated_height());
+  auto ctx = get_style_context();
+  Gdk::RGBA fg = ctx->get_color(ctx->get_state());
+  Gdk::RGBA bg;
+  Gdk::RGBA selected;
+  if (!ctx->lookup_color("theme_bg_color", bg)) bg = fg;
+  if (!ctx->lookup_color("theme_selected_bg_color", selected)) selected = fg;
+  const Gdk::RGBA sign_c = selected;
+  const Gdk::RGBA exp_c = mix_color(selected, fg, 0.55);
+  const Gdk::RGBA mant_c = mix_color(bg, fg, 0.55);
+  const int total = 1 + exp_bits_ + mant_bits_;
+  const double sign_w = std::max(22.0, static_cast<double>(width) / static_cast<double>(total));
+  const double rest = std::max(1.0, static_cast<double>(width) - sign_w);
+  const double unit = rest / static_cast<double>(exp_bits_ + mant_bits_);
+  auto paint = [&](double x, double w, const Gdk::RGBA& color, const char* caption) {
+    cr->set_source_rgba(color.get_red(), color.get_green(), color.get_blue(), 0.9);
+    cr->rectangle(x, 0, std::max(1.0, w), height);
+    cr->fill();
+    if (w < 18) return;
+    auto layout = create_pango_layout(caption);
+    layout->set_font_description(Pango::FontDescription("DejaVu Sans 8"));
+    int tw = 0;
+    int th = 0;
+    layout->get_pixel_size(tw, th);
+    Gdk::RGBA ink;
+    if (!ctx->lookup_color("theme_selected_fg_color", ink)) ink.set_rgba(1, 1, 1, 1);
+    cr->set_source_rgba(ink.get_red(), ink.get_green(), ink.get_blue(), 1);
+    cr->move_to(x + std::max(2.0, (w - tw) / 2.0), (height - th) / 2.0);
+    layout->show_in_cairo_context(cr);
+  };
+  paint(0, sign_w, sign_c, sign_ ? "S1" : "S0");
+  paint(sign_w, unit * exp_bits_, exp_c, "exp");
+  paint(sign_w + unit * exp_bits_, unit * mant_bits_, mant_c, "mantissa");
+  return true;
+}
+
+FloatWindow::FloatWindow(Gtk::Window& parent) {
+  set_title("Float Inspector");
+  place(*this, parent, 480, 340);
   f64_.join_group(f32_);
   f32_.set_active(true);
+  value_.set_xalign(0);
+  value_.set_selectable(true);
+  kind_.set_xalign(0);
   exact_.set_xalign(0);
   exact_.set_selectable(true);
-  exact_.set_ellipsize(Pango::ELLIPSIZE_END);
-  exact_.set_max_width_chars(28);
-  kind_.set_xalign(0);
-  exponent_.set_width_chars(4);
-  mantissa_.set_width_chars(8);
+  exact_.set_line_wrap(true);
+  exact_.set_max_width_chars(42);
+  exponent_.set_width_chars(8);
+  unbiased_.set_width_chars(8);
+  mantissa_.set_width_chars(16);
   mantissa_.set_hexpand(true);
-  auto* row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
-  row->pack_start(f32_, Gtk::PACK_SHRINK);
-  row->pack_start(f64_, Gtk::PACK_SHRINK);
-  row->pack_start(sign_, Gtk::PACK_SHRINK);
-  auto* exp_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 4));
-  exp_row->pack_start(*Gtk::manage(new Gtk::Label("Exp")), Gtk::PACK_SHRINK);
-  exp_row->pack_start(exponent_, Gtk::PACK_SHRINK);
-  exp_row->pack_start(*Gtk::manage(new Gtk::Label("Mant")), Gtk::PACK_SHRINK);
-  exp_row->pack_start(mantissa_, Gtk::PACK_EXPAND_WIDGET);
+
+  auto* grid = Gtk::manage(new Gtk::Grid());
+  grid->set_row_spacing(6);
+  grid->set_column_spacing(6);
+  grid->set_margin_start(12);
+  grid->set_margin_end(12);
+  grid->set_margin_top(10);
+  grid->set_margin_bottom(10);
+  auto* widths = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 8));
+  widths->pack_start(f32_, Gtk::PACK_SHRINK);
+  widths->pack_start(f64_, Gtk::PACK_SHRINK);
+  grid->attach(*widths, 0, 0, 2, 1);
+  grid->attach(*field_label("Value"), 0, 1, 1, 1);
+  grid->attach(value_, 1, 1, 1, 1);
+  grid->attach(*field_label("Class"), 0, 2, 1, 1);
+  grid->attach(kind_, 1, 2, 1, 1);
+  grid->attach(*field_label("Sign"), 0, 3, 1, 1);
+  grid->attach(sign_, 1, 3, 1, 1);
+  grid->attach(*field_label("Exponent, biased"), 0, 4, 1, 1);
+  grid->attach(exponent_, 1, 4, 1, 1);
+  grid->attach(*field_label("Exponent, unbiased"), 0, 5, 1, 1);
+  grid->attach(unbiased_, 1, 5, 1, 1);
+  grid->attach(*field_label("Mantissa"), 0, 6, 1, 1);
+  grid->attach(mantissa_, 1, 6, 1, 1);
+  grid->attach(*field_label("Exact decimal"), 0, 7, 1, 1);
+  grid->attach(exact_, 1, 7, 1, 1);
+  grid->attach(strip_, 0, 8, 2, 1);
   auto* apply = Gtk::manage(new Gtk::Button("Use these bits"));
   apply->set_halign(Gtk::ALIGN_START);
-  apply->signal_clicked().connect([this] {
-    if (updating_) return;
+  apply->signal_clicked().connect([this] { this->apply(); });
+  grid->attach(*apply, 0, 9, 2, 1);
+  add(*grid);
+
+  auto restrip = [this] {
     const int width = f64_.get_active() ? 64 : 32;
-    const int exp_bits = width == 32 ? 8 : 11;
-    const int mant_bits = width == 32 ? 23 : 52;
-    std::uint64_t exp = 0;
-    std::uint64_t mant = 0;
+    strip_.set_fields(sign_.get_active() ? 1 : 0, width == 32 ? 8 : 11, width == 32 ? 23 : 52);
+  };
+  f32_.signal_toggled().connect(restrip);
+  sign_.signal_toggled().connect(restrip);
+  unbiased_.signal_activate().connect([this] {
+    if (updating_ || unbiased_.get_text() == "—") return;
     try {
-      exp = std::stoull(trim_copy(exponent_.get_text()), nullptr, 0);
-      mant = std::stoull(trim_copy(mantissa_.get_text().empty() ? "0" : mantissa_.get_text()), nullptr, 0);
+      const int width = f64_.get_active() ? 64 : 32;
+      const int bias = width == 32 ? 127 : 1023;
+      const long long unbiased = std::stoll(trim_copy(unbiased_.get_text()), nullptr, 0);
+      exponent_.set_text(std::to_string(unbiased + bias));
     } catch (...) {
-      return;
     }
-    const std::uint64_t bits = encode_ieee(sign_.get_active() ? 1 : 0, exp & ((1ULL << exp_bits) - 1),
-                                          mant & ((mant_bits == 63) ? ~0ULL : ((1ULL << mant_bits) - 1)), width);
-    push_literal(bits, width);
   });
-  float_box_.pack_start(*row, Gtk::PACK_SHRINK);
-  float_box_.pack_start(kind_, Gtk::PACK_SHRINK);
-  float_box_.pack_start(exact_, Gtk::PACK_SHRINK);
-  float_box_.pack_start(*exp_row, Gtk::PACK_SHRINK);
-  float_box_.pack_start(*apply, Gtk::PACK_SHRINK);
-  float_box_.set_margin_top(2);
-  float_box_.set_margin_bottom(2);
+  show_all_children();
 }
 
-void SideTools::build_ascii() {
+bool FloatWindow::on_delete_event(GdkEventAny*) {
+  hide();
+  return true;
+}
+
+void FloatWindow::show_value(const Value& value, int bits, bool signed_mode) {
+  (void)bits;
+  (void)signed_mode;
+  const int width = f64_.get_active() ? 64 : 32;
+  const mpz_class word = low_bits(value, width);
+  const IeeeView view = decode_ieee(low64(word), width);
+  updating_ = true;
+  sign_.set_active(view.sign != 0);
+  exponent_.set_text(std::to_string(view.exponent));
+  const bool special = view.kind == "infinite" || view.kind == "nan";
+  if (special) unbiased_.set_text("—");
+  else unbiased_.set_text(std::to_string(static_cast<long long>(view.exponent) - view.bias));
+  unbiased_.set_sensitive(!special);
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "0x%llX", static_cast<unsigned long long>(view.mantissa));
+  mantissa_.set_text(buf);
+  kind_.set_text(class_name(view.kind));
+  value_.set_text(view.exact.empty() ? "—" : view.exact);
+  exact_.set_text(view.exact.empty() ? "—" : view.exact);
+  strip_.set_fields(view.sign, view.exp_bits, view.mant_bits);
+  updating_ = false;
+}
+
+void FloatWindow::apply() {
+  if (updating_) return;
+  const int width = f64_.get_active() ? 64 : 32;
+  const int exp_bits = width == 32 ? 8 : 11;
+  const int mant_bits = width == 32 ? 23 : 52;
+  std::uint64_t exp = 0;
+  std::uint64_t mant = 0;
+  try {
+    exp = std::stoull(trim_copy(exponent_.get_text()), nullptr, 0);
+    const std::string mant_text = trim_copy(mantissa_.get_text());
+    mant = std::stoull(mant_text.empty() ? "0" : mant_text, nullptr, 0);
+  } catch (...) {
+    return;
+  }
+  const std::uint64_t exp_mask = exp_bits >= 63 ? ~0ULL : ((1ULL << exp_bits) - 1);
+  const std::uint64_t mant_mask = mant_bits >= 63 ? ~0ULL : ((1ULL << mant_bits) - 1);
+  const std::uint64_t bits = encode_ieee(sign_.get_active() ? 1 : 0, exp & exp_mask, mant & mant_mask, width);
+  signal_literal.emit(hex_word(bits, width));
+}
+
+AsciiWindow::AsciiWindow(Gtk::Window& parent) {
+  set_title("Character Table");
+  place(*this, parent, 560, 320);
   code_.set_placeholder_text("65, U+00A3, or 'A'");
+  code_.set_hexpand(true);
   code_info_.set_xalign(0);
   code_info_.set_selectable(true);
-  auto* row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 4));
-  row->pack_start(code_, Gtk::PACK_EXPAND_WIDGET);
+  auto* lookup_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
+  lookup_row->pack_start(code_, Gtk::PACK_EXPAND_WIDGET);
   auto* insert = Gtk::manage(new Gtk::Button("Insert"));
-  row->pack_start(*insert, Gtk::PACK_SHRINK);
-  auto show = [this] {
-    std::uint32_t cp = 0;
-    if (!parse_codepoint(code_.get_text(), cp)) {
-      code_info_.set_text("Enter a code point");
-      return;
+  lookup_row->pack_start(*insert, Gtk::PACK_SHRINK);
+  auto* grid = Gtk::manage(new Gtk::Grid());
+  grid->set_hexpand(true);
+  grid->set_column_spacing(2);
+  grid->set_row_spacing(2);
+  for (int col = 0; col < 16; ++col) {
+    char buf[4];
+    std::snprintf(buf, sizeof(buf), "%X", col);
+    auto* head = Gtk::manage(new Gtk::Label(buf));
+    head->get_style_context()->add_class("bit-index");
+    head->set_hexpand(true);
+    grid->attach(*head, col + 1, 0, 1, 1);
+  }
+  for (int cp = 32; cp < 127; ++cp) {
+    const int col = cp % 16;
+    const int row = cp / 16;
+    if (col == 0) {
+      char buf[8];
+      std::snprintf(buf, sizeof(buf), "%X_", row);
+      auto* side = Gtk::manage(new Gtk::Label(buf));
+      side->get_style_context()->add_class("bit-index");
+      side->set_xalign(1);
+      grid->attach(*side, 0, row - 1, 1, 1);
     }
-    const char* name = ascii_name(cp);
-    const std::string utf = utf8_from_codepoint(cp);
-    std::string text = "U+" + [&] {
-      char buf[16];
-      std::snprintf(buf, sizeof(buf), "%04X", cp);
-      return std::string(buf);
-    }();
-    if (name) text += std::string("  ") + name;
-    else if (!utf.empty() && cp >= 32) text += "  " + utf;
-    code_info_.set_text(text);
-  };
-  code_.signal_changed().connect(show);
+    std::string label(1, static_cast<char>(cp));
+    auto* button = Gtk::manage(new Gtk::Button(label));
+    button->get_style_context()->add_class("ascii-cell");
+    button->set_hexpand(true);
+    button->set_can_focus(false);
+    const char* name = ascii_name(static_cast<std::uint32_t>(cp));
+    char tip[96];
+    std::snprintf(tip, sizeof(tip), "U+%04X  %s  (%d)", cp, name ? name : label.c_str(), cp);
+    button->set_tooltip_text(tip);
+    const int point = cp;
+    button->signal_clicked().connect([this, point] {
+      code_.set_text(std::to_string(point));
+      lookup();
+      signal_insert.emit(utf8_from_codepoint(static_cast<std::uint32_t>(point)));
+    });
+    grid->attach(*button, col + 1, row - 1, 1, 1);
+  }
+  auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 6));
+  box->set_margin_start(10);
+  box->set_margin_end(10);
+  box->set_margin_top(10);
+  box->set_margin_bottom(10);
+  box->pack_start(*lookup_row, Gtk::PACK_SHRINK);
+  box->pack_start(code_info_, Gtk::PACK_SHRINK);
+  box->pack_start(*grid, Gtk::PACK_SHRINK);
+  add(*box);
+  code_.signal_changed().connect([this] { lookup(); });
   insert->signal_clicked().connect([this] {
     std::uint32_t cp = 0;
     if (!parse_codepoint(code_.get_text(), cp)) return;
@@ -170,79 +330,85 @@ void SideTools::build_ascii() {
       signal_insert.emit(buf);
     }
   });
-  auto* scroll = Gtk::manage(new Gtk::ScrolledWindow());
-  scroll->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
-  scroll->set_size_request(-1, 88);
-  auto* grid = Gtk::manage(new Gtk::Grid());
-  grid->set_column_spacing(1);
-  grid->set_row_spacing(1);
-  for (int cp = 32; cp < 127; ++cp) {
-    const int col = (cp - 32) % 16;
-    const int row_i = (cp - 32) / 16;
-    std::string label(1, static_cast<char>(cp));
-    auto* button = Gtk::manage(new Gtk::Button(label));
-    button->set_can_focus(false);
-    button->get_style_context()->add_class("bit");
-    const int point = cp;
-    button->signal_clicked().connect([this, point] {
-      code_.set_text(std::to_string(point));
-      signal_insert.emit(std::string(1, static_cast<char>(point)));
-    });
-    grid->attach(*button, col, row_i, 1, 1);
-  }
-  scroll->add(*grid);
-  ascii_box_.pack_start(*row, Gtk::PACK_SHRINK);
-  ascii_box_.pack_start(code_info_, Gtk::PACK_SHRINK);
-  ascii_box_.pack_start(*scroll, Gtk::PACK_SHRINK);
+  show_all_children();
 }
 
-void SideTools::refresh_fields() {
-  updating_ = true;
-  for (Field& field : fields_) {
-    if (!field.entry) continue;
-    const mpz_class v = extract_field(word_, field.lo, field.hi);
-    field.entry->set_text(v.get_str());
-  }
-  updating_ = false;
+bool AsciiWindow::on_delete_event(GdkEventAny*) {
+  hide();
+  return true;
 }
 
-void SideTools::build_fields() {
-  auto add_field = [this](const std::string& name, int lo, int hi) {
-    if (hi < lo) return;
-    auto* row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 4));
-    auto* label = Gtk::manage(new Gtk::Label(name + " " + std::to_string(hi) + ":" + std::to_string(lo)));
-    label->set_xalign(0);
-    label->set_size_request(110, -1);
-    auto* entry = Gtk::manage(new Gtk::Entry());
-    entry->set_width_chars(8);
-    row->pack_start(*label, Gtk::PACK_SHRINK);
-    row->pack_start(*entry, Gtk::PACK_EXPAND_WIDGET);
-    field_rows_.pack_start(*row, Gtk::PACK_SHRINK);
-    Field field;
-    field.name = name;
-    field.lo = lo;
-    field.hi = hi;
-    field.entry = entry;
-    const int index = static_cast<int>(fields_.size());
-    fields_.push_back(field);
-    entry->signal_activate().connect([this, index] {
-      if (updating_ || index < 0 || index >= static_cast<int>(fields_.size())) return;
-      const Field& f = fields_[static_cast<std::size_t>(index)];
-      try {
-        mpz_class value(trim_copy(f.entry->get_text()));
-        word_ = insert_field(word_, f.lo, f.hi, value, width_);
-        signal_literal.emit(word_.get_str());
-      } catch (...) {
-      }
-    });
-  };
-  for (int byte = 0; byte < 4; ++byte) {
-    add_field("byte" + std::to_string(byte), byte * 8, byte * 8 + 7);
+void AsciiWindow::lookup() {
+  std::uint32_t cp = 0;
+  if (!parse_codepoint(code_.get_text(), cp)) {
+    code_info_.set_text("Enter a code point");
+    return;
   }
-  field_add_.set_placeholder_text("name lo:hi");
-  auto* add = Gtk::manage(new Gtk::Button("Add field"));
-  add->signal_clicked().connect([this, add_field] {
-    const std::string text = trim_copy(field_add_.get_text());
+  const char* name = ascii_name(cp);
+  char buf[16];
+  std::snprintf(buf, sizeof(buf), "U+%04X", cp);
+  std::string text = buf;
+  if (name) text += std::string("  ") + name;
+  else if (cp >= 32 && cp != 127) text += "  " + utf8_from_codepoint(cp);
+  code_info_.set_text(text);
+}
+
+void AsciiWindow::show_value(const Value& value, int bits, bool signed_mode) {
+  (void)signed_mode;
+  const mpz_class word = low_bits(value, 32);
+  (void)bits;
+  if (!mpz_fits_ulong_p(word.get_mpz_t())) return;
+  const auto cp = static_cast<std::uint32_t>(mpz_get_ui(word.get_mpz_t()));
+  if (cp > 0x10FFFF) return;
+  code_.set_text(std::to_string(cp));
+}
+
+FieldWindow::FieldWindow(Gtk::Window& parent) {
+  set_title("Bitfield Editor");
+  place(*this, parent, 460, 280);
+  store_ = Gtk::ListStore::create(columns_);
+  view_.set_model(store_);
+  view_.append_column("Name", columns_.name);
+  view_.append_column("Bits", columns_.bits);
+  auto* value_cell = Gtk::manage(new Gtk::CellRendererText());
+  value_cell->property_editable() = true;
+  value_cell->signal_edited().connect([this](const Glib::ustring& path, const Glib::ustring& text) {
+    if (updating_) return;
+    auto row = store_->get_iter(path);
+    if (!row) return;
+    const int lo = (*row)[columns_.lo];
+    const int hi = (*row)[columns_.hi];
+    try {
+      const std::string raw = trim_copy(text.raw());
+      const auto split = raw.find(' ');
+      const std::string token = split == std::string::npos ? raw : raw.substr(0, split);
+      mpz_class edited(token.empty() ? "0" : token, 0);
+      word_ = insert_field(word_, lo, hi, edited, width_);
+      refresh();
+      push();
+    } catch (...) {
+    }
+  });
+  view_.append_column("Value", *value_cell);
+  if (auto* column = view_.get_column(2)) {
+    column->add_attribute(value_cell->property_text(), columns_.value);
+    column->set_expand(true);
+  }
+  for (int i = 0; i < 3; ++i) {
+    if (auto* column = view_.get_column(i)) column->set_resizable(true);
+  }
+  view_.set_hexpand(true);
+  view_.set_vexpand(true);
+  add_field("byte0", 0, 7);
+  add_field("byte1", 8, 15);
+  add_field("byte2", 16, 23);
+  add_field("byte3", 24, 31);
+  add_.set_placeholder_text("name lo:hi");
+  add_.set_hexpand(true);
+  auto* add_btn = Gtk::manage(new Gtk::Button("Add"));
+  auto* remove = Gtk::manage(new Gtk::Button("Remove"));
+  add_btn->signal_clicked().connect([this] {
+    const std::string text = trim_copy(add_.get_text());
     const auto sp = text.find(' ');
     const auto colon = text.find(':');
     if (sp == std::string::npos || colon == std::string::npos || colon < sp) return;
@@ -250,41 +416,76 @@ void SideTools::build_fields() {
       const int hi = std::stoi(text.substr(sp + 1, colon - sp - 1));
       const int lo = std::stoi(text.substr(colon + 1));
       add_field(text.substr(0, sp), lo, hi);
-      field_add_.set_text("");
-      field_rows_.show_all();
-      refresh_fields();
+      add_.set_text("");
+      refresh();
     } catch (...) {
     }
   });
-  auto* add_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 4));
-  add_row->pack_start(field_add_, Gtk::PACK_EXPAND_WIDGET);
-  add_row->pack_start(*add, Gtk::PACK_SHRINK);
+  remove->signal_clicked().connect([this] {
+    auto row = view_.get_selection()->get_selected();
+    if (!row) return;
+    store_->erase(row);
+    refresh();
+  });
+  auto* buttons = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
+  buttons->pack_start(add_, Gtk::PACK_EXPAND_WIDGET);
+  buttons->pack_start(*add_btn, Gtk::PACK_SHRINK);
+  buttons->pack_start(*remove, Gtk::PACK_SHRINK);
   auto* scroll = Gtk::manage(new Gtk::ScrolledWindow());
   scroll->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
-  scroll->set_size_request(-1, 128);
-  scroll->add(field_rows_);
-  field_box_.pack_start(*scroll, Gtk::PACK_SHRINK);
-  field_box_.pack_start(*add_row, Gtk::PACK_SHRINK);
+  scroll->set_shadow_type(Gtk::SHADOW_IN);
+  scroll->add(view_);
+  auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 6));
+  box->set_margin_start(10);
+  box->set_margin_end(10);
+  box->set_margin_top(10);
+  box->set_margin_bottom(10);
+  box->pack_start(*scroll, Gtk::PACK_EXPAND_WIDGET);
+  box->pack_start(*buttons, Gtk::PACK_SHRINK);
+  add(*box);
+  show_all_children();
 }
 
-void SideTools::show_value(const Value& value, int bits, bool signed_mode) {
+bool FieldWindow::on_delete_event(GdkEventAny*) {
+  hide();
+  return true;
+}
+
+void FieldWindow::add_field(const std::string& name, int lo, int hi) {
+  if (hi < lo) std::swap(lo, hi);
+  auto row = *(store_->append());
+  row[columns_.name] = name;
+  row[columns_.lo] = lo;
+  row[columns_.hi] = hi;
+  row[columns_.bits] = std::to_string(hi) + ":" + std::to_string(lo);
+  row[columns_.value] = "0";
+}
+
+void FieldWindow::show_value(const Value& value, int bits, bool signed_mode) {
   (void)signed_mode;
-  width_ = bits;
-  word_ = low_bits(value, bits);
-  const int float_width = f64_.get_active() ? 64 : 32;
-  const IeeeView view = decode_ieee(low64(word_), float_width);
+  width_ = bits < 8 ? 8 : bits;
+  word_ = low_bits(value, width_);
+  refresh();
+}
+
+void FieldWindow::refresh() {
   updating_ = true;
-  sign_.set_active(view.sign != 0);
-  exponent_.set_text(std::to_string(view.exponent));
-  mantissa_.set_text([&] {
-    char buf[32];
-    std::snprintf(buf, sizeof(buf), "0x%llX", static_cast<unsigned long long>(view.mantissa));
-    return std::string(buf);
-  }());
-  kind_.set_text(view.kind);
-  exact_.set_text(view.exact);
+  for (auto row : store_->children()) {
+    const int lo = row[columns_.lo];
+    const int hi = row[columns_.hi];
+    const mpz_class v = extract_field(word_, lo, hi);
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "0x%s    %s", v.get_str(16).c_str(), v.get_str(10).c_str());
+    for (char* p = buf; *p; ++p) {
+      if (*p >= 'a' && *p <= 'f') *p = static_cast<char>(*p - 'a' + 'A');
+    }
+    row[columns_.value] = buf;
+  }
   updating_ = false;
-  refresh_fields();
+}
+
+void FieldWindow::push() {
+  signal_literal.emit(hex_word(low64(word_), width_ <= 32 ? 32 : 64));
 }
 
 }  // namespace lc

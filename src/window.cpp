@@ -43,26 +43,6 @@ namespace lc {
 
 namespace {
 
-std::string wrap_bin_groups(const std::string& grouped) {
-  std::vector<std::string> groups;
-  std::string cur;
-  for (char c : grouped) {
-    if (c == ' ') {
-      if (!cur.empty()) groups.push_back(cur);
-      cur.clear();
-    } else {
-      cur.push_back(c);
-    }
-  }
-  if (!cur.empty()) groups.push_back(cur);
-  std::string out;
-  for (std::size_t i = 0; i < groups.size(); ++i) {
-    if (i > 0) out.push_back(i % 8 == 0 ? '\n' : ' ');
-    out += groups[i];
-  }
-  return out;
-}
-
 const char* kExamples[][2] = {
     {"0.1 + 0.2", "Exact decimal, not binary dust"},
     {"1/3 + 1/6", "Stays the fraction 1/2"},
@@ -127,8 +107,8 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   entry_.get_style_context()->add_class("calc-entry");
   entry_.set_width_chars(10);
   entry_.set_hexpand(true);
-  entry_.set_margin_start(6);
-  entry_.set_margin_end(6);
+  entry_.set_margin_start(4);
+  entry_.set_margin_end(4);
   entry_.set_margin_bottom(2);
   pretty_.set_margin_start(6);
   pretty_.set_margin_end(6);
@@ -147,13 +127,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   stack_.set_hhomogeneous(false);
   stack_.set_vhomogeneous(false);
 
-  prog_box_.set_no_show_all(true);
-  prog_box_.set_margin_start(6);
-  prog_box_.set_margin_end(6);
+  keypad_row_.pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
   right_.pack_start(pretty_scroll_, Gtk::PACK_SHRINK);
   right_.pack_start(entry_, Gtk::PACK_SHRINK);
-  right_.pack_start(prog_box_, Gtk::PACK_SHRINK);
-  right_.pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
+  right_.pack_start(keypad_row_, Gtk::PACK_EXPAND_WIDGET);
   right_.set_hexpand(true);
 
   auto* first_page = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL));
@@ -166,8 +143,19 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   });
   paned_.pack1(notebook_, true, true);
   paned_.pack2(right_, true, true);
-  paned_.set_position(settings_.paned);
+  paned_.set_position(settings_.paned_basic);
   paned_.set_wide_handle(false);
+  paned_.property_position().signal_changed().connect([this] {
+    if (updating_) return;
+    const int pos = paned_.get_position();
+    if (pos < 120) return;
+    if (settings_.faceplate == 1) settings_.paned_sci = pos;
+    else if (settings_.faceplate == 2) settings_.paned_prog = pos;
+    else {
+      settings_.paned_basic = pos;
+      settings_.paned = pos;
+    }
+  });
 
   status_.set_xalign(0);
   spinner_.set_no_show_all(true);
@@ -202,8 +190,25 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     fit_paned();
     if (!settings_.show_toolbar) toolbar_.hide();
     if (settings_.faceplate != 0) set_face(settings_.faceplate);
+    if (const char* word = std::getenv("LUNDUKE_CALC_WORD")) {
+      const int bits = std::atoi(word);
+      if (bits == 8 || bits == 16 || bits == 32 || bits == 64) settings_.word_bits = bits;
+    }
+    if (const char* bits = std::getenv("LUNDUKE_CALC_BITS")) {
+      settings_.show_bits = bits[0] != '0';
+    }
+    if (settings_.faceplate == 2) {
+      ensure_programmer();
+      if (prog_) {
+        prog_->set_width(settings_.word_bits);
+        prog_->set_show_bits(settings_.show_bits);
+      }
+    }
     if (const char* tool = std::getenv("LUNDUKE_CALC_TOOL")) {
-      if (tools_) tools_->select_page(tool);
+      if (std::string(tool) == "float" || std::string(tool) == "ascii" || std::string(tool) == "fields" ||
+          std::string(tool) == "field") {
+        open_tool(tool);
+      }
     }
     entry_.grab_focus();
     if (!reported_) {
@@ -368,8 +373,43 @@ void MainWindow::build_menu() {
   mode_menu->append(*mi_basic_);
   mode_menu->append(*mi_sci_);
   mode_menu->append(*mi_prog_);
+  mode_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  auto base_item = [&](const char* label, int base, guint key) {
+    auto* menu_item = Gtk::manage(new Gtk::MenuItem(label, true));
+    menu_item->signal_activate().connect([this, base] { set_prog_base(base); });
+    menu_item->add_accelerator("activate", accel_, key, Gdk::ModifierType(0), Gtk::ACCEL_VISIBLE);
+    mode_menu->append(*menu_item);
+  };
+  base_item("_Hex", 16, GDK_KEY_F5);
+  base_item("_Decimal", 10, GDK_KEY_F6);
+  base_item("_Octal", 8, GDK_KEY_F7);
+  base_item("_Binary", 2, GDK_KEY_F8);
+  mode_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  auto width_item = [&](const char* label, int bits, guint key) {
+    auto* menu_item = Gtk::manage(new Gtk::MenuItem(label, true));
+    menu_item->signal_activate().connect([this, bits] { set_prog_width(bits); });
+    menu_item->add_accelerator("activate", accel_, key, Gdk::ModifierType(0), Gtk::ACCEL_VISIBLE);
+    mode_menu->append(*menu_item);
+  };
+  width_item("B_yte", 8, GDK_KEY_F9);
+  width_item("_Word", 16, GDK_KEY_F10);
+  width_item("D_WORD", 32, GDK_KEY_F11);
+  width_item("_QWORD", 64, GDK_KEY_F12);
   auto* mode = Gtk::manage(new Gtk::MenuItem("_Mode", true));
   mode->set_submenu(*mode_menu);
+
+  auto* tools_menu = Gtk::manage(new Gtk::Menu());
+  auto tool_item = [&](const char* label, const char* id, guint key) {
+    auto* menu_item = Gtk::manage(new Gtk::MenuItem(label, true));
+    menu_item->signal_activate().connect([this, id] { open_tool(id); });
+    menu_item->add_accelerator("activate", accel_, key, Gdk::CONTROL_MASK | Gdk::SHIFT_MASK, Gtk::ACCEL_VISIBLE);
+    tools_menu->append(*menu_item);
+  };
+  tool_item("_Float Inspector…", "float", GDK_KEY_F);
+  tool_item("_Character Table…", "ascii", GDK_KEY_A);
+  tool_item("_Bitfield Editor…", "fields", GDK_KEY_E);
+  auto* tools = Gtk::manage(new Gtk::MenuItem("_Tools", true));
+  tools->set_submenu(*tools_menu);
 
   auto* help_menu = Gtk::manage(new Gtk::Menu());
   auto* examples = Gtk::manage(new Gtk::MenuItem("_Examples", true));
@@ -389,6 +429,7 @@ void MainWindow::build_menu() {
   menu_.append(*edit);
   menu_.append(*view);
   menu_.append(*mode);
+  menu_.append(*tools);
   menu_.append(*help);
 }
 
@@ -433,6 +474,18 @@ void MainWindow::build_toolbar() {
   toolbar_.append(*Gtk::manage(new Gtk::SeparatorToolItem()));
   toolbar_.append(frac_btn_);
   toolbar_.append(deg_btn_);
+  float_btn_.set_tooltip_text("Float inspector");
+  ascii_btn_.set_tooltip_text("Character table");
+  field_btn_.set_tooltip_text("Bitfield editor");
+  float_btn_.signal_clicked().connect([this] { open_tool("float"); });
+  ascii_btn_.signal_clicked().connect([this] { open_tool("ascii"); });
+  field_btn_.signal_clicked().connect([this] { open_tool("fields"); });
+  float_btn_.set_no_show_all(true);
+  ascii_btn_.set_no_show_all(true);
+  field_btn_.set_no_show_all(true);
+  toolbar_.append(float_btn_);
+  toolbar_.append(ascii_btn_);
+  toolbar_.append(field_btn_);
   toolbar_.append(*Gtk::manage(new Gtk::SeparatorToolItem()));
   stop_btn_.set_sensitive(false);
   stop_btn_.set_tooltip_text("Stop the calculation");
@@ -444,105 +497,6 @@ void MainWindow::build_toolbar() {
   });
   toolbar_.append(stop_btn_);
   if (!settings_.show_toolbar) toolbar_.set_no_show_all(true);
-}
-
-void MainWindow::build_programmer() {
-  for (Gtk::Label* label : {&hex_, &dec_, &oct_, &bin_}) {
-    label->set_xalign(0);
-    label->set_selectable(true);
-    label->set_ellipsize(Pango::ELLIPSIZE_MIDDLE);
-    label->set_max_width_chars(18);
-    label->set_hexpand(true);
-    label->get_style_context()->add_class("mono");
-  }
-  // The bit buttons show every bit. The BIN line ellipsizes so the page stays short.
-  bin_.set_ellipsize(Pango::ELLIPSIZE_MIDDLE);
-  bin_.set_max_width_chars(24);
-  bin_.set_justify(Gtk::JUSTIFY_LEFT);
-  auto* bases = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 1));
-  bases->pack_start(hex_, Gtk::PACK_SHRINK);
-  bases->pack_start(dec_, Gtk::PACK_SHRINK);
-  bases->pack_start(oct_, Gtk::PACK_SHRINK);
-  bases->pack_start(bin_, Gtk::PACK_SHRINK);
-
-  base_dec_.join_group(base_hex_);
-  base_oct_.join_group(base_hex_);
-  base_bin_.join_group(base_hex_);
-  bits16_.join_group(bits8_);
-  bits32_.join_group(bits8_);
-  bits64_.join_group(bits8_);
-  if (settings_.prog_base == 16) base_hex_.set_active(true);
-  else if (settings_.prog_base == 8) base_oct_.set_active(true);
-  else if (settings_.prog_base == 2) base_bin_.set_active(true);
-  else base_dec_.set_active(true);
-  if (settings_.word_bits == 8) bits8_.set_active(true);
-  else if (settings_.word_bits == 16) bits16_.set_active(true);
-  else if (settings_.word_bits == 32) bits32_.set_active(true);
-  else bits64_.set_active(true);
-  signed_btn_.set_active(settings_.word_signed);
-
-  auto on_base = [this] {
-    if (updating_) return;
-    if (base_hex_.get_active()) settings_.prog_base = 16;
-    else if (base_oct_.get_active()) settings_.prog_base = 8;
-    else if (base_bin_.get_active()) settings_.prog_base = 2;
-    else settings_.prog_base = 10;
-    if (prog_pad_) prog_pad_->set_input_base(settings_.prog_base);
-    update_programmer(preview_);
-  };
-  base_hex_.signal_toggled().connect(on_base);
-  base_dec_.signal_toggled().connect(on_base);
-  base_oct_.signal_toggled().connect(on_base);
-  base_bin_.signal_toggled().connect(on_base);
-
-  auto on_bits = [this] {
-    if (updating_) return;
-    if (bits8_.get_active()) settings_.word_bits = 8;
-    else if (bits16_.get_active()) settings_.word_bits = 16;
-    else if (bits32_.get_active()) settings_.word_bits = 32;
-    else settings_.word_bits = 64;
-    relayout_bits();
-    recalc();
-  };
-  bits8_.signal_toggled().connect(on_bits);
-  bits16_.signal_toggled().connect(on_bits);
-  bits32_.signal_toggled().connect(on_bits);
-  bits64_.signal_toggled().connect(on_bits);
-  signed_btn_.signal_toggled().connect([this] {
-    if (updating_) return;
-    settings_.word_signed = signed_btn_.get_active();
-    recalc();
-  });
-
-  base_row_.pack_start(base_hex_, Gtk::PACK_SHRINK);
-  base_row_.pack_start(base_dec_, Gtk::PACK_SHRINK);
-  base_row_.pack_start(base_oct_, Gtk::PACK_SHRINK);
-  base_row_.pack_start(base_bin_, Gtk::PACK_SHRINK);
-  width_row_.pack_start(*Gtk::manage(new Gtk::Label("Width")), Gtk::PACK_SHRINK);
-  width_row_.pack_start(bits8_, Gtk::PACK_SHRINK);
-  width_row_.pack_start(bits16_, Gtk::PACK_SHRINK);
-  width_row_.pack_start(bits32_, Gtk::PACK_SHRINK);
-  width_row_.pack_start(bits64_, Gtk::PACK_SHRINK);
-  width_row_.pack_start(signed_btn_, Gtk::PACK_SHRINK);
-
-  bit_grid_.set_column_spacing(1);
-  bit_grid_.set_row_spacing(0);
-  for (int i = 0; i < 64; ++i) {
-    auto* button = Gtk::manage(new Gtk::Button("0"));
-    button->get_style_context()->add_class("bit");
-    button->set_can_focus(false);
-    button->set_tooltip_text("Bit " + std::to_string(i));
-    const int bit = i;
-    button->signal_clicked().connect([this, bit] { toggle_bit(bit); });
-    bit_btns_.push_back(button);
-  }
-  relayout_bits();
-
-  prog_box_.pack_start(*bases, Gtk::PACK_SHRINK);
-  prog_box_.pack_start(base_row_, Gtk::PACK_SHRINK);
-  prog_box_.pack_start(width_row_, Gtk::PACK_SHRINK);
-  prog_box_.pack_start(bit_grid_, Gtk::PACK_SHRINK);
-  if (prog_pad_) prog_pad_->set_input_base(settings_.prog_base);
 }
 
 void MainWindow::wire() {
@@ -740,7 +694,8 @@ void MainWindow::on_calc_done() {
       if (!incomplete && !result.preview.value.ok()) err = result.preview.value.error();
       pretty_.show_input(nullptr, result.preview.value, settings_.fraction, settings_.digits, incomplete,
                          entry_.get_text(), err);
-      if (settings_.faceplate == 2 && tools_) tools_->show_value(result.preview.value, settings_.word_bits, settings_.word_signed);
+      if (settings_.faceplate == 2 && prog_) prog_->show_word(word_view(preview_, settings_.word_bits, settings_.word_signed));
+      sync_tools();
     }
   }
   calc_pending_ = false;
@@ -776,15 +731,24 @@ void MainWindow::refresh_preview() {
   if (!incomplete && !ev.value.ok()) err = ev.value.error();
   pretty_.show_input(std::move(parsed.root), ev.value, settings_.fraction, settings_.digits, incomplete,
                      text, err);
-  if (settings_.faceplate == 2 && tools_) tools_->show_value(ev.value, settings_.word_bits, settings_.word_signed);
-  if (settings_.faceplate == 2) update_programmer(ev.value);
+  if (settings_.faceplate == 2 && prog_) {
+    prog_->show_word(word_view(ev.value.ok() ? ev.value : Value::rational(0), settings_.word_bits, settings_.word_signed));
+  }
+  sync_tools();
   refresh_status();
 }
 
 void MainWindow::refresh_status() {
   const char* face = settings_.faceplate == 0 ? "Basic" : settings_.faceplate == 1 ? "Scientific" : "Programmer";
   std::string text = std::string(face) + "    ";
-  text += settings_.degrees ? "Degrees" : "Radians";
+  if (settings_.faceplate == 2) {
+    if (settings_.prog_base == 16) text += "Hex";
+    else if (settings_.prog_base == 8) text += "Oct";
+    else if (settings_.prog_base == 2) text += "Bin";
+    else text += "Dec";
+  } else {
+    text += settings_.degrees ? "Degrees" : "Radians";
+  }
   text += settings_.fraction ? "    Fractions" : "    Decimals";
   text += "    " + std::to_string(settings_.digits) + " digits";
   if (memory_set_ && !(memory_.is_rational() && memory_.q() == 0)) text += "    M";
@@ -829,22 +793,57 @@ void MainWindow::ensure_pad(int face) {
 }
 
 void MainWindow::ensure_programmer() {
-  if (tools_ready_) return;
-  tools_ready_ = true;
-  build_programmer();
-  tools_ = std::make_unique<SideTools>();
-  tools_->set_hexpand(true);
-  tools_->set_vexpand(false);
-  prog_box_.pack_start(*tools_, Gtk::PACK_SHRINK);
-  // The classic word widgets were packed into prog_box_. Move them onto the Word page.
-  std::vector<Gtk::Widget*> kids = prog_box_.get_children();
-  for (Gtk::Widget* child : kids) {
-    if (child == tools_.get()) continue;
-    prog_box_.remove(*child);
-    tools_->word_page().pack_start(*child, Gtk::PACK_SHRINK);
-  }
-  tools_->signal_insert.connect([this](const Glib::ustring& text) { insert_text(text); });
-  tools_->signal_literal.connect([this](const std::string& literal) {
+  if (prog_) return;
+  prog_ = std::make_unique<ProgFace>();
+  prog_->set_base(settings_.prog_base);
+  prog_->set_width(settings_.word_bits);
+  prog_->set_signed(settings_.word_signed);
+  prog_->set_show_bits(settings_.show_bits);
+  prog_->signal_base.connect([this](int base) { set_prog_base(base); });
+  prog_->signal_width.connect([this](int bits) { set_prog_width(bits); });
+  prog_->signal_signed.connect([this](bool on) {
+    if (updating_) return;
+    settings_.word_signed = on;
+    recalc();
+  });
+  prog_->signal_show_bits.connect([this](bool on) { settings_.show_bits = on; });
+  prog_->signal_toggle_bit.connect([this](int bit) { toggle_bit(bit); });
+  right_.pack_start(*prog_, Gtk::PACK_SHRINK);
+  right_.reorder_child(*prog_, 2);
+  keypad_row_.pack_start(prog_->bit_frame(), Gtk::PACK_SHRINK);
+  keypad_row_.reorder_child(prog_->bit_frame(), 0);
+  prog_->show_all();
+  prog_->set_show_bits(settings_.show_bits);
+  if (prog_pad_) prog_pad_->set_input_base(settings_.prog_base);
+}
+
+void MainWindow::set_prog_base(int base) {
+  if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
+  if (settings_.faceplate != 2) set_face(2);
+  settings_.prog_base = base;
+  if (prog_) prog_->set_base(base);
+  if (prog_pad_) prog_pad_->set_input_base(base);
+  refresh_status();
+  refresh_preview();
+}
+
+void MainWindow::set_prog_width(int bits) {
+  if (bits != 8 && bits != 16 && bits != 32 && bits != 64) bits = 64;
+  if (settings_.faceplate != 2) set_face(2);
+  settings_.word_bits = bits;
+  if (prog_) prog_->set_width(bits);
+  recalc();
+}
+
+void MainWindow::sync_tools() {
+  const Value shown = preview_.ok() ? preview_ : Value::rational(0);
+  if (float_win_ && float_win_->get_visible()) float_win_->show_value(shown, settings_.word_bits, settings_.word_signed);
+  if (ascii_win_ && ascii_win_->get_visible()) ascii_win_->show_value(shown, settings_.word_bits, settings_.word_signed);
+  if (field_win_ && field_win_->get_visible()) field_win_->show_value(shown, settings_.word_bits, settings_.word_signed);
+}
+
+void MainWindow::open_tool(const std::string& name) {
+  auto take_literal = [this](const std::string& literal) {
     updating_ = true;
     entry_.set_text(literal);
     entry_.set_position(static_cast<int>(literal.size()));
@@ -854,22 +853,45 @@ void MainWindow::ensure_programmer() {
       recalc_from(editing_);
     }
     refresh_preview();
-  });
-  if (const char* tool = std::getenv("LUNDUKE_CALC_TOOL")) tools_->select_page(tool);
-  tools_->show_all();
+  };
+  if (name == "float") {
+    if (!float_win_) {
+      float_win_ = std::make_unique<FloatWindow>(*this);
+      float_win_->signal_literal.connect(take_literal);
+    }
+    float_win_->present();
+  } else if (name == "ascii") {
+    if (!ascii_win_) {
+      ascii_win_ = std::make_unique<AsciiWindow>(*this);
+      ascii_win_->signal_insert.connect([this](const Glib::ustring& text) { insert_text(text); });
+    }
+    ascii_win_->present();
+  } else if (name == "fields" || name == "field") {
+    if (!field_win_) {
+      field_win_ = std::make_unique<FieldWindow>(*this);
+      field_win_->signal_literal.connect(take_literal);
+    }
+    field_win_->present();
+  } else {
+    return;
+  }
+  sync_tools();
 }
 
 void MainWindow::fit_paned() {
   int width = get_allocated_width();
   if (width < 400) width = settings_.width > 0 ? settings_.width : 800;
-  int reserve = 400;
-  if (settings_.faceplate == 1) reserve = 520;
-  if (settings_.faceplate == 2) reserve = 580;
-  int pos = width - reserve;
-  if (pos < 140) pos = 140;
-  const int current = paned_.get_position();
-  if (current > 0 && current < pos) pos = current;
+  int pos = settings_.paned_basic;
+  if (settings_.faceplate == 1) pos = settings_.paned_sci;
+  else if (settings_.faceplate == 2) pos = settings_.paned_prog;
+  const int min_tape = 200;
+  const int min_right = settings_.faceplate == 2 ? 560 : 400;
+  if (pos < min_tape) pos = min_tape;
+  if (width - pos < min_right) pos = std::max(min_tape, width - min_right);
+  if (pos > width - 160) pos = std::max(min_tape, width - 160);
+  updating_ = true;
   paned_.set_position(pos);
+  updating_ = false;
 }
 
 void MainWindow::refit() {
@@ -912,22 +934,23 @@ bool MainWindow::check_layout(std::string& why) {
   pump();
   struct Case {
     int face;
-    const char* tool;
+    int bits;
+    bool show_bits;
     const char* name;
   };
   const Case cases[] = {
-      {0, nullptr, "basic"},
-      {1, nullptr, "scientific"},
-      {2, "word", "programmer-word"},
-      {2, "float", "programmer-float"},
-      {2, "ascii", "programmer-ascii"},
-      {2, "fields", "programmer-fields"},
+      {0, 64, false, "basic"},
+      {1, 64, false, "scientific"},
+      {2, 64, false, "programmer"},
+      {2, 64, true, "programmer-bits"},
+      {2, 8, true, "programmer-byte"},
   };
   for (const Case& item : cases) {
     set_face(item.face);
-    if (item.tool) {
-      ensure_programmer();
-      if (tools_) tools_->select_page(item.tool);
+    if (item.face == 2 && prog_) {
+      set_prog_width(item.bits);
+      settings_.show_bits = item.show_bits;
+      prog_->set_show_bits(item.show_bits);
     }
     refit();
     queue_resize();
@@ -958,9 +981,57 @@ bool MainWindow::check_layout(std::string& why) {
                         widget_inside(*this, pretty_scroll_, "preview", why) &&
                         widget_inside(*this, status_frame_, "status", why) &&
                         widget_inside(*this, toolbar_, "toolbar", why) &&
-                        (settings_.faceplate != 2 || widget_inside(*this, prog_box_, "toolkit", why));
+                        (settings_.faceplate != 2 || !prog_ || widget_inside(*this, *prog_, "programmer", why));
     if (!placed) {
       why = std::string(item.name) + ": " + why;
+      return false;
+    }
+  }
+  set_face(2);
+  set_prog_base(16);
+  if (!prog_ || prog_->base() != 16 || settings_.prog_base != 16) {
+    why = "hex readout did not select base 16";
+    return false;
+  }
+  set_prog_base(8);
+  if (prog_->base() != 8 || settings_.prog_base != 8) {
+    why = "octal readout did not select base 8";
+    return false;
+  }
+  set_prog_base(2);
+  if (prog_->base() != 2) {
+    why = "binary readout did not select base 2";
+    return false;
+  }
+  set_prog_base(10);
+  if (prog_->base() != 10) {
+    why = "decimal readout did not select base 10";
+    return false;
+  }
+  std::cerr << "base-switch ok\n";
+  for (const char* tool : {"float", "ascii", "fields"}) {
+    open_tool(tool);
+    pump();
+    Gtk::Window* dialog = nullptr;
+    if (std::string(tool) == "float") dialog = float_win_.get();
+    else if (std::string(tool) == "ascii") dialog = ascii_win_.get();
+    else dialog = field_win_.get();
+    if (!dialog || !dialog->get_visible()) {
+      why = std::string(tool) + " tool window did not open";
+      return false;
+    }
+    Gtk::Requisition tmin;
+    Gtk::Requisition tnat;
+    dialog->get_preferred_size(tmin, tnat);
+    const int tw = dialog->get_allocated_width();
+    const int th = dialog->get_allocated_height();
+    std::cerr << "tool " << tool << " min=" << tmin.width << "x" << tmin.height << " natural=" << tnat.width << "x"
+              << tnat.height << " allocated=" << tw << "x" << th << "\n";
+    if (tmin.width > 800 || tmin.height > 600 || tnat.width > 800 || tnat.height > 600 || tw > 800 || th > 600) {
+      std::ostringstream out;
+      out << tool << " tool does not fit 800x600: natural " << tnat.width << "x" << tnat.height << " allocated " << tw
+          << "x" << th;
+      why = out.str();
       return false;
     }
   }
@@ -980,53 +1051,25 @@ void MainWindow::set_face(int face) {
   if (mi_sci_) mi_sci_->set_active(face == 1);
   if (mi_prog_) mi_prog_->set_active(face == 2);
   updating_ = false;
-  pretty_scroll_.set_size_request(-1, face == 2 ? 32 : 140);
+  pretty_scroll_.set_size_request(-1, face == 2 ? 48 : 140);
   fit_paned();
   stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
-  if (face == 2) {
-    prog_box_.set_no_show_all(false);
-    prog_box_.show_all();
-    prog_box_.set_no_show_all(true);
-    relayout_bits();
-  } else {
-    prog_box_.hide();
+  if (face == 2 && prog_) {
+    prog_->show_all();
+    prog_->set_show_bits(settings_.show_bits);
+    prog_->show();
+  } else if (prog_) {
+    prog_->hide();
+  }
+  const bool programmer = face == 2;
+  if (programmer) deg_btn_.hide();
+  else if (settings_.show_toolbar) deg_btn_.show();
+  for (Gtk::ToolButton* button : {&float_btn_, &ascii_btn_, &field_btn_}) {
+    button->set_no_show_all(!programmer);
+    if (programmer && settings_.show_toolbar) button->show();
+    else button->hide();
   }
   refresh_preview();
-}
-
-void MainWindow::relayout_bits() {
-  for (Gtk::Button* button : bit_btns_) {
-    if (button->get_parent() == &bit_grid_) bit_grid_.remove(*button);
-  }
-  const int n = settings_.word_bits;
-  const int cols = n >= 32 ? 16 : n;
-  for (int bit = 0; bit < n && bit < static_cast<int>(bit_btns_.size()); ++bit) {
-    const int from_msb = n - 1 - bit;
-    bit_grid_.attach(*bit_btns_[static_cast<std::size_t>(bit)], from_msb % cols, from_msb / cols, 1, 1);
-    bit_btns_[static_cast<std::size_t>(bit)]->show();
-  }
-  for (int bit = n; bit < static_cast<int>(bit_btns_.size()); ++bit) {
-    bit_btns_[static_cast<std::size_t>(bit)]->hide();
-  }
-}
-
-void MainWindow::update_programmer(const Value& value) {
-  WordView view = word_view(value, settings_.word_bits, settings_.word_signed);
-  if (!view.ok) {
-    hex_.set_text("HEX  —");
-    dec_.set_text(view.error.empty() ? "DEC  —" : "DEC  " + view.error);
-    oct_.set_text("OCT  —");
-    bin_.set_text("BIN  —");
-    for (Gtk::Button* button : bit_btns_) button->set_label("0");
-    return;
-  }
-  hex_.set_text("HEX  " + view.hex);
-  dec_.set_text("DEC  " + view.dec);
-  oct_.set_text("OCT  " + view.oct);
-  bin_.set_text("BIN  " + wrap_bin_groups(view.bin));
-  for (int i = 0; i < static_cast<int>(view.bits.size()) && i < static_cast<int>(bit_btns_.size()); ++i) {
-    bit_btns_[static_cast<std::size_t>(i)]->set_label(view.bits[static_cast<std::size_t>(i)] ? "1" : "0");
-  }
 }
 
 void MainWindow::toggle_bit(int bit) {
