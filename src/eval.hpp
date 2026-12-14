@@ -26,6 +26,8 @@ struct Environment {
 struct EvalOutput {
   Value value;
   bool incomplete = false;
+  // Programmer mode truncated a non-integer toward zero before masking.
+  bool truncated = false;
 };
 
 struct WordView {

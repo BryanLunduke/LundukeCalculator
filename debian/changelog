@@ -1,3 +1,12 @@
+lunduke-calculator (1.1.0-3) unstable; urgency=medium
+
+  * Second QA pass: long sums no longer crash, calendar counts do not
+    wrap, radian tangent poles are undefined, temperature and percent
+    arithmetic match the documented rules, and unit display keeps
+    customary lengths and cancelled symbols.
+
+ -- LCOS <lcos@lunduke.com>  Mon, 14 Dec 2026 00:30:00 +0000
+
 lunduke-calculator (1.1.0-2) unstable; urgency=medium
 
   * Fix the QA findings: exact trig near pi, ISO dates, programmer

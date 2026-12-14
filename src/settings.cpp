@@ -52,9 +52,10 @@ Options Settings::options() const {
   if (faceplate == 2) {
     opt.programmer = true;
     opt.input_base = prog_base;
-    // Letter words such as FF stay hex in decimal programmer mode.
-    // Hex mode itself reads A–F as digits, so the bare-hex path stays off.
-    opt.bare_hex = prog_base == 10;
+    // Bare letter-digits are hex only in hex input base. Decimal programmer
+    // mode leaves A–F as names (or units), and the lexer reads hex digits
+    // itself when the base is 16.
+    opt.bare_hex = prog_base == 16;
   }
   return opt;
 }

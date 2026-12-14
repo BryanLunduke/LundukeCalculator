@@ -24,6 +24,7 @@
 #include <gtkmm/paned.h>
 #include <gtkmm/radiobutton.h>
 #include <gtkmm/radiomenuitem.h>
+#include <gtkmm/scrolledwindow.h>
 #include <gtkmm/radiotoolbutton.h>
 #include <gtkmm/stack.h>
 #include <gtkmm/statusbar.h>
@@ -113,7 +114,9 @@ class MainWindow : public Gtk::Window {
   Gtk::Paned paned_{Gtk::ORIENTATION_HORIZONTAL};
   TapeView tape_view_;
   Gtk::Box right_{Gtk::ORIENTATION_VERTICAL};
+  Gtk::ScrolledWindow pretty_scroll_;
   PrettyView pretty_;
+  bool entry_truncated_ = false;
   Gtk::Entry entry_;
   Gtk::Box prog_box_{Gtk::ORIENTATION_VERTICAL, 4};
   Gtk::Box base_row_{Gtk::ORIENTATION_HORIZONTAL, 6};

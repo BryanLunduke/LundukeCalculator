@@ -375,18 +375,25 @@ LexOut lex(const std::string& in, int input_base = 10) {
           }
         }
         if (j < n && (in[static_cast<std::size_t>(j)] == 'e' || in[static_cast<std::size_t>(j)] == 'E')) {
+          // 2e is 2*e. An exponent needs digits, or a sign and digits.
           int k = j + 1;
           if (k < n && (in[static_cast<std::size_t>(k)] == '+' || in[static_cast<std::size_t>(k)] == '-')) {
+            const int sign_at = k;
             ++k;
+            if (k < n && std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(k)]))) {
+              while (k < n && std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(k)]))) {
+                ++k;
+              }
+              j = k;
+            }
+            (void)sign_at;
+          } else {
+            const int ds = k;
+            while (k < n && std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(k)]))) {
+              ++k;
+            }
+            if (k != ds) j = k;
           }
-          const int ds = k;
-          while (k < n && std::isdigit(static_cast<unsigned char>(in[static_cast<std::size_t>(k)]))) {
-            ++k;
-          }
-          if (k == ds) {
-            throw Fail("Incomplete number", true);
-          }
-          j = k;
         }
         Token t;
         t.kind = Token::Kind::Num;
@@ -634,7 +641,22 @@ struct Parser {
     }
     const Token name = advance();
     int exp = 1;
-    if (at(Token::Kind::Caret)) {
+    // 5km2 is 5 km^2 when the digit is jammed against the unit name.
+    // "km 2" keeps the space and is not an exponent.
+    if (at(Token::Kind::Num) && cur().begin == name.end &&
+        mpz_cmp_ui(cur().number.get_den_mpz_t(), 1) == 0 &&
+        mpz_fits_slong_p(cur().number.get_num_mpz_t())) {
+      const long ev = mpz_get_si(cur().number.get_num_mpz_t());
+      const bool mixed = pos + 1 < static_cast<int>(tokens.size()) && is_unit_token(pos + 1) &&
+                         tokens[static_cast<std::size_t>(pos + 1)].begin == cur().end;
+      // 5km2 is km^2. 5ft11in stays feet and inches, so a unit jammed
+      // onto the digits is not an exponent.
+      if (!mixed && ev >= 1 && ev <= 12) {
+        exp = static_cast<int>(ev);
+        advance();
+      }
+    }
+    if (exp == 1 && at(Token::Kind::Caret)) {
       advance();
       if (!at(Token::Kind::Num)) {
         fail("Expected a unit exponent", true);
@@ -915,6 +937,18 @@ struct Parser {
     return at(Token::Kind::Id) && !keyword_id() && !is_unit_token(pos);
   }
 
+  static bool plain_numeric(const Node* n) {
+    if (!n) return false;
+    if (n->kind == Node::Kind::Number) return true;
+    if (n->kind == Node::Kind::Unary && n->text == "-" && !n->kids.empty()) {
+      return plain_numeric(n->kids[0].get());
+    }
+    if (n->kind == Node::Kind::Binary && n->text == "/" && !n->implicit && n->kids.size() == 2) {
+      return plain_numeric(n->kids[0].get()) && plain_numeric(n->kids[1].get());
+    }
+    return false;
+  }
+
   std::unique_ptr<Node> parse_product() {
     auto e = parse_unary();
     while (true) {
@@ -935,6 +969,20 @@ struct Parser {
         if (at(Token::Kind::End)) {
           fail("Expression is incomplete", true);
         }
+      }
+      // 1/2 s is half a second. 1/(2 s) and (1/2) s stay explicit, and
+      // 4 m / 2 s still divides two lengths because the left side is not a
+      // bare numeric fraction.
+      if (op == "/" && at(Token::Kind::Num) && is_unit_token(pos + 1) && plain_numeric(e.get())) {
+        auto rhs = node_from(advance(), Node::Kind::Number);
+        e = make_bin("/", std::move(e), std::move(rhs));
+        UNode unit = parse_unit_expr();
+        e = wrap_unit(std::move(e), std::move(unit));
+        while (at(Token::Kind::Num) && is_unit_token(pos + 1)) {
+          auto more = parse_number_with_unit();
+          e = make_bin("+", std::move(e), std::move(more), true);
+        }
+        continue;
       }
       auto rhs = parse_unary();
       e = make_bin(op, std::move(e), std::move(rhs), implicit);

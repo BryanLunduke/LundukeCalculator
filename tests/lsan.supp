@@ -1,0 +1,12 @@
+# LeakSanitizer suppressions for process-global library caches.
+# GTK, Pango, and fontconfig keep allocations until process exit.
+leak:libfontconfig
+leak:libpango
+leak:libgtk-3
+leak:libgtkmm
+leak:libglib-2
+leak:libgobject
+leak:libcairo
+leak:libpixman
+leak:libgdk-3
+leak:libgdk_pixbuf
