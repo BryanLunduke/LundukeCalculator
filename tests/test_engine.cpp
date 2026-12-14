@@ -128,7 +128,8 @@ void test_units_and_dates() {
   expect_eq(fmt("100 C in F"), "212 °F", "100C");
   expect_eq(fmt("0 C in K"), "273.15 K", "0C in K");
   expect_eq(fmt("-40 F in C"), "-40 °C", "-40F");
-  expect_eq(fmt("20 C + 5 C"), "25 °C", "temp add");
+  expect(fmt("20 C + 5 C").find("Can't add two temperatures") != std::string::npos, "temp add");
+  expect_eq(fmt("20 C + 5"), "25 °C", "temp plus plain number");
   const std::string mph = fmt("100 km/h in mph");
   expect(starts(mph, "62.13711922"), "km/h to mph got " + mph);
   expect(mph.find("mph") != std::string::npos, "mph unit");
@@ -398,6 +399,101 @@ void test_qa_fixes() {
   expect(lc::plan_pages(0, 792).pages == 1, "empty tape still one page");
 }
 
+void test_round3() {
+  lc::Options o;
+  o.today_y = 2026;
+  o.today_m = 12;
+  o.today_d = 13;
+
+  std::string sum;
+  sum.reserve(80000);
+  for (int i = 0; i < 19999; ++i) sum += "1+";
+  sum += "1";
+  expect_eq(fmt(sum), "20000", "20000-term sum");
+
+  expect(fmt("today + 357913941 year", o).find("outside") != std::string::npos, "huge year shift");
+  expect_eq(fmt("4294967300 months"), "4294967300 months", "wide month count");
+  expect(fmt("today + 4294967300 months", o).find("outside") != std::string::npos, "huge month shift");
+  expect_eq(fmt("2000000000 months + 2000000000 months"), "4000000000 months", "month add no wrap");
+
+  lc::Options rad;
+  rad.degrees = false;
+  expect(fmt("tan(pi/2)", rad).find("undefined") != std::string::npos, "tan pi/2");
+  expect(fmt("tan(-pi/2)", rad).find("undefined") != std::string::npos, "tan -pi/2");
+  expect(fmt("tan(3*pi/2)", rad).find("undefined") != std::string::npos, "tan 3pi/2");
+  expect(fmt("tan(90)").find("undefined") != std::string::npos, "tan 90 still");
+  expect(fmt("tan(1)", rad).find("undefined") == std::string::npos, "tan 1 rad defined");
+
+  expect(fmt("20 C + 20 C").find("Can't add two temperatures") != std::string::npos, "two temps");
+  expect(fmt("100 F + 100 C").find("Can't add two temperatures") != std::string::npos, "F plus C");
+  expect_eq(fmt("20 C + 5"), "25 °C", "temp plus number");
+  expect_eq(fmt("20 C - 10 C"), "10 °C", "temp difference");
+  expect_eq(fmt("(20 C - 10 C) + 20 C"), "30 °C", "delta plus temp");
+
+  expect_eq(fmt("abs(-5 C)"), "5 °C", "abs celsius");
+  expect_eq(fmt("abs(-40 F)"), "40 °F", "abs fahrenheit");
+  expect_eq(fmt("abs(-300 C)"), "300 °C", "abs deep cold");
+
+  expect_eq(fmt("5 ft mod 2 ft"), "1 ft", "mod feet");
+  expect_eq(fmt("5 m mod 2 m"), "1 m", "mod meters");
+  expect_eq(fmt("5 mod -3"), "-1", "mod still floored");
+
+  expect_eq(fmt("-(5 ft 11 in)"), "-5 ft 11 in", "negate mixed length");
+  expect_eq(fmt("-5 ft"), "-5 ft", "negate feet");
+
+  expect_eq(fmt("10 km/h * 2 h"), "20 km", "cancel hour");
+  expect_eq(fmt("(10 km/h * 2 h) to m"), "20000 m", "cancelled to meters");
+  expect_eq(fmt("4 m / 2 s"), "2 m/s", "speed quotient");
+  expect_eq(fmt("2 m * 3 m"), "6 m^2", "area product");
+
+  expect_eq(fmt("15% + 84.20"), "96.83", "percent on the left");
+  expect_eq(fmt("84.20 + 15%"), "96.83", "percent on the right");
+  expect_eq(fmt("84.20 - 15%"), "71.57", "subtract percent");
+  expect_eq(fmt("200% - 50%"), "150%", "percent minus percent");
+  expect_eq(fmt("200% + 50%"), "250%", "percent plus percent");
+  expect_eq(fmt("5 ft + 15%"), "5.75 ft", "percent of a length");
+
+  expect_eq(fmt("1/2 s"), "0.5 s", "half a second");
+  expect_eq(fmt("1/2s"), "0.5 s", "half a second jammed");
+  expect_eq(fmt("(1/2) s"), "0.5 s", "explicit half second");
+  expect(fmt("1/(2 s)").find("1/s") != std::string::npos, "explicit reciprocal");
+  expect_eq(fmt("100 km/h in mph").substr(0, 4), "62.1", "km/h still speed");
+
+  expect_eq(fmt("Jan 31, 2026 + 1 month - 1 month"), "Jan 31, 2026", "month round trip");
+  expect_eq(fmt("Jan 31, 2026 + 1 month + 1 month"), "Mar 31, 2026", "anchored two months");
+  expect_eq(fmt("Jan 31, 2026 + 1 month"), "Feb 28, 2026", "clamp one month");
+  expect_eq(fmt("Feb 29, 2024 + 1 year"), "Feb 28, 2025", "leap plus year");
+
+  lc::Options p8;
+  p8.programmer = true;
+  p8.word_bits = 8;
+  p8.word_signed = false;
+  expect_eq(fmt("255.5+1", p8), "0", "truncate then wrap");
+  expect_eq(fmt("1.9", p8), "1", "truncate toward zero");
+  p8.word_signed = true;
+  expect_eq(fmt("-1.9", p8), "-1", "truncate negative");
+  p8.word_signed = false;
+  p8.word_bits = 64;
+  p8.input_base = 10;
+  p8.bare_hex = false;
+  expect(fmt("FF", p8).find("FF") != std::string::npos, "decimal prog FF is not hex");
+  expect(fmt("A", p8).find("A") != std::string::npos, "decimal prog A is not hex");
+  p8.input_base = 16;
+  expect_eq(fmt("FF", p8), "255", "hex base FF");
+  expect_eq(fmt("B", p8), "11", "hex base B");
+
+  expect(fmt("2e").substr(0, 4) == "5.43", "2e is 2*e got " + fmt("2e").substr(0, 12));
+  expect_eq(fmt("1e2"), "100", "scientific notation");
+  expect_eq(fmt("2.5e-1"), "0.25", "signed exponent");
+
+  expect_eq(fmt("5km2"), "5 km^2", "jammed km2");
+  expect_eq(fmt("5 m2"), "5 m^2", "m2 unit");
+  expect(fmt("exp(100000)").find("too big") != std::string::npos, "exp too big");
+  expect(fmt("sinh(10000)").find("too big") != std::string::npos, "sinh too big");
+  expect_eq(fmt("exp(0)"), "1", "exp zero");
+  expect_eq(fmt("sinh(0)"), "0", "sinh zero");
+}
+
 void test_preview_and_bindings() {
   lc::Engine engine;
   lc::Environment env;
@@ -421,6 +517,7 @@ int main() {
   test_programmer();
   test_tape_and_nudge();
   test_qa_fixes();
+  test_round3();
   test_preview_and_bindings();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;

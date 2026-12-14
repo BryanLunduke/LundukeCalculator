@@ -108,6 +108,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   pretty_.set_margin_start(6);
   pretty_.set_margin_end(6);
   pretty_.set_margin_top(6);
+  pretty_scroll_.set_policy(Gtk::POLICY_AUTOMATIC, Gtk::POLICY_AUTOMATIC);
+  pretty_scroll_.set_shadow_type(Gtk::SHADOW_IN);
+  pretty_scroll_.set_size_request(-1, 140);
+  pretty_scroll_.add(pretty_);
 
   stack_.add(basic_pad_, "basic");
   stack_.add(sci_pad_, "sci");
@@ -118,7 +122,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   prog_box_.set_no_show_all(true);
   prog_box_.set_margin_start(6);
   prog_box_.set_margin_end(6);
-  right_.pack_start(pretty_, Gtk::PACK_SHRINK);
+  right_.pack_start(pretty_scroll_, Gtk::PACK_SHRINK);
   right_.pack_start(entry_, Gtk::PACK_SHRINK);
   right_.pack_start(prog_box_, Gtk::PACK_SHRINK);
   right_.pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
@@ -160,6 +164,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
       }
     }
     entry_.grab_focus();
+    tape_view_.scroll_to_bottom();
   });
   signal_delete_event().connect([this](GdkEventAny*) {
     save_state();
@@ -530,9 +535,7 @@ void MainWindow::load_session() {
 }
 
 Options MainWindow::current_options() const {
-  Options opt = settings_.options();
-  opt.bare_hex = settings_.faceplate == 2;
-  return opt;
+  return settings_.options();
 }
 
 void MainWindow::recalc() {
@@ -550,6 +553,7 @@ void MainWindow::refresh_preview() {
   ParseOutput parsed = engine_.parse(text, current_options());
   EvalOutput ev = engine_.preview(text, env, opt);
   preview_ = ev.value;
+  entry_truncated_ = ev.truncated;
   const bool incomplete = parsed.incomplete || ev.incomplete || trim_copy(text).empty();
   std::string err;
   if (!incomplete && !ev.value.ok()) err = ev.value.error();
@@ -566,6 +570,7 @@ void MainWindow::refresh_status() {
   text += settings_.fraction ? "    Fractions" : "    Decimals";
   text += "    " + std::to_string(settings_.digits) + " digits";
   if (memory_set_ && !(memory_.is_rational() && memory_.q() == 0)) text += "    M";
+  if (entry_truncated_) text += "    Truncated toward zero";
   if (editing_ >= 0) {
     text += "    Editing line " + std::to_string(editing_ + 1);
   } else if (preview_.ok() && !trim_copy(entry_.get_text()).empty()) {
@@ -593,7 +598,7 @@ void MainWindow::set_face(int face) {
   if (mi_sci_) mi_sci_->set_active(face == 1);
   if (mi_prog_) mi_prog_->set_active(face == 2);
   updating_ = false;
-  pretty_.set_size_request(-1, face == 2 ? 44 : 78);
+  pretty_scroll_.set_size_request(-1, face == 2 ? 52 : 140);
   stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
   if (face == 2) {
     prog_box_.set_no_show_all(false);

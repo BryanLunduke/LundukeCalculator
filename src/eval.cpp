@@ -12,7 +12,10 @@
 #include <cmath>
 #include <ctime>
 #include <limits>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace lc {
 
@@ -21,6 +24,9 @@ namespace {
 std::string too_big() {
   return "That's too big to compute";
 }
+
+bool add_ll(long long a, long long b, long long& out);
+bool mul_ll(long long a, long long b, long long& out);
 
 mpfr_prec_t prec_for(int digits) {
   if (digits < 1) digits = 1;
@@ -307,12 +313,17 @@ Value apply_resolved(const Value& coef, const Resolved& ru, const Options& opt) 
   if (ru.plain_atom && ru.info.calendar != 0 && coef.is_rational() && den1(coef.q()) &&
       mpz_fits_slong_p(coef.q().get_num_mpz_t())) {
     const long n = mpz_get_si(coef.q().get_num_mpz_t());
-    v.pure_calendar = true;
-    v.calendar_months = ru.info.calendar == 1 ? static_cast<int>(n * 12) : static_cast<int>(n);
-    if (ru.info.calendar == 2) {
-      const long absn = n < 0 ? -n : n;
-      v.unit_symbol = absn == 1 ? "month" : "months";
-      v.dim = Dimensions{};
+    long long months = n;
+    bool cal_ok = true;
+    if (ru.info.calendar == 1) cal_ok = mul_ll(n, 12, months);
+    if (cal_ok) {
+      v.pure_calendar = true;
+      v.calendar_months = months;
+      if (ru.info.calendar == 2) {
+        const long absn = n < 0 ? -n : n;
+        v.unit_symbol = absn == 1 ? "month" : "months";
+        v.dim = Dimensions{};
+      }
     }
   }
   return v;
@@ -464,8 +475,11 @@ Value add_temp(const Value& a, const Value& b, bool subtract, const Options& opt
     r.unit_locked = a.unit_locked;
     return r;
   }
-  if (a.affine && b.affine && a.is_rational() && b.is_rational()) {
-    if (subtract) {
+  if (a.affine && b.affine) {
+    if (!subtract) {
+      return Value::error("Can't add two temperatures; subtract them or add an interval");
+    }
+    if (a.is_rational() && b.is_rational()) {
       Value r = Value::rational(a.q() - b.q());
       r.temp_delta = true;
       r.dim.K = 1;
@@ -474,15 +488,6 @@ Value add_temp(const Value& a, const Value& b, bool subtract, const Options& opt
       r.unit_symbol = a.unit_symbol;
       return r;
     }
-    const mpq_class b_delta = b.q() - b.unit_offset;
-    Value r = Value::rational(a.q() + b_delta);
-    r.affine = true;
-    r.dim.K = 1;
-    r.unit_factor = a.unit_factor;
-    r.unit_offset = a.unit_offset;
-    r.unit_symbol = a.unit_symbol;
-    r.unit_locked = a.unit_locked;
-    return r;
   }
   if (a.affine && b.temp_delta && a.is_rational() && b.is_rational()) {
     Value r = Value::rational(a.q() + (subtract ? -b.q() : b.q()));
@@ -556,9 +561,13 @@ Value mask_programmer(const Value& v, const Options& opt) {
   if (!opt.programmer || !v.ok()) return v;
   if (!v.is_rational() || v.is_percent || v.is_date || v.is_day_count || v.pure_calendar) return v;
   if (v.affine || v.temp_delta || !v.dim.none()) return v;
-  if (!den1(v.q())) return v;
+  mpz_class n;
+  if (!den1(v.q())) {
+    mpz_tdiv_q(n.get_mpz_t(), v.q().get_num_mpz_t(), v.q().get_den_mpz_t());
+  } else {
+    n = z_copy(v.q().get_num_mpz_t());
+  }
   const int bits = clamp_bits(opt.word_bits);
-  const mpz_class n = z_copy(v.q().get_num_mpz_t());
   return finish_bits(to_pattern(n, bits), bits, opt.word_signed);
 }
 
@@ -707,9 +716,110 @@ ExactKind tan_exact(const mpq_class& deg, mpq_class& out) {
   }
 }
 
+bool add_ll(long long a, long long b, long long& out) {
+  if ((b > 0 && a > std::numeric_limits<long long>::max() - b) ||
+      (b < 0 && a < std::numeric_limits<long long>::min() - b)) {
+    return false;
+  }
+  out = a + b;
+  return true;
+}
+
+bool mul_ll(long long a, long long b, long long& out) {
+  const __int128 p = static_cast<__int128>(a) * static_cast<__int128>(b);
+  if (p > std::numeric_limits<long long>::max() || p < std::numeric_limits<long long>::min()) {
+    return false;
+  }
+  out = static_cast<long long>(p);
+  return true;
+}
+
+// Combine unit symbols so km/h * h becomes km. * and / are left-associative
+// and ^ binds to the atom that follows it. A cancelled product is empty.
+std::string combine_unit_symbols(const std::string& left, const std::string& right, bool divide) {
+  auto parse = [](const std::string& s, std::vector<std::pair<std::string, int>>& out) -> bool {
+    if (s.empty()) return true;
+    int sign = 1;
+    std::size_t i = 0;
+    while (i < s.size()) {
+      if (s[i] == '*' || s[i] == '/') return false;
+      const std::size_t start = i;
+      while (i < s.size() && s[i] != '*' && s[i] != '/' && s[i] != '^') ++i;
+      const std::string name = s.substr(start, i - start);
+      if (name.empty()) return false;
+      int exp = 1;
+      if (i < s.size() && s[i] == '^') {
+        ++i;
+        const std::size_t es = i;
+        if (i < s.size() && (s[i] == '+' || s[i] == '-')) ++i;
+        if (i >= s.size() || s[i] < '0' || s[i] > '9') return false;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') ++i;
+        try {
+          exp = std::stoi(s.substr(es, i - es));
+        } catch (...) {
+          return false;
+        }
+      }
+      if (name != "1") out.push_back({name, sign * exp});
+      if (i >= s.size()) break;
+      if (s[i] != '*' && s[i] != '/') return false;
+      sign = s[i] == '/' ? -1 : 1;
+      ++i;
+    }
+    return true;
+  };
+  std::vector<std::pair<std::string, int>> terms;
+  if (!parse(left, terms)) return left + (divide ? "/" : "*") + right;
+  const std::size_t mid = terms.size();
+  if (!parse(right, terms)) return left + (divide ? "/" : "*") + right;
+  if (divide) {
+    for (std::size_t i = mid; i < terms.size(); ++i) terms[i].second = -terms[i].second;
+  }
+  std::vector<std::string> order;
+  std::map<std::string, int> exp;
+  for (const auto& t : terms) {
+    if (!exp.count(t.first)) order.push_back(t.first);
+    exp[t.first] += t.second;
+  }
+  auto piece = [](const std::string& name, int e) {
+    if (e == 1) return name;
+    return name + "^" + std::to_string(e);
+  };
+  std::vector<std::string> num;
+  std::vector<std::string> den;
+  for (const std::string& name : order) {
+    const int e = exp[name];
+    if (e > 0) num.push_back(piece(name, e));
+    else if (e < 0) den.push_back(piece(name, -e));
+  }
+  auto join = [](const std::vector<std::string>& parts) {
+    std::string s;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+      if (i) s += "*";
+      s += parts[i];
+    }
+    return s;
+  };
+  if (num.empty() && den.empty()) return "";
+  if (den.empty()) return join(num);
+  if (num.empty()) {
+    if (den.size() == 1) return "1/" + den[0];
+    return "1/(" + join(den) + ")";
+  }
+  if (den.size() == 1) return join(num) + "/" + den[0];
+  return join(num) + "/(" + join(den) + ")";
+}
+
+bool programmer_fraction(const Value& v, const Options& opt) {
+  if (!opt.programmer || !v.ok() || !v.is_rational()) return false;
+  if (v.is_percent || v.is_date || v.is_day_count || v.pure_calendar) return false;
+  if (v.affine || v.temp_delta || !v.dim.none()) return false;
+  return !den1(v.q());
+}
+
 }  // namespace
 
-Value shift_date_months(const Value& date, int months) {
+Value shift_date_months(const Value& date, long long months) {
   if (!date.is_rational() || !den1(date.q()) || !mpz_fits_slong_p(date.q().get_num_mpz_t())) {
     return Value::error("That date is outside the calendar this calculator can show");
   }
@@ -718,7 +828,11 @@ Value shift_date_months(const Value& date, int months) {
   int m = 0;
   int d = 0;
   civil_from_days(serial, y, m, d);
-  long long idx = static_cast<long long>(y) * 12 + (m - 1) + months;
+  long long idx = 0;
+  const long long base = static_cast<long long>(y) * 12 + (m - 1);
+  if (!add_ll(base, months, idx)) {
+    return Value::error("That date is outside the calendar this calculator can show");
+  }
   long long ny = idx / 12;
   long long nm = idx % 12;
   if (nm < 0) {
@@ -737,12 +851,25 @@ Value shift_date_months(const Value& date, int months) {
   return r;
 }
 
-Value calendar_months_value(int months) {
-  Value r = Value::rational(months);
+Value calendar_months_value(long long months) {
+  mpz_class z(std::to_string(months));
+  mpq_class q(z);
+  q.canonicalize();
+  Value r = Value::rational(q);
   r.pure_calendar = true;
   r.calendar_months = months;
   r.unit_factor = 1;
   r.unit_symbol = (months == 1 || months == -1) ? "month" : "months";
+  return r;
+}
+
+Value date_plus_whole_days(const Value& date, const mpq_class& days) {
+  const mpq_class sum = date.q() + days;
+  if (!den1(sum) || !mpz_fits_slong_p(sum.get_num_mpz_t())) {
+    return Value::error("That date is outside the calendar this calculator can show");
+  }
+  Value r = Value::rational(sum);
+  r.is_date = true;
   return r;
 }
 
@@ -754,6 +881,10 @@ Value add_values(const Value& aa, const Value& bb, const Options& opt) {
   reinterpret_minutes(a, b);
   reinterpret_minutes(b, a);
 
+  // 15% + 84.20 is the same adjustment as 84.20 + 15%.
+  if (a.is_percent && !b.is_percent) {
+    return add_values(b, a, opt);
+  }
   if (b.is_percent && !a.is_percent) {
     Value ratio = b;
     ratio.is_percent = false;
@@ -784,16 +915,14 @@ Value add_values(const Value& aa, const Value& bb, const Options& opt) {
       return Value::error("Add a number of days to a date");
     }
     if (!whole) return Value::error("Adding a time to a date needs a whole number of days");
-    Value r = Value::rational(date.q() + days);
-    r.is_date = true;
-    return r;
+    return date_plus_whole_days(date, days);
   }
 
-  if (a.pure_calendar && b.pure_calendar && !a.dim.time_only() && !b.dim.time_only()) {
-    return calendar_months_value(a.calendar_months + b.calendar_months);
-  }
-  if (a.pure_calendar && b.pure_calendar && a.dim.time_only() != b.dim.time_only()) {
-    return calendar_months_value(a.calendar_months + b.calendar_months);
+  if (a.pure_calendar && b.pure_calendar &&
+      ((!a.dim.time_only() && !b.dim.time_only()) || a.dim.time_only() != b.dim.time_only())) {
+    long long sum = 0;
+    if (!add_ll(a.calendar_months, b.calendar_months, sum)) return Value::error(too_big());
+    return calendar_months_value(sum);
   }
 
   if (a.affine || b.affine || a.temp_delta || b.temp_delta) {
@@ -819,8 +948,10 @@ Value add_values(const Value& aa, const Value& bb, const Options& opt) {
     r.customary = false;
     r.hourish = a.hourish || b.hourish;
     if (a.pure_calendar && b.pure_calendar) {
+      long long sum = 0;
+      if (!add_ll(a.calendar_months, b.calendar_months, sum)) return Value::error(too_big());
       r.pure_calendar = true;
-      r.calendar_months = a.calendar_months + b.calendar_months;
+      r.calendar_months = sum;
     }
     return r;
   }
@@ -859,6 +990,11 @@ Value sub_values(const Value& aa, const Value& bb, const Options& opt) {
   reinterpret_minutes(a, b);
   reinterpret_minutes(b, a);
 
+  if (a.is_percent && b.is_percent && a.is_rational() && b.is_rational()) {
+    Value r = Value::rational(a.q() - b.q());
+    r.is_percent = true;
+    return r;
+  }
   if (b.is_percent && !a.is_percent) {
     Value ratio = b;
     ratio.is_percent = false;
@@ -882,9 +1018,7 @@ Value sub_values(const Value& aa, const Value& bb, const Options& opt) {
     bool whole = false;
     if (!whole_shift(b, days, whole)) return Value::error("Subtract a number of days from a date");
     if (!whole) return Value::error("Subtracting a time from a date needs a whole number of days");
-    Value r = Value::rational(a.q() - days);
-    r.is_date = true;
-    return r;
+    return date_plus_whole_days(a, -days);
   }
 
   if (a.affine || b.affine || a.temp_delta || b.temp_delta) {
@@ -914,7 +1048,11 @@ Value sub_values(const Value& aa, const Value& bb, const Options& opt) {
   neg.customary = b.customary;
   neg.hourish = b.hourish;
   neg.pure_calendar = b.pure_calendar;
-  neg.calendar_months = -b.calendar_months;
+  long long neg_months = 0;
+  if (b.pure_calendar && !mul_ll(b.calendar_months, -1, neg_months)) {
+    return Value::error(too_big());
+  }
+  neg.calendar_months = neg_months;
   neg.ambiguous_meter = false;
   return add_values(a, neg, opt);
 }
@@ -949,8 +1087,12 @@ Value mul_values(const Value& aa, const Value& bb, const Options& opt) {
     if (a.pure_calendar != b.pure_calendar) {
       const Value& cal = a.pure_calendar ? a : b;
       const Value& sc = a.pure_calendar ? b : a;
-      if (sc.is_rational() && den1(sc.q()) && mpz_fits_sint_p(sc.q().get_num_mpz_t())) {
-        return calendar_months_value(cal.calendar_months * static_cast<int>(mpz_get_si(sc.q().get_num_mpz_t())));
+      if (sc.is_rational() && den1(sc.q()) && mpz_fits_slong_p(sc.q().get_num_mpz_t())) {
+        long long prod = 0;
+        if (!mul_ll(cal.calendar_months, mpz_get_si(sc.q().get_num_mpz_t()), prod)) {
+          return Value::error(too_big());
+        }
+        return calendar_months_value(prod);
       }
     }
     r.unit_factor = 1;
@@ -961,25 +1103,33 @@ Value mul_values(const Value& aa, const Value& bb, const Options& opt) {
     r.unit_factor = a.unit_factor;
     r.unit_symbol = a.unit_symbol;
     r.hourish = a.hourish;
-    if (a.pure_calendar && b.is_rational() && den1(b.q()) && mpz_fits_sint_p(b.q().get_num_mpz_t())) {
+    r.customary = a.customary;
+    if (a.pure_calendar && b.is_rational() && den1(b.q()) && mpz_fits_slong_p(b.q().get_num_mpz_t())) {
+      long long prod = 0;
+      if (!mul_ll(a.calendar_months, mpz_get_si(b.q().get_num_mpz_t()), prod)) {
+        return Value::error(too_big());
+      }
       r.pure_calendar = true;
-      r.calendar_months = a.calendar_months * static_cast<int>(mpz_get_si(b.q().get_num_mpz_t()));
+      r.calendar_months = prod;
     }
   } else if (a.dim.none() && !b.dim.none()) {
     r.unit_factor = b.unit_factor;
     r.unit_symbol = b.unit_symbol;
     r.hourish = b.hourish;
-    if (b.pure_calendar && a.is_rational() && den1(a.q()) && mpz_fits_sint_p(a.q().get_num_mpz_t())) {
+    r.customary = b.customary;
+    if (b.pure_calendar && a.is_rational() && den1(a.q()) && mpz_fits_slong_p(a.q().get_num_mpz_t())) {
+      long long prod = 0;
+      if (!mul_ll(b.calendar_months, mpz_get_si(a.q().get_num_mpz_t()), prod)) {
+        return Value::error(too_big());
+      }
       r.pure_calendar = true;
-      r.calendar_months = b.calendar_months * static_cast<int>(mpz_get_si(a.q().get_num_mpz_t()));
+      r.calendar_months = prod;
     }
   } else {
     r.unit_factor = a.unit_factor * b.unit_factor;
     r.unit_factor.canonicalize();
-    if (!a.unit_symbol.empty() && a.unit_symbol == b.unit_symbol) {
-      r.unit_symbol = a.unit_symbol + "^2";
-    } else if (!a.unit_symbol.empty() && !b.unit_symbol.empty()) {
-      r.unit_symbol = a.unit_symbol + "*" + b.unit_symbol;
+    if (!a.unit_symbol.empty() && !b.unit_symbol.empty()) {
+      r.unit_symbol = combine_unit_symbols(a.unit_symbol, b.unit_symbol, false);
     } else {
       r.unit_symbol = a.unit_symbol + b.unit_symbol;
     }
@@ -1023,19 +1173,20 @@ Value div_values(const Value& a, const Value& b, const Options& opt) {
   if (b.dim.none()) {
     r.unit_factor = af;
     r.unit_symbol = a.unit_symbol;
+    r.customary = a.customary;
   } else if (a.dim.none()) {
     r.unit_factor = q_make(1, 1) / bf;
     r.unit_factor.canonicalize();
-    r.unit_symbol = b.unit_symbol.empty() ? std::string() : "1/" + b.unit_symbol;
+    r.unit_symbol = b.unit_symbol.empty() ? std::string() : combine_unit_symbols("1", b.unit_symbol, true);
   } else {
     r.unit_factor = af / bf;
     r.unit_factor.canonicalize();
     if (!a.unit_symbol.empty() && !b.unit_symbol.empty()) {
-      r.unit_symbol = a.unit_symbol + "/" + b.unit_symbol;
+      r.unit_symbol = combine_unit_symbols(a.unit_symbol, b.unit_symbol, true);
     } else if (!a.unit_symbol.empty()) {
       r.unit_symbol = a.unit_symbol;
     } else if (!b.unit_symbol.empty()) {
-      r.unit_symbol = "1/" + b.unit_symbol;
+      r.unit_symbol = combine_unit_symbols("1", b.unit_symbol, true);
     }
   }
   return r;
@@ -1220,6 +1371,59 @@ Value fn_sqrt(const Value& v, const Options& opt) {
   return r;
 }
 
+// True when x is within a few ulps of an odd multiple of pi/2, where tan poles.
+bool near_tan_pole(mpfr_srcptr x) {
+  if (!x || !mpfr_number_p(x)) return false;
+  const mpfr_prec_t prec = std::max<mpfr_prec_t>(mpfr_get_prec(x), 32);
+  mpfr_t half_pi, quot, nearest, diff, tol;
+  mpfr_init2(half_pi, prec);
+  mpfr_init2(quot, prec);
+  mpfr_init2(nearest, prec);
+  mpfr_init2(diff, prec);
+  mpfr_init2(tol, 64);
+  mpfr_const_pi(half_pi, MPFR_RNDN);
+  mpfr_div_2ui(half_pi, half_pi, 1, MPFR_RNDN);
+  mpfr_div(quot, x, half_pi, MPFR_RNDN);
+  mpfr_round(nearest, quot);
+  mpfr_sub(diff, quot, nearest, MPFR_RNDN);
+  mpfr_abs(diff, diff, MPFR_RNDN);
+  const long p = static_cast<long>(prec);
+  mpfr_set_ui_2exp(tol, 1, static_cast<mpfr_exp_t>(8 - p), MPFR_RNDN);
+  const bool close = mpfr_cmp(diff, tol) <= 0;
+  bool odd = false;
+  if (close) {
+    mpz_t z;
+    mpz_init(z);
+    mpfr_get_z(z, nearest, MPFR_RNDN);
+    odd = mpz_odd_p(z) != 0;
+    mpz_clear(z);
+  }
+  mpfr_clear(half_pi);
+  mpfr_clear(quot);
+  mpfr_clear(nearest);
+  mpfr_clear(diff);
+  mpfr_clear(tol);
+  return close && odd;
+}
+
+bool exp_arg_too_big(const Value& a) {
+  // exp(1000) is a few hundred digits. Past that the decimal blows up.
+  mpq_class cap = 1000;
+  if (a.is_rational()) {
+    mpq_class mag = a.q() < 0 ? mpq_class(-a.q()) : a.q();
+    return mag > cap;
+  }
+  if (a.is_real() && a.real_ptr()) {
+    mpfr_t bound;
+    mpfr_init2(bound, 64);
+    mpfr_set_ui(bound, 1000, MPFR_RNDN);
+    const bool big = mpfr_cmpabs(a.real_ptr(), bound) > 0;
+    mpfr_clear(bound);
+    return big;
+  }
+  return false;
+}
+
 Value trig(const std::string& name, const Value& arg, const Options& opt) {
   if (!arg.ok()) return arg;
   if (!arg.dimensionless() || arg.is_date || arg.is_percent) {
@@ -1253,7 +1457,9 @@ Value trig(const std::string& name, const Value& arg, const Options& opt) {
   if (name == "sin") mpfr_sin(real->x, real->x, MPFR_RNDN);
   else if (name == "cos") mpfr_cos(real->x, real->x, MPFR_RNDN);
   else {
-    if (mpfr_nan_p(real->x)) return Value::error("Tangent is undefined there");
+    if (mpfr_nan_p(real->x) || near_tan_pole(real->x)) {
+      return Value::error("Tangent is undefined there");
+    }
     mpfr_tan(real->x, real->x, MPFR_RNDN);
     if (!mpfr_number_p(real->x)) return Value::error("Tangent is undefined there");
   }
@@ -1288,6 +1494,20 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
   }
   if (name == "abs") {
     if (!need(1)) return Value::error("abs expects one number");
+    if (args[0].affine && args[0].is_rational()) {
+      if (is_zero_q(args[0].unit_factor)) return Value::error("That temperature scale is broken");
+      mpq_class display = (args[0].q() - args[0].unit_offset) / args[0].unit_factor;
+      display.canonicalize();
+      if (display < 0) display = -display;
+      Value r = Value::rational(display * args[0].unit_factor + args[0].unit_offset);
+      r.affine = true;
+      r.dim.K = 1;
+      r.unit_factor = args[0].unit_factor;
+      r.unit_offset = args[0].unit_offset;
+      r.unit_symbol = args[0].unit_symbol;
+      r.unit_locked = args[0].unit_locked;
+      return r;
+    }
     if (args[0].is_rational()) {
       Value r = args[0];
       if (r.q() < 0) r = Value::rational(-args[0].q());
@@ -1297,7 +1517,9 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
       r.unit_offset = args[0].unit_offset;
       r.unit_symbol = args[0].unit_symbol;
       r.affine = args[0].affine;
+      r.temp_delta = args[0].temp_delta;
       r.unit_locked = args[0].unit_locked;
+      r.customary = args[0].customary;
       if (args[0].is_percent) r.is_percent = true;
       return r;
     }
@@ -1346,6 +1568,7 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
     const Value& a = args[0];
     if (!a.dimensionless() || a.is_date) return Value::error(name + " wants a plain number");
     if (name == "exp") {
+      if (exp_arg_too_big(a)) return Value::error(too_big());
       if (a.is_rational() && is_zero_q(a.q())) return Value::rational(1);
     } else {
       if (a.is_rational() && a.q() < 0) return Value::error("Can't take the log of a negative number");
@@ -1433,6 +1656,7 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
   }
   if (name == "sinh" || name == "cosh" || name == "tanh") {
     if (!need(1)) return Value::error(name + " expects one number");
+    if (name != "tanh" && exp_arg_too_big(args[0])) return Value::error(too_big());
     auto real = as_real(args[0], opt.digits);
     if (name == "sinh") mpfr_sinh(real->x, real->x, MPFR_RNDN);
     else if (name == "cosh") mpfr_cosh(real->x, real->x, MPFR_RNDN);
@@ -1442,6 +1666,12 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
   if (name == "mod") {
     if (!need(2)) return Value::error("mod expects two numbers");
     if (!args[0].is_rational() || !args[1].is_rational()) return Value::error("mod expects plain numbers");
+    if (args[0].is_date || args[1].is_date || args[0].affine || args[1].affine) {
+      return Value::error("mod needs values of the same kind");
+    }
+    if (args[0].dim != args[1].dim || args[0].is_percent != args[1].is_percent) {
+      return Value::error("mod needs values of the same kind");
+    }
     if (value_is_zero(args[1])) return Value::error("Division by zero");
     // Floored remainder, sign follows the divisor, for whole numbers and fractions.
     mpq_class q = args[0].q() / args[1].q();
@@ -1449,7 +1679,18 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
     mpz_fdiv_q(fl.get_mpz_t(), q.get_num_mpz_t(), q.get_den_mpz_t());
     mpq_class rem = args[0].q() - args[1].q() * q_from_z(fl);
     rem.canonicalize();
-    return Value::rational(rem);
+    Value r = Value::rational(rem);
+    r.dim = args[0].dim;
+    r.unit_factor = args[0].unit_factor;
+    r.unit_symbol = args[0].unit_symbol;
+    r.customary = args[0].customary;
+    r.is_percent = args[0].is_percent;
+    if (r.dim.none() && !r.is_percent) {
+      r.unit_symbol.clear();
+      r.unit_factor = 1;
+      r.customary = false;
+    }
+    return r;
   }
   if (name == "gcd" || name == "lcm") {
     if (!need(2)) return Value::error(name + " expects two whole numbers");
@@ -1580,9 +1821,90 @@ Value eval_ident(const std::string& name, const Environment& env, const Options&
 struct Runner {
   Environment& env;
   const Options& opt;
+  int depth = 0;
+
+  Value eval_additive(const Node* n) {
+    struct Term {
+      const Node* node;
+      int sign;
+    };
+    std::vector<Term> terms;
+    const Node* cur = n;
+    while (cur && cur->kind == Node::Kind::Binary && cur->kids.size() == 2 &&
+           (cur->text == "+" || cur->text == "-")) {
+      terms.push_back(Term{cur->kids[1].get(), cur->text == "-" ? -1 : 1});
+      cur = cur->kids[0].get();
+    }
+    std::reverse(terms.begin(), terms.end());
+    Value acc = eval(cur);
+    std::size_t i = 0;
+    while (i < terms.size()) {
+      if (!acc.ok()) return acc;
+      Value t = eval(terms[i].node);
+      if (!t.ok()) return t;
+      if (acc.is_date && t.pure_calendar) {
+        // Sum a run of month/year offsets, then shift the original day once.
+        long long months = 0;
+        while (true) {
+          const long long delta = terms[i].sign < 0 ? -t.calendar_months : t.calendar_months;
+          if (!add_ll(months, delta, months)) return Value::error(too_big());
+          ++i;
+          if (i >= terms.size()) break;
+          t = eval(terms[i].node);
+          if (!t.ok()) return t;
+          if (!t.pure_calendar) break;
+        }
+        acc = shift_date_months(acc, months);
+        if (!acc.ok() || i >= terms.size()) continue;
+      }
+      if (terms[i].sign < 0) acc = sub_values(acc, t, opt);
+      else acc = add_values(acc, t, opt);
+      ++i;
+    }
+    return acc;
+  }
+
+  Value eval_product(const Node* n) {
+    struct Step {
+      const Node* node;
+      std::string op;
+    };
+    std::vector<Step> steps;
+    const Node* cur = n;
+    while (cur && cur->kind == Node::Kind::Binary && cur->kids.size() == 2 &&
+           (cur->text == "*" || cur->text == "/" || cur->text == "mod" || cur->text == "of")) {
+      steps.push_back(Step{cur->kids[1].get(), cur->text});
+      cur = cur->kids[0].get();
+    }
+    std::reverse(steps.begin(), steps.end());
+    Value acc = eval(cur);
+    for (const Step& step : steps) {
+      if (!acc.ok()) return acc;
+      Value rhs = eval(step.node);
+      if (!rhs.ok()) return rhs;
+      if (step.op == "*") acc = mul_values(acc, rhs, opt);
+      else if (step.op == "/") acc = div_values(acc, rhs, opt);
+      else if (step.op == "of") {
+        if (acc.is_percent && acc.is_rational()) acc = Value::rational(acc.q());
+        acc.is_percent = false;
+        acc = mul_values(acc, rhs, opt);
+      } else {
+        std::vector<Value> args{acc, rhs};
+        acc = call_func("mod", args, opt);
+      }
+    }
+    return acc;
+  }
 
   Value eval(const Node* n) {
+    struct Depth {
+      int& d;
+      explicit Depth(int& d) : d(d) { ++d; }
+      ~Depth() { --d; }
+    };
     if (!n) return Value::error("Nothing to evaluate");
+    if (depth > 2048) throw Fail("That expression is nested too deeply");
+    Depth guard(depth);
     switch (n->kind) {
       case Node::Kind::Number:
         return Value::rational(n->number);
@@ -1607,6 +1929,8 @@ struct Runner {
       }
       case Node::Kind::Binary: {
         if (n->kids.size() != 2) return Value::error("Incomplete expression");
+        if (n->text == "+" || n->text == "-") return eval_additive(n);
+        if (n->text == "*" || n->text == "/" || n->text == "mod" || n->text == "of") return eval_product(n);
         if (n->text == "and" || n->text == "or" || n->text == "xor" || n->text == "shl" || n->text == "shr") {
           Value l = eval(n->kids[0].get());
           Value r = eval(n->kids[1].get());
@@ -1727,8 +2051,10 @@ ParseOutput Engine::parse(const std::string& input, const Options& opt) const {
 EvalOutput Engine::eval_tree(const Node* node, Environment& env, const Options& opt) const {
   EvalOutput out;
   try {
-    Runner runner{env, opt};
-    out.value = mask_programmer(runner.eval(node), opt);
+    Runner runner{env, opt, 0};
+    Value raw = runner.eval(node);
+    out.truncated = programmer_fraction(raw, opt);
+    out.value = mask_programmer(raw, opt);
   } catch (const Fail& e) {
     out.value = Value::error(e.what());
     out.incomplete = e.incomplete;

@@ -30,6 +30,8 @@ class PrettyView : public Gtk::DrawingArea {
   bool incomplete_ = false;
   std::string raw_;
   std::string error_;
+  int queued_w_ = -1;
+  int queued_h_ = -1;
 };
 
 }  // namespace lc

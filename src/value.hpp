@@ -91,9 +91,10 @@ class Value {
   bool customary = false;
   // True when this time came from hours, so a following "m" can mean minutes.
   bool hourish = false;
-  // Pure calendar offset. calendar_months is the count (12 per year).
+  // Pure calendar offset. calendar_months is the count (12 per year),
+  // wide enough that a large count errors instead of wrapping.
   bool pure_calendar = false;
-  int calendar_months = 0;
+  long long calendar_months = 0;
   mpq_class meter_coef;
 
  private:

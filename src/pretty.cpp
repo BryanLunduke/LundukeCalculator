@@ -320,13 +320,9 @@ bool PrettyView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   bool show_result = false;
   if (!incomplete_ && error_.empty() && value_.ok()) {
     result = value_.format(fraction_, digits_);
-    if (result.size() > 72) {
-      result = result.substr(0, 72) + "…";
-    }
     show_result = true;
   } else if (!incomplete_ && !error_.empty() && !raw_.empty()) {
     result = error_;
-    if (result.size() > 80) result = result.substr(0, 80) + "…";
     show_result = true;
   }
 
@@ -336,18 +332,23 @@ bool PrettyView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   }
 
   const double pad = 8;
-  const double avail_w = std::max(40.0, w - pad * 2);
-  const double avail_h = std::max(20.0, h - pad * 2);
-  const bool side_by_side = show_result && (expr.w + res.w + 18) <= avail_w * 1.15;
-  const double block_w = side_by_side ? expr.w + 18 + res.w : std::max(expr.w, show_result ? res.w : 0);
+  // Keep a readable size. A wide result sits beside a narrow formula so a
+  // nested fraction is not pushed out of the strip. Very wide results scroll.
+  const bool side_by_side = show_result && (expr.w + res.w + 18) <= 520;
+  const double block_w = side_by_side ? expr.w + 18 + res.w : std::max(expr.w, show_result ? res.w : 0.0);
   const double block_h = side_by_side ? std::max(expr.h, res.h) : expr.h + (show_result ? res.h + 6 : 0);
-  double scale = 1;
-  if (block_w > avail_w) scale = avail_w / block_w;
-  if (block_h * scale > avail_h) scale = std::min(scale, avail_h / std::max(1.0, block_h));
-  if (scale < 0.5) scale = 0.5;
+  const int want_w = std::max(120, static_cast<int>(std::ceil(block_w + pad * 2)));
+  const int want_h = std::max(36, static_cast<int>(std::ceil(block_h + pad * 2)));
+  if (want_w != queued_w_ || want_h != queued_h_) {
+    queued_w_ = want_w;
+    queued_h_ = want_h;
+    set_size_request(want_w, want_h);
+  }
+  (void)w;
+  const double scale = 1;
 
   cr->save();
-  const double y0 = std::max(pad, (h - block_h * scale) / 2.0);
+  const double y0 = pad;
   cr->translate(pad, y0);
   cr->scale(scale, scale);
   cr->set_source_rgba(color.get_red(), color.get_green(), color.get_blue(), ast_ || !raw_.empty() ? 1.0 : 0.35);

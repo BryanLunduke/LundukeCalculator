@@ -61,7 +61,15 @@ calculator = executable(
   install: true,
 )
 
-test('self-test', calculator, args: ['--self-test'], timeout: 30)
+test(
+  'self-test',
+  calculator,
+  args: ['--self-test'],
+  timeout: 30,
+  env: [
+    'LSAN_OPTIONS=suppressions=' + meson.project_source_root() / 'tests/lsan.supp',
+  ],
+)
 
 install_data(
   'data/org.lunduke.Calculator.desktop',
