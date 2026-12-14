@@ -93,7 +93,6 @@ void Settings::load() {
   fraction = getb("fraction", fraction);
   degrees = getb("degrees", degrees);
   faceplate = clamp_int(geti("faceplate", faceplate), 0, 2);
-  show_toolbar = getb("show_toolbar", show_toolbar);
   width = clamp_int(geti("width", width), 640, 4000);
   height = clamp_int(geti("height", height), 480, 3000);
   paned = clamp_int(geti("paned", paned), 160, 2000);
@@ -133,7 +132,6 @@ void Settings::save() const {
   file.set_boolean("general", "fraction", fraction);
   file.set_boolean("general", "degrees", degrees);
   file.set_integer("general", "faceplate", faceplate);
-  file.set_boolean("general", "show_toolbar", show_toolbar);
   file.set_integer("general", "width", width);
   file.set_integer("general", "height", height);
   file.set_integer("general", "paned", paned_basic);
