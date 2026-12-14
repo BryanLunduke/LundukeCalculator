@@ -32,13 +32,13 @@ Version 1.2.0. License: GPL-3.0-or-later.
 * Name a line with `rent = 1450` and use `rent` later. `ans` or `_` is the
   previous result.
 * Choose Basic, Scientific, or Programmer from the Mode menu (Ctrl+1,
-  Ctrl+2, Ctrl+3). View sets Show Fractions and Degrees. A fresh install
-  opens in Basic and the last mode is remembered. Programmer mode is a
-  calculator: grouped hex, decimal,
-  octal, and binary readouts
-  (click a row to set the input base), BYTE/WORD/DWORD/QWORD, and an
-  optional bit grid. Float Inspector, Character Table, and Bitfield Editor
-  open from the Tools menu.
+  Ctrl+2, Ctrl+3). In Basic and Scientific that menu is only those three.
+  View sets Show Fractions and Degrees. A fresh install opens in Basic and
+  the last mode is remembered. Programmer mode is a calculator: grouped
+  hex, decimal, octal, and binary readouts (click a row, or the Mode menu,
+  to set the input base), BYTE/WORD/DWORD/QWORD, and an optional bit grid.
+  Float Inspector, Character Table, and Bitfield Editor are on the Tools
+  menu in Programmer mode.
 * The display draws fractions, roots, and superscripts as you type, with a
   live result before Enter.
 * Lines that start with `#` are headings. `//` starts a comment, either

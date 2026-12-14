@@ -229,6 +229,9 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
         } else if (which == "mode") {
           menu = mode_menu_;
           item = mode_item_;
+        } else if (which == "tools") {
+          menu = tools_item_ ? tools_item_->get_submenu() : nullptr;
+          item = tools_item_;
         }
         if (menu && item) {
           Glib::signal_timeout().connect_once([menu, item] {
@@ -388,7 +391,8 @@ void MainWindow::build_menu() {
   mi_basic_ = face_item("_Basic", 0, GDK_KEY_1);
   mi_sci_ = face_item("_Scientific", 1, GDK_KEY_2);
   mi_prog_ = face_item("_Programmer", 2, GDK_KEY_3);
-  mode_menu_->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  mode_base_sep_ = Gtk::manage(new Gtk::SeparatorMenuItem());
+  mode_menu_->append(*mode_base_sep_);
 
   Gtk::RadioMenuItem::Group base_group;
   auto base_item = [&](const char* label, int base, guint key) {
@@ -404,7 +408,8 @@ void MainWindow::build_menu() {
   mi_dec_ = base_item("_Decimal", 10, GDK_KEY_F6);
   mi_oct_ = base_item("_Octal", 8, GDK_KEY_F7);
   mi_bin_ = base_item("Bi_nary", 2, GDK_KEY_F8);
-  mode_menu_->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  mode_width_sep_ = Gtk::manage(new Gtk::SeparatorMenuItem());
+  mode_menu_->append(*mode_width_sep_);
 
   Gtk::RadioMenuItem::Group width_group;
   auto width_item = [&](const char* label, int bits, guint key) {
@@ -422,7 +427,6 @@ void MainWindow::build_menu() {
   mi_qword_ = width_item("_QWORD", 64, GDK_KEY_F12);
   mode_item_ = Gtk::manage(new Gtk::MenuItem("_Mode", true));
   mode_item_->set_submenu(*mode_menu_);
-  sync_mode_menu();
 
   auto* tools_menu = Gtk::manage(new Gtk::Menu());
   auto tool_item = [&](const char* label, const char* id, guint key) {
@@ -430,12 +434,13 @@ void MainWindow::build_menu() {
     menu_item->signal_activate().connect([this, id] { open_tool(id); });
     menu_item->add_accelerator("activate", accel_, key, Gdk::CONTROL_MASK | Gdk::SHIFT_MASK, Gtk::ACCEL_VISIBLE);
     tools_menu->append(*menu_item);
+    return menu_item;
   };
-  tool_item("_Float Inspector…", "float", GDK_KEY_F);
-  tool_item("_Character Table…", "ascii", GDK_KEY_A);
-  tool_item("_Bitfield Editor…", "fields", GDK_KEY_E);
-  auto* tools = Gtk::manage(new Gtk::MenuItem("_Tools", true));
-  tools->set_submenu(*tools_menu);
+  mi_float_ = tool_item("_Float Inspector…", "float", GDK_KEY_F);
+  mi_ascii_ = tool_item("_Character Table…", "ascii", GDK_KEY_A);
+  mi_fields_ = tool_item("_Bitfield Editor…", "fields", GDK_KEY_E);
+  tools_item_ = Gtk::manage(new Gtk::MenuItem("_Tools", true));
+  tools_item_->set_submenu(*tools_menu);
 
   auto* help_menu = Gtk::manage(new Gtk::Menu());
   auto* examples = Gtk::manage(new Gtk::MenuItem("_Examples", true));
@@ -455,9 +460,10 @@ void MainWindow::build_menu() {
   menu_.append(*edit);
   menu_.append(*view_item_);
   menu_.append(*mode_item_);
-  menu_.append(*tools);
+  menu_.append(*tools_item_);
   menu_.append(*help);
   menu_.show_all();
+  sync_mode_menu();
   rebuild_tapes_menu();
 }
 
@@ -809,8 +815,8 @@ void MainWindow::ensure_programmer() {
 }
 
 void MainWindow::set_prog_base(int base) {
+  if (settings_.faceplate != 2) return;
   if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
-  if (settings_.faceplate != 2) set_face(2);
   settings_.prog_base = base;
   if (prog_) prog_->set_base(base);
   if (prog_pad_) prog_pad_->set_input_base(base);
@@ -820,8 +826,8 @@ void MainWindow::set_prog_base(int base) {
 }
 
 void MainWindow::set_prog_width(int bits) {
+  if (settings_.faceplate != 2) return;
   if (bits != 8 && bits != 16 && bits != 32 && bits != 64) bits = 64;
-  if (settings_.faceplate != 2) set_face(2);
   settings_.word_bits = bits;
   if (prog_) prog_->set_width(bits);
   sync_mode_menu();
@@ -836,6 +842,7 @@ void MainWindow::sync_tools() {
 }
 
 void MainWindow::open_tool(const std::string& name) {
+  if (settings_.faceplate != 2) return;
   auto take_literal = [this](const std::string& literal) {
     updating_ = true;
     entry_.set_text(literal);
@@ -984,6 +991,33 @@ bool MainWindow::check_layout(std::string& why) {
       why = std::string(item.name) + ": tape tab strip is visible";
       return false;
     }
+    const bool prog_menu = item.face == 2;
+    auto shown = [](Gtk::Widget* widget) { return widget && widget->get_visible(); };
+    if (shown(mi_hex_) != prog_menu || shown(mi_bin_) != prog_menu || shown(mi_byte_) != prog_menu ||
+        shown(mi_qword_) != prog_menu || shown(mode_base_sep_) != prog_menu ||
+        shown(mode_width_sep_) != prog_menu) {
+      why = std::string(item.name) + ": programmer Mode items have the wrong visibility";
+      return false;
+    }
+    if ((mi_float_ && mi_float_->get_sensitive()) != prog_menu ||
+        (mi_ascii_ && mi_ascii_->get_sensitive()) != prog_menu ||
+        (mi_fields_ && mi_fields_->get_sensitive()) != prog_menu) {
+      why = std::string(item.name) + ": Tools items have the wrong sensitivity";
+      return false;
+    }
+    if (!prog_menu) {
+      const int base = settings_.prog_base;
+      const int bits = settings_.word_bits;
+      const int face = settings_.faceplate;
+      set_prog_base(base == 16 ? 10 : 16);
+      set_prog_width(bits == 64 ? 8 : 64);
+      open_tool("float");
+      if (settings_.prog_base != base || settings_.word_bits != bits || settings_.faceplate != face ||
+          (float_win_ && float_win_->get_visible())) {
+        why = std::string(item.name) + ": programmer commands ran outside Programmer";
+        return false;
+      }
+    }
     if (!placed) {
       why = std::string(item.name) + ": " + why;
       return false;
@@ -1057,6 +1091,27 @@ void MainWindow::sync_mode_menu() {
   if (mi_fraction_) mi_fraction_->set_active(settings_.fraction);
   if (mi_degrees_) mi_degrees_->set_active(settings_.degrees);
   updating_ = was;
+  const bool prog = settings_.faceplate == 2;
+  auto reveal = [prog](Gtk::Widget* widget) {
+    if (!widget) return;
+    widget->set_no_show_all(!prog);
+    widget->set_sensitive(prog);
+    if (prog) widget->show();
+    else widget->hide();
+  };
+  reveal(mode_base_sep_);
+  reveal(mi_hex_);
+  reveal(mi_dec_);
+  reveal(mi_oct_);
+  reveal(mi_bin_);
+  reveal(mode_width_sep_);
+  reveal(mi_byte_);
+  reveal(mi_word_);
+  reveal(mi_dword_);
+  reveal(mi_qword_);
+  if (mi_float_) mi_float_->set_sensitive(prog);
+  if (mi_ascii_) mi_ascii_->set_sensitive(prog);
+  if (mi_fields_) mi_fields_->set_sensitive(prog);
 }
 
 void MainWindow::set_face(int face) {
@@ -1755,6 +1810,7 @@ void MainWindow::show_whats_new() {
       "Tapes are notebooks: headings (#), comments (//), sum above, total, and average above.\n"
       "File > New Tape opens another tape. File > Tapes switches among them.\n"
       "Choose Basic, Scientific, or Programmer from the Mode menu.\n"
+      "Hex, word size, and the tool windows appear only in Programmer mode.\n"
       "View sets fractions and degrees.\n"
       "Drag a number and every dependent line follows.\n"
       "Results line up on the decimal, negatives are carbon red, and units are muted.\n"

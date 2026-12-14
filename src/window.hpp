@@ -29,6 +29,7 @@
 #include <gtkmm/paned.h>
 #include <gtkmm/radiobutton.h>
 #include <gtkmm/radiomenuitem.h>
+#include <gtkmm/separatormenuitem.h>
 #include <gtkmm/scrolledwindow.h>
 #include <gtkmm/stack.h>
 #include <gtkmm/statusbar.h>
@@ -184,6 +185,11 @@ class MainWindow : public Gtk::Window {
   Gtk::RadioMenuItem* mi_word_ = nullptr;
   Gtk::RadioMenuItem* mi_dword_ = nullptr;
   Gtk::RadioMenuItem* mi_qword_ = nullptr;
+  Gtk::SeparatorMenuItem* mode_base_sep_ = nullptr;
+  Gtk::SeparatorMenuItem* mode_width_sep_ = nullptr;
+  Gtk::MenuItem* mi_float_ = nullptr;
+  Gtk::MenuItem* mi_ascii_ = nullptr;
+  Gtk::MenuItem* mi_fields_ = nullptr;
   Gtk::CheckMenuItem* mi_fraction_ = nullptr;
   Gtk::CheckMenuItem* mi_degrees_ = nullptr;
   Gtk::MenuItem* mi_stop_ = nullptr;
@@ -191,6 +197,7 @@ class MainWindow : public Gtk::Window {
   Gtk::MenuItem* view_item_ = nullptr;
   Gtk::Menu* mode_menu_ = nullptr;
   Gtk::MenuItem* mode_item_ = nullptr;
+  Gtk::MenuItem* tools_item_ = nullptr;
   Gtk::Menu* tapes_menu_ = nullptr;
   Gtk::MenuItem* mi_undo_ = nullptr;
   Gtk::MenuItem* mi_redo_ = nullptr;
