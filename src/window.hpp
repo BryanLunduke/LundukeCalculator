@@ -60,6 +60,8 @@ class MainWindow : public Gtk::Window {
  public:
   MainWindow(gint64 started_us, bool self_test);
   void export_pdf(const std::string& path);
+  void refit();
+  bool check_layout(std::string& why);
   double startup_ms() const { return startup_ms_; }
 
  private:
@@ -95,6 +97,7 @@ class MainWindow : public Gtk::Window {
   void refresh_preview();
   void refresh_status();
   void set_face(int face);
+  void fit_paned();
   void relayout_bits();
   void update_programmer(const Value& value);
   void insert_text(const Glib::ustring& text);

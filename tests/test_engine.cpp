@@ -388,7 +388,8 @@ void test_qa_fixes() {
   expect(shown_eq(run(editable).value, "1", "3"), "copied third parses");
 
   const lc::PagePlan letter = lc::plan_pages(40, 792);
-  expect(letter.lines_per_page <= 21, "letter page holds the rows");
+  expect(letter.top == 36, "print starts with the first line, not a title");
+  expect(letter.lines_per_page == 22, "letter page holds the rows");
   expect(letter.pages == 2, "40 lines are two pages");
   bool fits = true;
   for (int i = 0; i < 40; ++i) {

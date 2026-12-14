@@ -35,6 +35,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <sstream>
 #include <unistd.h>
 #include <vector>
 
@@ -124,6 +125,8 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
 
   entry_.set_placeholder_text("Type a calculation and press Enter");
   entry_.get_style_context()->add_class("calc-entry");
+  entry_.set_width_chars(10);
+  entry_.set_hexpand(true);
   entry_.set_margin_start(6);
   entry_.set_margin_end(6);
   entry_.set_margin_bottom(2);
@@ -132,6 +135,8 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   pretty_.set_margin_top(6);
   pretty_scroll_.set_policy(Gtk::POLICY_AUTOMATIC, Gtk::POLICY_AUTOMATIC);
   pretty_scroll_.set_shadow_type(Gtk::SHADOW_IN);
+  pretty_scroll_.set_propagate_natural_width(false);
+  pretty_scroll_.set_propagate_natural_height(false);
   pretty_scroll_.set_size_request(-1, 140);
   pretty_scroll_.add(pretty_);
 
@@ -139,6 +144,8 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_pad_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
   stack_.set_hexpand(true);
   stack_.set_vexpand(true);
+  stack_.set_hhomogeneous(false);
+  stack_.set_vhomogeneous(false);
 
   prog_box_.set_no_show_all(true);
   prog_box_.set_margin_start(6);
@@ -157,8 +164,8 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     if (updating_) return;
     switch_doc(static_cast<int>(page));
   });
-  paned_.pack1(notebook_, true, false);
-  paned_.pack2(right_, true, false);
+  paned_.pack1(notebook_, true, true);
+  paned_.pack2(right_, true, true);
   paned_.set_position(settings_.paned);
   paned_.set_wide_handle(false);
 
@@ -192,6 +199,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     }
     resize(settings_.width, settings_.height);
     move(0, 0);
+    fit_paned();
     if (!settings_.show_toolbar) toolbar_.hide();
     if (settings_.faceplate != 0) set_face(settings_.faceplate);
     if (const char* tool = std::getenv("LUNDUKE_CALC_TOOL")) {
@@ -443,13 +451,13 @@ void MainWindow::build_programmer() {
     label->set_xalign(0);
     label->set_selectable(true);
     label->set_ellipsize(Pango::ELLIPSIZE_MIDDLE);
-    label->set_max_width_chars(46);
+    label->set_max_width_chars(18);
+    label->set_hexpand(true);
     label->get_style_context()->add_class("mono");
   }
-  // A 64-bit word is two rows of nibbles, so 800px can show every bit.
-  bin_.set_ellipsize(Pango::ELLIPSIZE_NONE);
-  bin_.set_line_wrap(true);
-  bin_.set_max_width_chars(48);
+  // The bit buttons show every bit. The BIN line ellipsizes so the page stays short.
+  bin_.set_ellipsize(Pango::ELLIPSIZE_MIDDLE);
+  bin_.set_max_width_chars(24);
   bin_.set_justify(Gtk::JUSTIFY_LEFT);
   auto* bases = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 1));
   bases->pack_start(hex_, Gtk::PACK_SHRINK);
@@ -825,6 +833,8 @@ void MainWindow::ensure_programmer() {
   tools_ready_ = true;
   build_programmer();
   tools_ = std::make_unique<SideTools>();
+  tools_->set_hexpand(true);
+  tools_->set_vexpand(false);
   prog_box_.pack_start(*tools_, Gtk::PACK_SHRINK);
   // The classic word widgets were packed into prog_box_. Move them onto the Word page.
   std::vector<Gtk::Widget*> kids = prog_box_.get_children();
@@ -849,6 +859,114 @@ void MainWindow::ensure_programmer() {
   tools_->show_all();
 }
 
+void MainWindow::fit_paned() {
+  int width = get_allocated_width();
+  if (width < 400) width = settings_.width > 0 ? settings_.width : 800;
+  int reserve = 400;
+  if (settings_.faceplate == 1) reserve = 520;
+  if (settings_.faceplate == 2) reserve = 580;
+  int pos = width - reserve;
+  if (pos < 140) pos = 140;
+  const int current = paned_.get_position();
+  if (current > 0 && current < pos) pos = current;
+  paned_.set_position(pos);
+}
+
+void MainWindow::refit() {
+  set_default_size(settings_.width, settings_.height);
+  resize(settings_.width, settings_.height);
+  if (get_window()) get_window()->resize(settings_.width, settings_.height);
+  fit_paned();
+}
+
+namespace {
+
+bool widget_inside(Gtk::Widget& root, Gtk::Widget& widget, const char* name, std::string& why) {
+  if (!widget.get_visible() || !widget.get_mapped()) return true;
+  int x = 0;
+  int y = 0;
+  if (!widget.translate_coordinates(root, 0, 0, x, y)) return true;
+  const int right = x + widget.get_allocated_width();
+  const int bottom = y + widget.get_allocated_height();
+  const int limit_w = root.get_allocated_width();
+  const int limit_h = root.get_allocated_height();
+  if (x < -1 || y < -1 || right > limit_w + 1 || bottom > limit_h + 1) {
+    std::ostringstream out;
+    out << name << " at " << x << "," << y << " " << widget.get_allocated_width() << "x"
+        << widget.get_allocated_height() << " outside " << limit_w << "x" << limit_h;
+    why = out.str();
+    return false;
+  }
+  return true;
+}
+
+}  // namespace
+
+bool MainWindow::check_layout(std::string& why) {
+  settings_.width = 800;
+  settings_.height = 600;
+  auto pump = [] {
+    for (int i = 0; i < 40 && Gtk::Main::events_pending(); ++i) Gtk::Main::iteration(false);
+  };
+  refit();
+  pump();
+  struct Case {
+    int face;
+    const char* tool;
+    const char* name;
+  };
+  const Case cases[] = {
+      {0, nullptr, "basic"},
+      {1, nullptr, "scientific"},
+      {2, "word", "programmer-word"},
+      {2, "float", "programmer-float"},
+      {2, "ascii", "programmer-ascii"},
+      {2, "fields", "programmer-fields"},
+  };
+  for (const Case& item : cases) {
+    set_face(item.face);
+    if (item.tool) {
+      ensure_programmer();
+      if (tools_) tools_->select_page(item.tool);
+    }
+    refit();
+    queue_resize();
+    pump();
+    Gtk::Requisition minimum;
+    Gtk::Requisition natural;
+    root_.get_preferred_size(minimum, natural);
+    Gtk::Requisition wmin;
+    Gtk::Requisition wnat;
+    get_preferred_size(wmin, wnat);
+    const int allocated_w = get_allocated_width();
+    const int allocated_h = get_allocated_height();
+    std::cerr << item.name << " min=" << minimum.width << "x" << minimum.height
+              << " natural=" << natural.width << "x" << natural.height << " window=" << wmin.width << "x"
+              << wmin.height << "/" << wnat.width << "x" << wnat.height << " allocated=" << allocated_w << "x"
+              << allocated_h << "\n";
+    if (natural.width > 800 || natural.height > 600 || allocated_w > 800 || allocated_h > 600 || minimum.width > 800 ||
+        minimum.height > 600 || wnat.width > 800 || wnat.height > 600 || wmin.height > 600 || wmin.width > 800) {
+      std::ostringstream out;
+      out << item.name << " does not fit 800x600: min " << minimum.width << "x" << minimum.height << " natural "
+          << natural.width << "x" << natural.height << " allocated " << allocated_w << "x" << allocated_h;
+      why = out.str();
+      return false;
+    }
+    const bool placed = widget_inside(*this, entry_, "entry", why) &&
+                        widget_inside(*this, stack_, "keypad", why) &&
+                        widget_inside(*this, notebook_, "tape", why) &&
+                        widget_inside(*this, pretty_scroll_, "preview", why) &&
+                        widget_inside(*this, status_frame_, "status", why) &&
+                        widget_inside(*this, toolbar_, "toolbar", why) &&
+                        (settings_.faceplate != 2 || widget_inside(*this, prog_box_, "toolkit", why));
+    if (!placed) {
+      why = std::string(item.name) + ": " + why;
+      return false;
+    }
+  }
+  return true;
+}
+
 void MainWindow::set_face(int face) {
   if (face < 0 || face > 2) face = 0;
   ensure_pad(face);
@@ -862,7 +980,8 @@ void MainWindow::set_face(int face) {
   if (mi_sci_) mi_sci_->set_active(face == 1);
   if (mi_prog_) mi_prog_->set_active(face == 2);
   updating_ = false;
-  pretty_scroll_.set_size_request(-1, face == 2 ? 52 : 140);
+  pretty_scroll_.set_size_request(-1, face == 2 ? 32 : 140);
+  fit_paned();
   stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
   if (face == 2) {
     prog_box_.set_no_show_all(false);
@@ -1156,9 +1275,6 @@ void MainWindow::draw_tape_page(const Glib::RefPtr<Gtk::PrintContext>& ctx, int 
   layout->set_width(static_cast<int>(width * PANGO_SCALE));
   layout->set_ellipsize(Pango::ELLIPSIZE_END);
   cr->set_source_rgb(0.1, 0.1, 0.1);
-  layout->set_text("Lunduke Calculator");
-  cr->move_to(40, 36);
-  layout->show_in_cairo_context(cr);
   double y = plan.top;
   const int begin = page * plan.lines_per_page;
   const int end = std::min(begin + plan.lines_per_page, static_cast<int>(tape().lines.size()));

@@ -95,6 +95,22 @@ test(
   is_parallel: false,
   env: [lsan],
 )
+test(
+  'layout-adwaita',
+  calculator,
+  args: ['--layout-check'],
+  timeout: 60,
+  is_parallel: false,
+  env: [lsan, 'GTK_THEME=Adwaita'],
+)
+test(
+  'layout-clearlooks',
+  calculator,
+  args: ['--layout-check'],
+  timeout: 60,
+  is_parallel: false,
+  env: [lsan, 'GTK_THEME=Clearlooks-Phenix'],
+)
 
 install_data(
   'data/org.lunduke.Calculator.desktop',

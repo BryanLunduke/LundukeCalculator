@@ -94,8 +94,9 @@ void SideTools::build_float() {
   exact_.set_ellipsize(Pango::ELLIPSIZE_END);
   exact_.set_max_width_chars(28);
   kind_.set_xalign(0);
-  exponent_.set_width_chars(6);
-  mantissa_.set_width_chars(14);
+  exponent_.set_width_chars(4);
+  mantissa_.set_width_chars(8);
+  mantissa_.set_hexpand(true);
   auto* row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 6));
   row->pack_start(f32_, Gtk::PACK_SHRINK);
   row->pack_start(f64_, Gtk::PACK_SHRINK);
@@ -260,7 +261,7 @@ void SideTools::build_fields() {
   add_row->pack_start(*add, Gtk::PACK_SHRINK);
   auto* scroll = Gtk::manage(new Gtk::ScrolledWindow());
   scroll->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
-  scroll->set_size_request(-1, 96);
+  scroll->set_size_request(-1, 128);
   scroll->add(field_rows_);
   field_box_.pack_start(*scroll, Gtk::PACK_SHRINK);
   field_box_.pack_start(*add_row, Gtk::PACK_SHRINK);

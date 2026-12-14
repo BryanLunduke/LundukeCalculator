@@ -15,6 +15,11 @@
     <binary>lunduke-calculator</binary>
   </provides>
   <releases>
+    <release version="1.2.0-2" date="2026-12-14">
+      <description>
+        <p>The programmer face fits an 800 by 600 screen, and the paper tape starts at the first line.</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-14">
       <description>
         <p>Background calculation with cancel, dependency-only recalculation, notebook tapes, accounting-style results, natural phrases, more units, and a programmer toolkit.</p>

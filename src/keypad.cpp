@@ -24,8 +24,9 @@ void arm_flash(Gtk::Button* button) {
 }  // namespace
 
 Keypad::Keypad(Face face) : face_(face) {
-  set_row_spacing(4);
-  set_column_spacing(4);
+  const int gap = face == Face::Programmer ? 2 : 4;
+  set_row_spacing(gap);
+  set_column_spacing(gap);
   set_margin_start(6);
   set_margin_end(6);
   set_margin_top(4);
@@ -36,6 +37,7 @@ Keypad::Keypad(Face face) : face_(face) {
     auto* button = Gtk::manage(new Gtk::Button(label));
     button->get_style_context()->add_class("key");
     if (face == Face::Basic) button->get_style_context()->add_class("key-basic");
+    else if (face == Face::Programmer) button->get_style_context()->add_class("key-prog");
     else button->get_style_context()->add_class("key-sci");
     button->set_hexpand(true);
     button->set_vexpand(true);
