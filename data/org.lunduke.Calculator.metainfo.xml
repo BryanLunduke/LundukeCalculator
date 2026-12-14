@@ -15,6 +15,11 @@
     <binary>lunduke-calculator</binary>
   </provides>
   <releases>
+    <release version="1.2.0-3" date="2026-12-14">
+      <description>
+        <p>The mode toolbar and tape tabs are gone. Choose a faceplate from the View menu. A new install opens in Basic, and the last mode is remembered.</p>
+      </description>
+    </release>
     <release version="1.2.0-2" date="2026-12-14">
       <description>
         <p>The programmer face is a calculator with a base readout and an optional bit grid. Float, character, and bitfield tools open from the Tools menu. Every face fits an 800 by 600 screen, and the paper tape starts at the first line.</p>

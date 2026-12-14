@@ -17,7 +17,6 @@
 #include <gtkmm/menuitem.h>
 #include <gtkmm/notebook.h>
 #include <gtkmm/spinner.h>
-#include <gtkmm/toolbutton.h>
 
 #include <gtkmm/box.h>
 #include <gtkmm/checkbutton.h>
@@ -31,11 +30,8 @@
 #include <gtkmm/radiobutton.h>
 #include <gtkmm/radiomenuitem.h>
 #include <gtkmm/scrolledwindow.h>
-#include <gtkmm/radiotoolbutton.h>
 #include <gtkmm/stack.h>
 #include <gtkmm/statusbar.h>
-#include <gtkmm/toggletoolbutton.h>
-#include <gtkmm/toolbar.h>
 #include <gtkmm/printcontext.h>
 #include <gtkmm/window.h>
 
@@ -69,7 +65,8 @@ class MainWindow : public Gtk::Window {
   void build_menu();
   void build_menu_shell();
   bool menus_ready_ = false;
-  void build_toolbar();
+  void stop_calc();
+  void rebuild_tapes_menu();
   void ensure_tools();
   void open_tool(const std::string& name);
   void set_prog_base(int base);
@@ -153,14 +150,7 @@ class MainWindow : public Gtk::Window {
   Glib::RefPtr<Gtk::AccelGroup> accel_;
   Gtk::Box root_{Gtk::ORIENTATION_VERTICAL};
   Gtk::MenuBar menu_;
-  Gtk::Toolbar toolbar_;
-  Gtk::ToolButton stop_btn_{"Stop"};
   Gtk::Spinner spinner_;
-  Gtk::RadioToolButton basic_btn_{"Basic"};
-  Gtk::RadioToolButton sci_btn_{"Scientific"};
-  Gtk::RadioToolButton prog_btn_{"Programmer"};
-  Gtk::ToggleToolButton frac_btn_{"Decimal"};
-  Gtk::ToggleToolButton deg_btn_{"Degrees"};
   Gtk::Paned paned_{Gtk::ORIENTATION_HORIZONTAL};
   Gtk::Notebook notebook_;
   std::vector<Gtk::Box*> tape_pages_;
@@ -179,17 +169,18 @@ class MainWindow : public Gtk::Window {
   std::unique_ptr<FloatWindow> float_win_;
   std::unique_ptr<AsciiWindow> ascii_win_;
   std::unique_ptr<FieldWindow> field_win_;
-  Gtk::ToolButton float_btn_{"Float"};
-  Gtk::ToolButton ascii_btn_{"ASCII"};
-  Gtk::ToolButton field_btn_{"Fields"};
   Gtk::Frame status_frame_;
   Gtk::Label status_;
 
   Gtk::RadioMenuItem* mi_basic_ = nullptr;
   Gtk::RadioMenuItem* mi_sci_ = nullptr;
   Gtk::RadioMenuItem* mi_prog_ = nullptr;
-  Gtk::CheckMenuItem* mi_toolbar_ = nullptr;
   Gtk::CheckMenuItem* mi_fraction_ = nullptr;
+  Gtk::CheckMenuItem* mi_degrees_ = nullptr;
+  Gtk::MenuItem* mi_stop_ = nullptr;
+  Gtk::Menu* view_menu_ = nullptr;
+  Gtk::MenuItem* view_item_ = nullptr;
+  Gtk::Menu* tapes_menu_ = nullptr;
   Gtk::MenuItem* mi_undo_ = nullptr;
   Gtk::MenuItem* mi_redo_ = nullptr;
   Gtk::Menu* recent_menu_ = nullptr;

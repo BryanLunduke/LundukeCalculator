@@ -13,9 +13,11 @@ is the desktop calculator for LCOS. It evaluates exact rational arithmetic
 with GMP, uses MPFR when a result is not rational, and prints every line
 onto a paper tape. Editing a line recalculates that line and the lines that
 depend on it. Long calculations run off the main thread and can be cancelled
-with Esc or the Stop button.
+with Esc or Edit > Stop.
 .PP
-The same tape is shared by the Basic, Scientific, and Programmer faceplates.
+The same tape is shared by the Basic, Scientific, and Programmer faceplates,
+chosen from the View menu. A new install starts in Basic, and later
+launches restore the last faceplate. Extra tapes stay under File > Tapes.
 Programmer mode adds an IEEE-754 bit inspector, an ASCII table, and named
 bit fields. Units, dates, times, percentages, and a handful of everyday
 phrases are parsed locally. Nothing in the program uses the network.
@@ -40,10 +42,10 @@ are phrases. Currency marks in pasted text are ignored.
 Window, precision, angle, digit grouping, dpi, and faceplate settings.
 .TP
 .I ~/.local/share/lunduke-calculator/tape.txt
-The first tape tab, one line per row, including headings and comments.
+The saved tape, one line per row, including headings and comments.
 .TP
 .I *.tape
-A notebook page saved as plain text. The type is text/x-lunduke-tape.
+A tape saved as plain text. The type is text/x-lunduke-tape.
 .SH AUTHOR
 LCOS <lcos@lunduke.com>
 .SH SEE ALSO

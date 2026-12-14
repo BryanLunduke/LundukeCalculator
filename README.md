@@ -10,9 +10,10 @@ Version 1.2.0. License: GPL-3.0-or-later.
 * Every calculation is printed on a scrolling paper tape. Click a line to
   edit it and that line plus anything that depends on it recalculates.
   Drag a number left or right to scrub it; dependent lines follow.
-  Click a result to copy it. The first tab is saved as
+  Click a result to copy it. The tape is saved as
   `~/.local/share/lunduke-calculator/tape.txt` and comes back next time.
-  File > New Tape opens another tab. Save As writes a plain-text `.tape`
+  File > New Tape opens another tape, and File > Tapes switches among the
+  ones that are open. Save As writes a plain-text `.tape`
   file (type `text/x-lunduke-tape`) that you can read without the program.
 * Arithmetic stays exact when it can. `0.1 + 0.2` is `0.3`, and
   `1/3 + 1/6` is `1/2`. Powers such as `2^1000` are full integers. Pi and
@@ -30,8 +31,10 @@ Version 1.2.0. License: GPL-3.0-or-later.
   currency mark. A pasted column can become one line each, or their sum.
 * Name a line with `rent = 1450` and use `rent` later. `ans` or `_` is the
   previous result.
-* Basic, Scientific, and Programmer faceplates share the tape. Programmer
-  mode is a calculator: grouped hex, decimal, octal, and binary readouts
+* Choose Basic, Scientific, or Programmer from the View menu (Ctrl+1,
+  Ctrl+2, Ctrl+3). A fresh install opens in Basic and the last mode is
+  remembered. Programmer mode is a calculator: grouped hex, decimal,
+  octal, and binary readouts
   (click a row to set the input base), BYTE/WORD/DWORD/QWORD, and an
   optional bit grid. Float Inspector, Character Table, and Bitfield Editor
   open from the Tools menu.

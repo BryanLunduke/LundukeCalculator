@@ -21,7 +21,6 @@ namespace {
 
 const char kCss[] =
     "button.key { font-weight: bold; padding: 1px 2px; min-width: 0; }\n"
-    "toolbar button { min-width: 0; padding: 2px 6px; }\n"
     "button.key-basic { font-size: 13pt; min-height: 32px; min-width: 0; }\n"
     "button.key-sci { font-size: 9pt; min-height: 22px; min-width: 0; }\n"
     "button.key-prog {\n"

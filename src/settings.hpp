@@ -15,7 +15,6 @@ struct Settings {
   bool fraction = false;
   bool degrees = true;
   int faceplate = 0;
-  bool show_toolbar = true;
   int width = 800;
   int height = 600;
   int paned = 320;
