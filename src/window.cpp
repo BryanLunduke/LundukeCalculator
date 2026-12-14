@@ -810,8 +810,6 @@ void MainWindow::ensure_programmer() {
   prog_->signal_toggle_bit.connect([this](int bit) { toggle_bit(bit); });
   right_.pack_start(*prog_, Gtk::PACK_SHRINK);
   right_.reorder_child(*prog_, 2);
-  keypad_row_.pack_start(prog_->bit_frame(), Gtk::PACK_SHRINK);
-  keypad_row_.reorder_child(prog_->bit_frame(), 0);
   prog_->show_all();
   prog_->set_show_bits(settings_.show_bits);
   if (prog_pad_) prog_pad_->set_input_base(settings_.prog_base);
@@ -1051,7 +1049,8 @@ void MainWindow::set_face(int face) {
   if (mi_sci_) mi_sci_->set_active(face == 1);
   if (mi_prog_) mi_prog_->set_active(face == 2);
   updating_ = false;
-  pretty_scroll_.set_size_request(-1, face == 2 ? 48 : 140);
+  pretty_.set_margin_top(face == 2 ? 1 : 6);
+  pretty_scroll_.set_size_request(-1, face == 2 ? 28 : 140);
   fit_paned();
   stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
   if (face == 2 && prog_) {

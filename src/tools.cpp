@@ -77,11 +77,13 @@ Gdk::RGBA mix_color(const Gdk::RGBA& a, const Gdk::RGBA& b, double t) {
   return out;
 }
 
-void place(Gtk::Window& window, Gtk::Window& parent, int w, int h) {
+void place(Gtk::Window& window, Gtk::Window& parent, int w, int h, int x, int y) {
   window.set_transient_for(parent);
   window.set_modal(false);
+  window.set_type_hint(Gdk::WINDOW_TYPE_HINT_DIALOG);
   window.set_default_size(w, h);
-  window.set_position(Gtk::WIN_POS_CENTER_ON_PARENT);
+  window.set_gravity(Gdk::GRAVITY_NORTH_WEST);
+  window.signal_map().connect_notify([&window, x, y] { window.move(x, y); });
 }
 
 Gtk::Label* field_label(const char* text) {
@@ -145,7 +147,7 @@ bool BitStrip::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
 
 FloatWindow::FloatWindow(Gtk::Window& parent) {
   set_title("Float Inspector");
-  place(*this, parent, 480, 340);
+  place(*this, parent, 480, 320, 48, 28);
   f64_.join_group(f32_);
   f32_.set_active(true);
   value_.set_xalign(0);
@@ -261,7 +263,7 @@ void FloatWindow::apply() {
 
 AsciiWindow::AsciiWindow(Gtk::Window& parent) {
   set_title("Character Table");
-  place(*this, parent, 560, 320);
+  place(*this, parent, 620, 300, 36, 24);
   code_.set_placeholder_text("65, U+00A3, or 'A'");
   code_.set_hexpand(true);
   code_info_.set_xalign(0);
@@ -365,7 +367,7 @@ void AsciiWindow::show_value(const Value& value, int bits, bool signed_mode) {
 
 FieldWindow::FieldWindow(Gtk::Window& parent) {
   set_title("Bitfield Editor");
-  place(*this, parent, 460, 280);
+  place(*this, parent, 460, 260, 64, 40);
   store_ = Gtk::ListStore::create(columns_);
   view_.set_model(store_);
   view_.append_column("Name", columns_.name);

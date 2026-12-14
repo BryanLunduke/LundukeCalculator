@@ -5,6 +5,8 @@
 
 #include "value.hpp"
 
+#include <algorithm>
+
 #include <gtkmm/eventbox.h>
 
 namespace lc {
@@ -68,8 +70,9 @@ ProgFace::ProgFace() : Gtk::Box(Gtk::ORIENTATION_VERTICAL, 2) {
   build_bits();
   pack_start(base_frame_, Gtk::PACK_SHRINK);
   pack_start(width_row_, Gtk::PACK_SHRINK);
-  bit_frame_.set_valign(Gtk::ALIGN_START);
-  bit_frame_.set_margin_end(4);
+  bit_frame_.set_hexpand(true);
+  bit_frame_.set_margin_top(2);
+  pack_start(bit_frame_, Gtk::PACK_SHRINK);
   set_show_bits(false);
 }
 
@@ -121,7 +124,7 @@ void ProgFace::build_bases() {
     return &hit;
   };
 
-  base_grid_.set_row_spacing(1);
+  base_grid_.set_row_spacing(0);
   base_grid_.set_column_spacing(0);
   base_grid_.set_margin_start(2);
   base_grid_.set_margin_end(4);
@@ -145,7 +148,6 @@ void ProgFace::build_bases() {
   bin_hit_.add(*bin_box);
   base_grid_.attach(bin_hit_, 0, 3, 1, 1);
 
-  base_frame_.set_label("Base");
   base_frame_.set_shadow_type(Gtk::SHADOW_IN);
   base_frame_.add(base_grid_);
 
@@ -221,7 +223,8 @@ void ProgFace::build_bits() {
   bit_grid_.set_margin_end(2);
   bit_grid_.set_margin_top(1);
   bit_grid_.set_margin_bottom(1);
-  bit_grid_.set_halign(Gtk::ALIGN_START);
+  bit_grid_.set_hexpand(true);
+  bit_grid_.set_halign(Gtk::ALIGN_FILL);
   for (int i = 0; i < 16; ++i) {
     auto* head = Gtk::manage(new Gtk::Label(""));
     head->set_xalign(0.5);
@@ -238,7 +241,10 @@ void ProgFace::build_bits() {
   for (int i = 0; i < 64; ++i) {
     auto* button = Gtk::manage(new Gtk::ToggleButton("0"));
     button->get_style_context()->add_class("bitcell");
-    button->set_size_request(18, 18);
+    button->set_hexpand(true);
+    button->set_halign(Gtk::ALIGN_FILL);
+    button->set_vexpand(false);
+    button->set_size_request(16, 18);
     button->set_can_focus(false);
     const int bit = i;
     button->signal_toggled().connect([this, bit] {
@@ -255,17 +261,29 @@ void ProgFace::build_bits() {
 void ProgFace::relayout_bits() {
   for (Gtk::Widget* child : bit_grid_.get_children()) bit_grid_.remove(*child);
   const int cols = width_ <= 16 ? width_ : 16;
-  const int rows = width_ / cols;
-  for (int c = 0; c < cols; c += 4) {
-    auto* head = bit_heads_[static_cast<std::size_t>(c)];
-    head->set_text(std::to_string(width_ - 1 - c));
-    head->set_hexpand(false);
-    bit_grid_.attach(*head, c + 1, 0, 1, 1);
-  }
+  const int rows = std::max(1, width_ / std::max(1, cols));
+  const int nibbles = std::max(1, cols / 4);
+  // Column 0 is the row label (63 / 47 / 31 / 15). Each later nibble is a
+  // narrow index of that nibble's own high bit, then four equal cells.
+  auto button_col = [](int nibble) { return 1 + nibble * 5; };
+  int head_i = 0;
   for (int r = 0; r < rows && r < 4; ++r) {
     const int msb = width_ - 1 - r * cols;
-    bit_rows_[static_cast<std::size_t>(r)]->set_text(std::to_string(msb));
-    bit_grid_.attach(*bit_rows_[static_cast<std::size_t>(r)], 0, r + 1, 1, 1);
+    Gtk::Label* row_label = bit_rows_[static_cast<std::size_t>(r)];
+    row_label->set_text(std::to_string(msb));
+    row_label->set_width_chars(2);
+    row_label->show();
+    bit_grid_.attach(*row_label, 0, r, 1, 1);
+    for (int n = 1; n < nibbles; ++n) {
+      Gtk::Label* head = bit_heads_[static_cast<std::size_t>(head_i++)];
+      head->set_text(std::to_string(msb - n * 4));
+      head->set_xalign(1);
+      head->set_width_chars(2);
+      head->set_margin_start(6);
+      head->set_hexpand(false);
+      head->show();
+      bit_grid_.attach(*head, button_col(n) - 1, r, 1, 1);
+    }
   }
   for (int bit = 0; bit < 64; ++bit) {
     Gtk::ToggleButton* button = bit_btns_[static_cast<std::size_t>(bit)];
@@ -276,15 +294,17 @@ void ProgFace::relayout_bits() {
     const int from_msb = width_ - 1 - bit;
     const int col = from_msb % cols;
     const int row = from_msb / cols;
-    button->set_margin_start(col != 0 && col % 8 == 0 ? 6 : col % 4 == 0 ? 3 : 0);
+    const int nibble = col / 4;
+    const int within = col % 4;
     button->set_tooltip_text("Bit " + std::to_string(bit));
     button->show();
-    bit_grid_.attach(*button, col + 1, row + 1, 1, 1);
+    bit_grid_.attach(*button, button_col(nibble) + within, row, 1, 1);
   }
   if (show_bits_.get_active()) {
     bit_grid_.show_all();
     for (int bit = width_; bit < 64; ++bit) bit_btns_[static_cast<std::size_t>(bit)]->hide();
     for (int r = rows; r < 4; ++r) bit_rows_[static_cast<std::size_t>(r)]->hide();
+    for (int h = head_i; h < static_cast<int>(bit_heads_.size()); ++h) bit_heads_[static_cast<std::size_t>(h)]->hide();
   }
 }
 
