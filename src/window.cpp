@@ -220,11 +220,19 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     Glib::signal_idle().connect_once([this] {
       build_menu();
       if (const char* popup = std::getenv("LUNDUKE_CALC_POPUP")) {
-        if (std::string(popup) == "view" && view_menu_ && view_item_) {
-          Glib::signal_timeout().connect_once([this] {
-            if (view_menu_ && view_item_) {
-              view_menu_->popup_at_widget(view_item_, Gdk::GRAVITY_SOUTH_WEST, Gdk::GRAVITY_NORTH_WEST, nullptr);
-            }
+        Gtk::Menu* menu = nullptr;
+        Gtk::MenuItem* item = nullptr;
+        const std::string which(popup);
+        if (which == "view") {
+          menu = view_menu_;
+          item = view_item_;
+        } else if (which == "mode") {
+          menu = mode_menu_;
+          item = mode_item_;
+        }
+        if (menu && item) {
+          Glib::signal_timeout().connect_once([menu, item] {
+            menu->popup_at_widget(item, Gdk::GRAVITY_SOUTH_WEST, Gdk::GRAVITY_NORTH_WEST, nullptr);
           }, 1200);
         }
       }
@@ -344,29 +352,6 @@ void MainWindow::build_menu() {
   edit->set_submenu(*edit_menu);
 
   view_menu_ = Gtk::manage(new Gtk::Menu());
-  Gtk::RadioMenuItem::Group mode_group;
-  mi_basic_ = Gtk::manage(new Gtk::RadioMenuItem(mode_group, "_Basic", true));
-  mi_sci_ = Gtk::manage(new Gtk::RadioMenuItem(mode_group, "_Scientific", true));
-  mi_prog_ = Gtk::manage(new Gtk::RadioMenuItem(mode_group, "_Programmer", true));
-  mi_basic_->add_accelerator("activate", accel_, GDK_KEY_1, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
-  mi_sci_->add_accelerator("activate", accel_, GDK_KEY_2, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
-  mi_prog_->add_accelerator("activate", accel_, GDK_KEY_3, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
-  mi_basic_->signal_toggled().connect([this] {
-    if (!updating_ && mi_basic_->get_active()) set_face(0);
-  });
-  mi_sci_->signal_toggled().connect([this] {
-    if (!updating_ && mi_sci_->get_active()) set_face(1);
-  });
-  mi_prog_->signal_toggled().connect([this] {
-    if (!updating_ && mi_prog_->get_active()) set_face(2);
-  });
-  if (settings_.faceplate == 1) mi_sci_->set_active(true);
-  else if (settings_.faceplate == 2) mi_prog_->set_active(true);
-  else mi_basic_->set_active(true);
-  view_menu_->append(*mi_basic_);
-  view_menu_->append(*mi_sci_);
-  view_menu_->append(*mi_prog_);
-  view_menu_->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
   mi_fraction_ = Gtk::manage(new Gtk::CheckMenuItem("Show _Fractions", true));
   mi_fraction_->set_active(settings_.fraction);
   mi_fraction_->signal_toggled().connect([this] {
@@ -389,30 +374,55 @@ void MainWindow::build_menu() {
   view_item_ = Gtk::manage(new Gtk::MenuItem("_View", true));
   view_item_->set_submenu(*view_menu_);
 
-  auto* mode_menu = Gtk::manage(new Gtk::Menu());
+  mode_menu_ = Gtk::manage(new Gtk::Menu());
+  Gtk::RadioMenuItem::Group face_group;
+  auto face_item = [&](const char* label, int face, guint key) {
+    auto* menu_item = Gtk::manage(new Gtk::RadioMenuItem(face_group, label, true));
+    menu_item->signal_toggled().connect([this, menu_item, face] {
+      if (!updating_ && menu_item->get_active()) set_face(face);
+    });
+    menu_item->add_accelerator("activate", accel_, key, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
+    mode_menu_->append(*menu_item);
+    return menu_item;
+  };
+  mi_basic_ = face_item("_Basic", 0, GDK_KEY_1);
+  mi_sci_ = face_item("_Scientific", 1, GDK_KEY_2);
+  mi_prog_ = face_item("_Programmer", 2, GDK_KEY_3);
+  mode_menu_->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+
+  Gtk::RadioMenuItem::Group base_group;
   auto base_item = [&](const char* label, int base, guint key) {
-    auto* menu_item = Gtk::manage(new Gtk::MenuItem(label, true));
-    menu_item->signal_activate().connect([this, base] { set_prog_base(base); });
+    auto* menu_item = Gtk::manage(new Gtk::RadioMenuItem(base_group, label, true));
+    menu_item->signal_toggled().connect([this, menu_item, base] {
+      if (!updating_ && menu_item->get_active()) set_prog_base(base);
+    });
     menu_item->add_accelerator("activate", accel_, key, Gdk::ModifierType(0), Gtk::ACCEL_VISIBLE);
-    mode_menu->append(*menu_item);
+    mode_menu_->append(*menu_item);
+    return menu_item;
   };
-  base_item("_Hex", 16, GDK_KEY_F5);
-  base_item("_Decimal", 10, GDK_KEY_F6);
-  base_item("_Octal", 8, GDK_KEY_F7);
-  base_item("_Binary", 2, GDK_KEY_F8);
-  mode_menu->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  mi_hex_ = base_item("_Hex", 16, GDK_KEY_F5);
+  mi_dec_ = base_item("_Decimal", 10, GDK_KEY_F6);
+  mi_oct_ = base_item("_Octal", 8, GDK_KEY_F7);
+  mi_bin_ = base_item("Bi_nary", 2, GDK_KEY_F8);
+  mode_menu_->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+
+  Gtk::RadioMenuItem::Group width_group;
   auto width_item = [&](const char* label, int bits, guint key) {
-    auto* menu_item = Gtk::manage(new Gtk::MenuItem(label, true));
-    menu_item->signal_activate().connect([this, bits] { set_prog_width(bits); });
+    auto* menu_item = Gtk::manage(new Gtk::RadioMenuItem(width_group, label, true));
+    menu_item->signal_toggled().connect([this, menu_item, bits] {
+      if (!updating_ && menu_item->get_active()) set_prog_width(bits);
+    });
     menu_item->add_accelerator("activate", accel_, key, Gdk::ModifierType(0), Gtk::ACCEL_VISIBLE);
-    mode_menu->append(*menu_item);
+    mode_menu_->append(*menu_item);
+    return menu_item;
   };
-  width_item("B_yte", 8, GDK_KEY_F9);
-  width_item("_Word", 16, GDK_KEY_F10);
-  width_item("D_WORD", 32, GDK_KEY_F11);
-  width_item("_QWORD", 64, GDK_KEY_F12);
-  auto* mode = Gtk::manage(new Gtk::MenuItem("_Mode", true));
-  mode->set_submenu(*mode_menu);
+  mi_byte_ = width_item("B_yte", 8, GDK_KEY_F9);
+  mi_word_ = width_item("_Word", 16, GDK_KEY_F10);
+  mi_dword_ = width_item("D_WORD", 32, GDK_KEY_F11);
+  mi_qword_ = width_item("_QWORD", 64, GDK_KEY_F12);
+  mode_item_ = Gtk::manage(new Gtk::MenuItem("_Mode", true));
+  mode_item_->set_submenu(*mode_menu_);
+  sync_mode_menu();
 
   auto* tools_menu = Gtk::manage(new Gtk::Menu());
   auto tool_item = [&](const char* label, const char* id, guint key) {
@@ -444,7 +454,7 @@ void MainWindow::build_menu() {
   menu_.append(*file);
   menu_.append(*edit);
   menu_.append(*view_item_);
-  menu_.append(*mode);
+  menu_.append(*mode_item_);
   menu_.append(*tools);
   menu_.append(*help);
   menu_.show_all();
@@ -804,6 +814,7 @@ void MainWindow::set_prog_base(int base) {
   settings_.prog_base = base;
   if (prog_) prog_->set_base(base);
   if (prog_pad_) prog_pad_->set_input_base(base);
+  sync_mode_menu();
   refresh_status();
   refresh_preview();
 }
@@ -813,6 +824,7 @@ void MainWindow::set_prog_width(int bits) {
   if (settings_.faceplate != 2) set_face(2);
   settings_.word_bits = bits;
   if (prog_) prog_->set_width(bits);
+  sync_mode_menu();
   recalc();
 }
 
@@ -908,8 +920,13 @@ bool widget_inside(Gtk::Widget& root, Gtk::Widget& widget, const char* name, std
 bool MainWindow::check_layout(std::string& why) {
   settings_.width = 800;
   settings_.height = 600;
-  auto pump = [] {
-    for (int i = 0; i < 40 && Gtk::Main::events_pending(); ++i) Gtk::Main::iteration(false);
+  auto pump = [this] {
+    for (int round = 0; round < 3; ++round) {
+      queue_resize();
+      check_resize();
+      for (int i = 0; i < 20 && Gtk::Main::events_pending(); ++i) Gtk::Main::iteration(false);
+    }
+    check_resize();
   };
   refit();
   pump();
@@ -1023,16 +1040,31 @@ bool MainWindow::check_layout(std::string& why) {
   return true;
 }
 
+void MainWindow::sync_mode_menu() {
+  const bool was = updating_;
+  updating_ = true;
+  if (mi_basic_) mi_basic_->set_active(settings_.faceplate == 0);
+  if (mi_sci_) mi_sci_->set_active(settings_.faceplate == 1);
+  if (mi_prog_) mi_prog_->set_active(settings_.faceplate == 2);
+  if (mi_hex_) mi_hex_->set_active(settings_.prog_base == 16);
+  if (mi_dec_) mi_dec_->set_active(settings_.prog_base == 10);
+  if (mi_oct_) mi_oct_->set_active(settings_.prog_base == 8);
+  if (mi_bin_) mi_bin_->set_active(settings_.prog_base == 2);
+  if (mi_byte_) mi_byte_->set_active(settings_.word_bits == 8);
+  if (mi_word_) mi_word_->set_active(settings_.word_bits == 16);
+  if (mi_dword_) mi_dword_->set_active(settings_.word_bits == 32);
+  if (mi_qword_) mi_qword_->set_active(settings_.word_bits == 64);
+  if (mi_fraction_) mi_fraction_->set_active(settings_.fraction);
+  if (mi_degrees_) mi_degrees_->set_active(settings_.degrees);
+  updating_ = was;
+}
+
 void MainWindow::set_face(int face) {
   if (face < 0 || face > 2) face = 0;
   ensure_pad(face);
   if (face == 2) ensure_programmer();
   settings_.faceplate = face;
-  updating_ = true;
-  if (mi_basic_) mi_basic_->set_active(face == 0);
-  if (mi_sci_) mi_sci_->set_active(face == 1);
-  if (mi_prog_) mi_prog_->set_active(face == 2);
-  updating_ = false;
+  sync_mode_menu();
   pretty_.set_margin_top(face == 2 ? 1 : 6);
   pretty_scroll_.set_size_request(-1, face == 2 ? 28 : 140);
   fit_paned();
@@ -1722,6 +1754,8 @@ void MainWindow::show_whats_new() {
       "Editing a line recalculates only the lines that depend on it.\n"
       "Tapes are notebooks: headings (#), comments (//), sum above, total, and average above.\n"
       "File > New Tape opens another tape. File > Tapes switches among them.\n"
+      "Choose Basic, Scientific, or Programmer from the Mode menu.\n"
+      "View sets fractions and degrees.\n"
       "Drag a number and every dependent line follows.\n"
       "Results line up on the decimal, negatives are carbon red, and units are muted.\n"
       "A mistake is underlined, with a suggestion you can accept with a click or Tab.\n"

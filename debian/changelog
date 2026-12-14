@@ -1,7 +1,8 @@
 lunduke-calculator (1.2.0-3) unstable; urgency=medium
 
-  * Remove the mode toolbar and the tape tab strip. Modes are chosen
-    from the View menu, and extra tapes from File > Tapes.
+  * Remove the mode toolbar and the tape tab strip. Basic, Scientific,
+    and Programmer are on the Mode menu. View keeps fractions and
+    degrees. Extra tapes are under File > Tapes.
 
  -- LCOS <lcos@lunduke.com>  Mon, 14 Dec 2026 18:00:00 +0000
 

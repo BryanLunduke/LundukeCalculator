@@ -31,9 +31,10 @@ Version 1.2.0. License: GPL-3.0-or-later.
   currency mark. A pasted column can become one line each, or their sum.
 * Name a line with `rent = 1450` and use `rent` later. `ans` or `_` is the
   previous result.
-* Choose Basic, Scientific, or Programmer from the View menu (Ctrl+1,
-  Ctrl+2, Ctrl+3). A fresh install opens in Basic and the last mode is
-  remembered. Programmer mode is a calculator: grouped hex, decimal,
+* Choose Basic, Scientific, or Programmer from the Mode menu (Ctrl+1,
+  Ctrl+2, Ctrl+3). View sets Show Fractions and Degrees. A fresh install
+  opens in Basic and the last mode is remembered. Programmer mode is a
+  calculator: grouped hex, decimal,
   octal, and binary readouts
   (click a row to set the input base), BYTE/WORD/DWORD/QWORD, and an
   optional bit grid. Float Inspector, Character Table, and Bitfield Editor
