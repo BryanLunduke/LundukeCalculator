@@ -20,15 +20,43 @@
 namespace {
 
 const char kCss[] =
-    "button.key { font-weight: bold; padding: 2px 4px; }\n"
-    "button.key-basic { font-size: 13pt; min-height: 36px; }\n"
-    "button.key-sci { font-size: 10pt; min-height: 26px; }\n"
-    "button.bit {\n"
-    "  font-family: monospace;\n"
-    "  font-size: 7pt;\n"
+    "button.key { font-weight: bold; padding: 1px 2px; min-width: 0; }\n"
+    "toolbar button { min-width: 0; padding: 2px 6px; }\n"
+    "button.key-basic { font-size: 13pt; min-height: 32px; min-width: 0; }\n"
+    "button.key-sci { font-size: 9pt; min-height: 22px; min-width: 0; }\n"
+    "button.key-prog {\n"
+    "  font-size: 10pt;\n"
+    "  min-height: 32px;\n"
+    "  min-width: 0;\n"
+    "  padding: 0 1px;\n"
+    "  margin: 0;\n"
+    "  border-width: 1px;\n"
+    "}\n"
+    "button.bitcell {\n"
+    "  font-family: \"DejaVu Sans Mono\", monospace;\n"
+    "  font-size: 9pt;\n"
+    "  min-width: 0;\n"
+    "  min-height: 18px;\n"
     "  padding: 0;\n"
-    "  min-width: 14px;\n"
-    "  min-height: 14px;\n"
+    "  margin: 0;\n"
+    "  border-width: 1px;\n"
+    "}\n"
+    "button.ascii-cell {\n"
+    "  font-size: 11pt;\n"
+    "  min-width: 22px;\n"
+    "  min-height: 24px;\n"
+    "  padding: 0;\n"
+    "}\n"
+    "label.bit-index {\n"
+    "  font-family: \"DejaVu Sans Mono\", monospace;\n"
+    "  font-size: 7pt;\n"
+    "}\n"
+    "label.base-name { font-weight: bold; }\n"
+    "button.word-size { min-width: 0; padding: 1px 6px; font-size: 9pt; }\n"
+    ".base-selected,\n"
+    ".base-selected label {\n"
+    "  background-color: @theme_selected_bg_color;\n"
+    "  color: @theme_selected_fg_color;\n"
     "}\n"
     "entry.calc-entry {\n"
     "  font-family: \"DejaVu Sans Mono\", monospace;\n"
@@ -67,6 +95,7 @@ int main(int argc, char** argv) {
   }
 
   bool self_test = false;
+  bool layout_check = false;
   std::string pdf;
   std::vector<char*> args;
   args.push_back(argv[0]);
@@ -74,6 +103,8 @@ int main(int argc, char** argv) {
     const std::string arg = argv[i];
     if (arg == "--self-test") {
       self_test = true;
+    } else if (arg == "--layout-check") {
+      layout_check = true;
     } else if (arg == "--export-pdf" && i + 1 < argc) {
       pdf = argv[++i];
     } else if (arg == "--version") {
@@ -82,7 +113,7 @@ int main(int argc, char** argv) {
     } else if (arg == "--help") {
       std::cout << "lunduke-calculator " << LC_VERSION
                 << "\nA desktop calculator for LCOS.\n\n"
-                   "  --version\n  --help\n  --export-pdf FILE\n  [TAPE-FILE]\n";
+                   "  --version\n  --help\n  --export-pdf FILE\n  --layout-check\n  [TAPE-FILE]\n";
       return 0;
     } else if (!arg.empty() && arg[0] != '-') {
       g_setenv("LUNDUKE_CALC_OPEN", arg.c_str(), TRUE);
@@ -115,7 +146,24 @@ int main(int argc, char** argv) {
   } catch (const Glib::Error& err) {
     std::cerr << err.what() << "\n";
   }
-  if (!pdf.empty() || self_test) {
+  window.refit();
+  // The first map happens before this stylesheet is installed, so the window
+  // can open taller than 600. Apply the saved size again once styles are in.
+  Glib::signal_idle().connect_once([&window] { window.refit(); });
+  // Theme CSS can change the requisition after the first resize. Apply the
+  // saved size once styles have settled so an 800x600 screen is not clipped.
+  Glib::signal_timeout().connect_once([&window] { window.refit(); }, 200);
+  bool layout_ok = true;
+  if (layout_check) {
+    Glib::signal_idle().connect([&window, &layout_ok] {
+      std::string why;
+      layout_ok = window.check_layout(why);
+      if (!layout_ok) std::cerr << why << "\n";
+      else std::cout << "layout_ok\n";
+      Gtk::Main::quit();
+      return false;
+    });
+  } else if (!pdf.empty() || self_test) {
     Glib::signal_idle().connect([&window, pdf, self_test] {
       if (!pdf.empty()) window.export_pdf(pdf);
       if (self_test || !pdf.empty()) Gtk::Main::quit();
@@ -123,5 +171,5 @@ int main(int argc, char** argv) {
     });
   }
   Gtk::Main::run(window);
-  return 0;
+  return layout_ok ? 0 : 1;
 }

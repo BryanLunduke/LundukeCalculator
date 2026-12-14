@@ -9,7 +9,7 @@ namespace lc {
 struct PagePlan {
   int lines_per_page = 1;
   int pages = 1;
-  double top = 52;
+  double top = 36;
   double bottom = 40;
   double row = 32;
 };

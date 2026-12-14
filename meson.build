@@ -65,6 +65,7 @@ app_src = files(
   'src/pretty.cpp',
   'src/tapeview.cpp',
   'src/keypad.cpp',
+  'src/progface.cpp',
   'src/settings.cpp',
   'src/worker.cpp',
   'src/tools.cpp',
@@ -94,6 +95,22 @@ test(
   timeout: 40,
   is_parallel: false,
   env: [lsan],
+)
+test(
+  'layout-adwaita',
+  calculator,
+  args: ['--layout-check'],
+  timeout: 60,
+  is_parallel: false,
+  env: [lsan, 'GTK_THEME=Adwaita'],
+)
+test(
+  'layout-clearlooks',
+  calculator,
+  args: ['--layout-check'],
+  timeout: 60,
+  is_parallel: false,
+  env: [lsan, 'GTK_THEME=Clearlooks-Phenix'],
 )
 
 install_data(

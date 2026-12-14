@@ -205,10 +205,11 @@ int px(const Glib::RefPtr<Pango::Layout>& layout, const std::string& text) {
 }  // namespace
 
 TapeView::TapeView() {
-  set_label("Paper Tape");
   set_shadow_type(Gtk::SHADOW_IN);
   scroll_.set_policy(Gtk::POLICY_AUTOMATIC, Gtk::POLICY_AUTOMATIC);
   scroll_.set_shadow_type(Gtk::SHADOW_NONE);
+  scroll_.set_propagate_natural_width(false);
+  scroll_.set_propagate_natural_height(false);
   canvas_.set_hexpand(true);
   canvas_.set_vexpand(true);
   canvas_.add_events(Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK | Gdk::POINTER_MOTION_MASK |
@@ -224,7 +225,7 @@ TapeView::TapeView() {
   });
   scroll_.add(canvas_);
   add(scroll_);
-  set_size_request(220, 120);
+  set_size_request(160, 80);
   mono_ = Pango::FontDescription("DejaVu Sans Mono");
   mono_.set_size(11 * PANGO_SCALE);
   head_font_ = Pango::FontDescription("DejaVu Sans");
@@ -277,10 +278,11 @@ void TapeView::scroll_to_bottom() {
 void TapeView::layout_rows(int width) {
   rows_.clear();
   ensure_layout();
-  const double header = 78;
-  double y = header;
+  // The first line sits at the top of the paper. A few pixels keep it off the frame.
+  const double top = 8;
+  double y = top;
   if (!tape_) {
-    content_h_ = header + 40;
+    content_h_ = top + 40;
     return;
   }
   const int text_w = std::max(80, width - 56);
@@ -402,7 +404,7 @@ void TapeView::layout_rows(int width) {
       row.hint_y = row.res_y + row.res_h + 2;
     }
   }
-  content_h_ = std::max(header + 80, y + 28);
+  content_h_ = std::max(top + 36, y + 16);
 }
 
 int TapeView::row_at(double y) const {
@@ -425,40 +427,29 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
 
   cr->set_source_rgba(ink.rule_r, ink.rule_g, ink.rule_b, ink.dark ? 0.35 : 0.28);
   const double rule_limit = std::min(H, 4000.0);
-  for (double y = 18; y < rule_limit; y += 22) {
+  for (double y = 10; y < rule_limit; y += 22) {
     cr->move_to(8, y);
     cr->line_to(width - 6, y);
   }
   cr->set_line_width(0.6);
   cr->stroke();
 
-  cr->set_source_rgba(ink.fg_r, ink.fg_g, ink.fg_b, 0.08);
-  cr->rectangle(0, 0, width, 16);
-  cr->fill();
   cr->set_source_rgba(ink.neg_r, ink.neg_g, ink.neg_b, 0.85);
   cr->set_line_width(1.2);
-  cr->move_to(34, 22);
+  cr->move_to(34, 0);
   cr->line_to(34, H);
   cr->stroke();
-
-  layout_->set_font_description(head_font_);
-  layout_->set_text("LUNDUKE");
-  cr->set_source_rgb(ink.fg_r, ink.fg_g, ink.fg_b);
-  cr->move_to(44, 22);
-  layout_->show_in_cairo_context(cr);
-  Pango::FontDescription sub("DejaVu Sans");
-  sub.set_size(8 * PANGO_SCALE);
-  layout_->set_font_description(sub);
-  layout_->set_text("CALCULATOR TAPE");
-  cr->move_to(44, 36);
-  layout_->show_in_cairo_context(cr);
 
   layout_->set_font_description(mono_);
   if (!tape_ || tape_->lines.empty()) {
     cr->set_source_rgba(ink.fg_r, ink.fg_g, ink.fg_b, 0.55);
-    layout_->set_text("The tape is empty.\nType a line and press Enter.");
-    cr->move_to(44, 68);
+    layout_->set_width(std::max(40, width - 56) * PANGO_SCALE);
+    layout_->set_wrap(Pango::WRAP_WORD_CHAR);
+    layout_->set_text("The tape is empty. Type a line and press Enter.");
+    cr->move_to(44, 8);
     layout_->show_in_cairo_context(cr);
+    layout_->set_width(-1);
+    layout_->set_wrap(Pango::WRAP_WORD);
   }
 
   for (const Row& row : rows_) {

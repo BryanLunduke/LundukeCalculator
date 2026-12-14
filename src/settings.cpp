@@ -96,7 +96,11 @@ void Settings::load() {
   show_toolbar = getb("show_toolbar", show_toolbar);
   width = clamp_int(geti("width", width), 640, 4000);
   height = clamp_int(geti("height", height), 480, 3000);
-  paned = clamp_int(geti("paned", paned), 180, 2000);
+  paned = clamp_int(geti("paned", paned), 160, 2000);
+  paned_basic = clamp_int(geti("paned_basic", paned), 160, 2000);
+  paned_sci = clamp_int(geti("paned_sci", paned_sci), 160, 2000);
+  paned_prog = clamp_int(geti("paned_prog", paned_prog), 160, 2000);
+  show_bits = getb("show_bits", show_bits);
   word_bits = geti("word_bits", word_bits);
   if (word_bits != 8 && word_bits != 16 && word_bits != 32 && word_bits != 64) {
     word_bits = 64;
@@ -132,7 +136,11 @@ void Settings::save() const {
   file.set_boolean("general", "show_toolbar", show_toolbar);
   file.set_integer("general", "width", width);
   file.set_integer("general", "height", height);
-  file.set_integer("general", "paned", paned);
+  file.set_integer("general", "paned", paned_basic);
+  file.set_integer("general", "paned_basic", paned_basic);
+  file.set_integer("general", "paned_sci", paned_sci);
+  file.set_integer("general", "paned_prog", paned_prog);
+  file.set_boolean("general", "show_bits", show_bits);
   file.set_integer("general", "word_bits", word_bits);
   file.set_boolean("general", "word_signed", word_signed);
   file.set_integer("general", "prog_base", prog_base);
