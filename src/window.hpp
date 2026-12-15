@@ -5,8 +5,8 @@
 
 #include "eval.hpp"
 #include "keypad.hpp"
+#include "lcd.hpp"
 #include "pagelayout.hpp"
-#include "pretty.hpp"
 #include "progface.hpp"
 #include "settings.hpp"
 #include "tape.hpp"
@@ -22,6 +22,7 @@
 #include <gtkmm/checkbutton.h>
 #include <gtkmm/checkmenuitem.h>
 #include <gtkmm/entry.h>
+#include <gtkmm/overlay.h>
 #include <gtkmm/frame.h>
 #include <gtkmm/grid.h>
 #include <gtkmm/label.h>
@@ -99,6 +100,7 @@ class MainWindow : public Gtk::Window {
   void show_whats_new();
   void refresh_preview();
   void refresh_status();
+  void push_lcd(const std::string& result, bool error, bool show_result);
   void sync_mode_menu();
   void set_face(int face);
   void fit_paned();
@@ -158,8 +160,8 @@ class MainWindow : public Gtk::Window {
   std::vector<Gtk::Box*> tape_pages_;
   TapeView tape_view_;
   Gtk::Box right_{Gtk::ORIENTATION_VERTICAL};
-  Gtk::ScrolledWindow pretty_scroll_;
-  PrettyView pretty_;
+  Gtk::Overlay display_;
+  LcdView lcd_;
   bool entry_truncated_ = false;
   Gtk::Entry entry_;
   std::unique_ptr<ProgFace> prog_;

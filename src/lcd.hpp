@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#pragma once
+
+#include <gtkmm/drawingarea.h>
+
+#include <glibmm/ustring.h>
+#include <sigc++/connection.h>
+
+#include <cstdint>
+
+namespace lc {
+
+// HP-style dot-matrix glass. Colors stay on the LCD; the bezel follows the theme.
+class LcdView : public Gtk::DrawingArea {
+ public:
+  LcdView();
+  ~LcdView() override;
+
+  void set_compact(bool on);
+  void set_focused(bool on);
+  void set_cursor(int cursor);
+  void show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
+                  const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
+                  bool focused);
+
+ protected:
+  bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override;
+
+ private:
+  bool on_blink();
+  void note_activity(const Glib::ustring& entry, int cursor);
+  void describe();
+
+  bool compact_ = false;
+  Glib::ustring entry_;
+  int cursor_ = 0;
+  Glib::ustring result_;
+  bool error_ = false;
+  Glib::ustring angle_ = "DEG";
+  Glib::ustring base_;
+  Glib::ustring width_;
+  bool focused_ = false;
+  bool blink_on_ = true;
+  bool idle_ = false;
+  std::int64_t active_us_ = 0;
+  sigc::connection blink_;
+};
+
+}  // namespace lc
