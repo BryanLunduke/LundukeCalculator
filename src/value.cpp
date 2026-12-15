@@ -73,9 +73,11 @@ struct DecOut {
   bool exact = true;
 };
 
-// Scientific form shared with format_real, without padding the mantissa with zeros.
-std::string compact_scientific(mpfr_srcptr x, int digits) {
+// strip_zeros removes padding from an exact value (1.000e-80 becomes 1e-80).
+// A rounded value keeps those zeros: 99.5 at 2 digits is 1.0e2, not 1e2.
+std::string compact_scientific(mpfr_srcptr x, int digits, bool strip_zeros) {
   std::string s = format_real(x, digits);
+  if (!strip_zeros) return s;
   const auto epos = s.find('e');
   if (epos == std::string::npos) return s;
   std::string man = s.substr(0, epos);
@@ -86,6 +88,54 @@ std::string compact_scientific(mpfr_srcptr x, int digits) {
     if (!man.empty() && man.back() == '.') man.pop_back();
   }
   return man + exp;
+}
+
+bool displayed_equals_q(const std::string& shown, const mpq_class& q) {
+  // Compare as decimals. A binary mpfr of "1.000e-80" is not bit-identical
+  // to the rational 10^-80, even when the digits are exact.
+  std::string s = shown;
+  if (!s.empty() && s[0] == '+') s.erase(s.begin());
+  bool neg = false;
+  if (!s.empty() && s[0] == '-') {
+    neg = true;
+    s.erase(s.begin());
+  }
+  const auto epos = s.find('e');
+  std::string man = epos == std::string::npos ? s : s.substr(0, epos);
+  long exp = 0;
+  if (epos != std::string::npos) {
+    try {
+      exp = std::stol(s.substr(epos + 1));
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+  const auto dot = man.find('.');
+  int frac = 0;
+  if (dot != std::string::npos) {
+    frac = static_cast<int>(man.size() - dot - 1);
+    man.erase(dot, 1);
+  }
+  if (man.empty() || man.find_first_not_of("0123456789") != std::string::npos) return false;
+  mpz_class digits;
+  if (mpz_set_str(digits.get_mpz_t(), man.c_str(), 10) != 0) return false;
+  if (neg) digits = -digits;
+  mpq_class shown_q = digits;
+  const long shift = exp - frac;
+  if (shift > 0) {
+    mpz_class scale;
+    mpz_ui_pow_ui(scale.get_mpz_t(), 10, static_cast<unsigned long>(shift));
+    shown_q *= scale;
+  } else if (shift < 0) {
+    if (-shift > 10000000L) return false;
+    mpz_class scale;
+    mpz_ui_pow_ui(scale.get_mpz_t(), 10, static_cast<unsigned long>(-shift));
+    shown_q /= mpq_class(scale);
+  }
+  shown_q.canonicalize();
+  mpq_class want = q;
+  want.canonicalize();
+  return shown_q == want;
 }
 
 int significant_digits(const std::string& ip, const std::string& frac) {
@@ -137,8 +187,9 @@ DecOut format_decimal(const mpq_class& q_in, int sig) {
     mpfr_t tmp;
     mpfr_init2(tmp, bits);
     mpfr_set_q(tmp, q_in.get_mpq_t(), MPFR_RNDN);
-    out.text = compact_scientific(tmp, sig);
-    out.exact = false;
+    const std::string full = compact_scientific(tmp, sig, false);
+    out.exact = displayed_equals_q(full, q_in);
+    out.text = out.exact ? compact_scientific(tmp, sig, true) : full + "…";
     mpfr_clear(tmp);
   };
   // Fixed point only inside the 20-digit window. Smaller values use scientific
@@ -214,7 +265,9 @@ DecOut format_decimal(const mpq_class& q_in, int sig) {
     text += ".";
     text += frac;
   }
-  if (!out.exact && !normalized) {
+  // Every inexact display carries the ellipsis, including a carry to 10 or 1.0e2.
+  // Copy looks for that mark and returns the exact literal.
+  if (!out.exact) {
     text += "…";
   }
   if (neg && text != "0") {

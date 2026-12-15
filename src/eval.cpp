@@ -38,6 +38,10 @@ bool stop_requested(const Options& opt) {
   return opt.cancel && opt.cancel->load(std::memory_order_relaxed);
 }
 
+void check_stop(const Options& opt) {
+  if (stop_requested(opt)) throw CancelSignal();
+}
+
 mpfr_prec_t prec_for(int digits) {
   if (digits < 1) digits = 1;
   if (digits > 1000000) digits = 1000000;
@@ -85,8 +89,13 @@ bool value_is_zero(const Value& v) {
   return false;
 }
 
-std::unique_ptr<RealBuf> as_real(const Value& v, int digits) {
-  mpfr_prec_t prec = prec_for(digits);
+mpfr_prec_t prec_now(const Options& opt) {
+  if (opt.eval_prec > 0) return static_cast<mpfr_prec_t>(opt.eval_prec);
+  return prec_for(opt.digits);
+}
+
+std::unique_ptr<RealBuf> as_real(const Value& v, const Options& opt) {
+  mpfr_prec_t prec = prec_now(opt);
   if (v.is_real() && v.real_ptr()) {
     prec = std::max(prec, mpfr_get_prec(v.real_ptr()));
   }
@@ -322,7 +331,7 @@ Value apply_resolved(const Value& coef, const Resolved& ru, const Options& opt) 
       v.unit_symbol = symbol;
       return v;
     }
-    auto real = as_real(coef, opt.digits);
+    auto real = as_real(coef, opt);
     mpfr_mul_q(real->x, real->x, ru.info.factor.get_mpq_t(), MPFR_RNDN);
     mpfr_add_q(real->x, real->x, ru.info.offset.get_mpq_t(), MPFR_RNDN);
     Value v = Value::real(std::move(real));
@@ -341,7 +350,7 @@ Value apply_resolved(const Value& coef, const Resolved& ru, const Options& opt) 
       v.meter_coef = coef.q();
     }
   } else {
-    auto real = as_real(coef, opt.digits);
+    auto real = as_real(coef, opt);
     mpfr_mul_q(real->x, real->x, ru.info.factor.get_mpq_t(), MPFR_RNDN);
     v = Value::real(std::move(real));
   }
@@ -433,8 +442,8 @@ Value add_mag(const Value& a, const Value& b, const Options& opt) {
   if (a.is_rational() && b.is_rational()) {
     return Value::rational(a.q() + b.q());
   }
-  auto ar = as_real(a, opt.digits);
-  auto br = as_real(b, opt.digits);
+  auto ar = as_real(a, opt);
+  auto br = as_real(b, opt);
   mpfr_prec_t prec = std::max(mpfr_get_prec(ar->x), mpfr_get_prec(br->x));
   auto out = std::make_unique<RealBuf>(prec);
   mpfr_add(out->x, ar->x, br->x, MPFR_RNDN);
@@ -445,8 +454,8 @@ Value mul_mag(const Value& a, const Value& b, const Options& opt) {
   if (a.is_rational() && b.is_rational()) {
     return Value::rational(a.q() * b.q());
   }
-  auto ar = as_real(a, opt.digits);
-  auto br = as_real(b, opt.digits);
+  auto ar = as_real(a, opt);
+  auto br = as_real(b, opt);
   auto out = std::make_unique<RealBuf>(std::max(mpfr_get_prec(ar->x), mpfr_get_prec(br->x)));
   mpfr_mul(out->x, ar->x, br->x, MPFR_RNDN);
   return Value::real(std::move(out));
@@ -484,8 +493,8 @@ Value scale_temp(const Value& temp, const Value& scalar, const Options& opt) {
     r.unit_locked = temp.unit_locked;
     return r;
   }
-  auto tr = as_real(temp, opt.digits);
-  auto sc = as_real(scalar, opt.digits);
+  auto tr = as_real(temp, opt);
+  auto sc = as_real(scalar, opt);
   mpfr_sub_q(tr->x, tr->x, temp.unit_offset.get_mpq_t(), MPFR_RNDN);
   mpfr_div_q(tr->x, tr->x, temp.unit_factor.get_mpq_t(), MPFR_RNDN);
   mpfr_mul(tr->x, tr->x, sc->x, MPFR_RNDN);
@@ -599,6 +608,10 @@ Value finish_bits(const mpz_class& pattern, int bits, bool signed_mode) {
   return Value::rational(q_from_z(from_pattern(pattern, bits, signed_mode)));
 }
 
+// Display helper. Evaluation does not call this: the tape, ans, and names
+// keep the exact value. format_programmer uses it so the current word is
+// what the LCD and the base rows show. Non-integers truncate toward zero
+// first, then the bits wrap. Changing BYTE to QWORD changes this view only.
 Value mask_programmer(const Value& v, const Options& opt) {
   if (!opt.programmer || !v.ok()) return v;
   if (!v.is_rational() || v.is_percent || v.is_date || v.is_day_count || v.pure_calendar) return v;
@@ -617,6 +630,10 @@ Value bit_not(const Value& v, const Options& opt) {
   mpz_class n;
   std::string err;
   if (!take_integer(v, n, err)) return Value::error(err);
+  // NOT flips every bit of a word. Without a word size that is not a value.
+  if (!opt.programmer) {
+    return Value::error("Bitwise NOT needs a word size. Switch to Programmer mode.");
+  }
   const int bits = clamp_bits(opt.word_bits);
   mpz_class p = to_pattern(n, bits);
   p = bit_mask(bits) ^ p;
@@ -648,6 +665,20 @@ Value bit_shift(const Value& a, const Value& b, const Options& opt, bool right) 
   if (!mpz_fits_slong_p(b.q().get_num_mpz_t())) return Value::error(too_big());
   const long count = mpz_get_si(b.q().get_num_mpz_t());
   if (count < 0) return Value::error("Shift by a negative count isn't supported");
+  // Basic and Scientific shifts are exact integers. 1 shl 64 is 2^64.
+  // A right shift divides by 2^count and rounds toward -infinity.
+  // Programmer shifts stay inside the current word.
+  if (!opt.programmer) {
+    if (count > opt.max_bits) return Value::error(too_big());
+    mpz_class r = na;
+    if (!right) {
+      mpz_mul_2exp(r.get_mpz_t(), r.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
+    } else if (count > 0) {
+      mpz_fdiv_q_2exp(r.get_mpz_t(), r.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
+    }
+    if (static_cast<long>(mpz_sizeinbase(r.get_mpz_t(), 2)) > opt.max_bits) return Value::error(too_big());
+    return Value::rational(q_from_z(r));
+  }
   const int bits = clamp_bits(opt.word_bits);
   mpz_class p = to_pattern(na, bits);
   const mpz_class half_cut = bit_mask(bits) ^ (bit_mask(bits) >> 1);
@@ -673,14 +704,16 @@ Value bit_shift(const Value& a, const Value& b, const Options& opt, bool right) 
 }
 
 Value make_pi(const Options& opt) {
-  auto r = std::make_unique<RealBuf>(prec_for(opt.digits));
+  auto r = std::make_unique<RealBuf>(prec_now(opt));
+  check_stop(opt);
   mpfr_const_pi(r->x, MPFR_RNDN);
   return Value::real(std::move(r));
 }
 
 Value make_e(const Options& opt) {
-  auto r = std::make_unique<RealBuf>(prec_for(opt.digits));
+  auto r = std::make_unique<RealBuf>(prec_now(opt));
   mpfr_set_ui(r->x, 1, MPFR_RNDN);
+  check_stop(opt);
   mpfr_exp(r->x, r->x, MPFR_RNDN);
   return Value::real(std::move(r));
 }
@@ -1118,7 +1151,7 @@ Value sub_values(const Value& aa, const Value& bb, const Options& opt) {
   Value neg = b;
   if (neg.is_rational()) neg = Value::rational(-neg.q());
   else if (neg.is_real()) {
-    auto real = as_real(neg, opt.digits);
+    auto real = as_real(neg, opt);
     mpfr_neg(real->x, real->x, MPFR_RNDN);
     Value nv = Value::real(std::move(real));
     nv.dim = b.dim;
@@ -1258,8 +1291,8 @@ Value div_values(const Value& a, const Value& b, const Options& opt) {
   if (a.is_rational() && b.is_rational()) {
     r = Value::rational(a.q() / b.q());
   } else {
-    auto ar = as_real(a, opt.digits);
-    auto br = as_real(b, opt.digits);
+    auto ar = as_real(a, opt);
+    auto br = as_real(b, opt);
     mpfr_div(ar->x, ar->x, br->x, MPFR_RNDN);
     r = Value::real(std::move(ar));
   }
@@ -1358,23 +1391,22 @@ Value pow_values(const Value& base, const Value& exponent, const Options& opt) {
     if (mpz_fits_slong_p(exp.q().get_num_mpz_t()) && mpz_fits_slong_p(exp.q().get_den_mpz_t())) {
       num = mpz_get_si(exp.q().get_num_mpz_t());
       den = mpz_get_si(exp.q().get_den_mpz_t());
-      if (den > 0 && den <= 12 && num <= 100000 && num >= -100000) {
+      // Integer roots up to the 64th. Both the numerator and the denominator
+      // have to be perfect powers, or the result stays a real.
+      if (den > 0 && den <= 64 && num <= 100000 && num >= -100000) {
         mpq_class powered;
         try {
+          check_stop(opt);
           powered = pow_q(base.q(), num);
         } catch (const Fail& ex) {
           return Value::error(ex.what());
         }
         if (den == 1) return Value::rational(powered);
-        // root
         mpz_class nr;
         mpz_class dr;
-        bool ok_n = false;
-        bool ok_d = false;
-        if (den == 2) {
-          ok_n = sqrt_mpz(z_copy(powered.get_num_mpz_t()), nr);
-          ok_d = sqrt_mpz(z_copy(powered.get_den_mpz_t()), dr);
-        }
+        const auto k = static_cast<unsigned long>(den);
+        const bool ok_n = mpz_root(nr.get_mpz_t(), powered.get_num_mpz_t(), k) != 0;
+        const bool ok_d = mpz_root(dr.get_mpz_t(), powered.get_den_mpz_t(), k) != 0;
         if (ok_n && ok_d) {
           mpq_class root(nr, dr);
           root.canonicalize();
@@ -1397,7 +1429,7 @@ Value pow_values(const Value& base, const Value& exponent, const Options& opt) {
       if ((num % 2) != 0) {
         if (mag.is_rational()) mag = Value::rational(-mag.q());
         else if (mag.is_real()) {
-          auto real = as_real(mag, opt.digits);
+          auto real = as_real(mag, opt);
           mpfr_neg(real->x, real->x, MPFR_RNDN);
           mag = Value::real(std::move(real));
         }
@@ -1409,8 +1441,9 @@ Value pow_values(const Value& base, const Value& exponent, const Options& opt) {
   if (base.is_rational() && base.q() < 0 && !(exp.is_rational() && den1(exp.q()))) {
     return Value::error("This power of a negative number isn't real");
   }
-  auto br = as_real(base, opt.digits);
-  auto er = as_real(exp, opt.digits);
+  auto br = as_real(base, opt);
+  auto er = as_real(exp, opt);
+  check_stop(opt);
   mpfr_pow(br->x, br->x, er->x, MPFR_RNDN);
   if (!mpfr_number_p(br->x)) return Value::error("That power isn't real");
   return from_real_snapped(std::move(br));
@@ -1477,8 +1510,9 @@ Value fn_sqrt(const Value& v, const Options& opt) {
       return r;
     }
   }
-  auto real = as_real(v, opt.digits);
+  auto real = as_real(v, opt);
   if (mpfr_sgn(real->x) < 0) return Value::error("Can't take the square root of a negative number");
+  check_stop(opt);
   mpfr_sqrt(real->x, real->x, MPFR_RNDN);
   Value r = from_real_snapped(std::move(real));
   r.dim = Dimensions{v.dim.L / 2, v.dim.M / 2, v.dim.T / 2, v.dim.K / 2, v.dim.B / 2};
@@ -1553,37 +1587,84 @@ mpq_class reduce_degrees(mpq_class q) {
   return q;
 }
 
-// Radian argument reduction needs the angle's magnitude plus a guard, or
-// sin of a huge radian value is just the low bits that survived rounding.
-mpfr_prec_t trig_prec(const Value& arg, int digits) {
-  const mpfr_prec_t prec = prec_for(digits);
+// Significand ceiling for argument reduction. Past this the angle is refused
+// instead of allocating an unbounded MPFR number. 262144 bits is about
+// 80,000 decimal digits of the angle, which covers sqrt(2)*10^50 easily and
+// stops 10^(10^5) style arguments.
+constexpr long kMaxTrigBits = 262144;
+
+long angle_magnitude_bits(const Value& arg) {
   if (arg.is_rational()) {
-    // The rational is exact. Keep enough bits for its magnitude plus a guard
-    // so argument reduction sees the low bits.
-    long extra = 64;
     const long nb = static_cast<long>(mpz_sizeinbase(arg.q().get_num_mpz_t(), 2));
     const long db = static_cast<long>(mpz_sizeinbase(arg.q().get_den_mpz_t(), 2));
-    extra += std::max(nb, db);
-    if (extra > 200000) extra = 200000;
-    return prec + static_cast<mpfr_prec_t>(extra);
+    return std::max(nb, db);
   }
-  if (arg.is_real() && arg.real_ptr()) {
-    // A real already carries its own precision. Raising past that invents
-    // bits and breaks sin(pi) / tan(pi/2) cancellation.
-    const long e = mpfr_number_p(arg.real_ptr()) ? static_cast<long>(mpfr_get_exp(arg.real_ptr())) : 0;
-    const mpfr_prec_t have = mpfr_get_prec(arg.real_ptr());
-    mpfr_prec_t want = std::max(prec, have);
-    if (e > static_cast<long>(have)) {
-      long extra = e - static_cast<long>(have) + 64;
-      if (extra > 200000) extra = 200000;
-      want += static_cast<mpfr_prec_t>(extra);
-    }
-    return want;
+  if (arg.is_real() && arg.real_ptr() && mpfr_number_p(arg.real_ptr())) {
+    const long e = static_cast<long>(mpfr_get_exp(arg.real_ptr()));
+    return e > 0 ? e : 0;
   }
-  return prec;
+  return 0;
+}
+
+// Bits required so reduction still has `digits` correct decimals.
+// Negative means the angle is past kMaxTrigBits.
+long trig_need_bits(const Value& arg, int digits) {
+  // The cap is on the angle's magnitude, not on the user's digit setting.
+  // sin(1) at 100,000 digits is ordinary; sin(2^300000) radians is refused.
+  const long mag = angle_magnitude_bits(arg);
+  if (mag > kMaxTrigBits) return -1;
+  return mag + static_cast<long>(prec_for(digits)) + 64;
+}
+
+// A real computed at display precision has lost the low bits once its
+// magnitude exceeds the spare significand. The exponent itself is still right,
+// so the subtree can be evaluated again at trig_need_bits.
+bool real_needs_reeval(const Value& arg, int digits) {
+  if (!arg.is_real() || !arg.real_ptr() || !mpfr_number_p(arg.real_ptr())) return false;
+  const long mag = angle_magnitude_bits(arg);
+  const long have = static_cast<long>(mpfr_get_prec(arg.real_ptr()));
+  const long fraction = have - mag;
+  const long want = static_cast<long>(prec_for(digits));
+  return fraction + 8 < want;
+}
+
+// x := x - 2π floor(x / 2π), at the precision x already has.
+void reduce_mod_two_pi(mpfr_ptr x) {
+  const mpfr_prec_t p = mpfr_get_prec(x);
+  mpfr_t pi;
+  mpfr_t two_pi;
+  mpfr_t q;
+  mpfr_init2(pi, p);
+  mpfr_init2(two_pi, p);
+  mpfr_init2(q, p);
+  mpfr_const_pi(pi, MPFR_RNDN);
+  mpfr_mul_2ui(two_pi, pi, 1, MPFR_RNDN);
+  mpfr_div(q, x, two_pi, MPFR_RNDN);
+  mpfr_floor(q, q);
+  mpfr_mul(q, q, two_pi, MPFR_RNDN);
+  mpfr_sub(x, x, q, MPFR_RNDN);
+  mpfr_clear(pi);
+  mpfr_clear(two_pi);
+  mpfr_clear(q);
+}
+
+void reduce_mod_360(mpfr_ptr x) {
+  const mpfr_prec_t p = mpfr_get_prec(x);
+  mpfr_t q;
+  mpfr_t full;
+  mpfr_init2(q, p);
+  mpfr_init2(full, p);
+  mpfr_div_ui(q, x, 360, MPFR_RNDN);
+  mpfr_floor(q, q);
+  mpfr_mul_ui(full, q, 360, MPFR_RNDN);
+  mpfr_sub(x, x, full, MPFR_RNDN);
+  if (mpfr_sgn(x) < 0) mpfr_add_ui(x, x, 360, MPFR_RNDN);
+  mpfr_clear(q);
+  mpfr_clear(full);
 }
 
 Value trig(const std::string& name, const Value& arg, const Options& opt) {
+  check_stop(opt);
   if (!arg.ok()) return arg;
   if (!arg.dimensionless() || arg.is_date || arg.is_percent) {
     return Value::error(name + " wants a plain number");
@@ -1601,30 +1682,46 @@ Value trig(const std::string& name, const Value& arg, const Options& opt) {
     if (kind == ExactKind::Undef) return Value::error("Tangent is undefined there");
     if (kind == ExactKind::Yes) return Value::rational(exact);
   }
-  // Degrees are reduced first, so display precision is enough. Radians keep
-  // extra bits equal to the argument's magnitude.
-  const mpfr_prec_t prec = opt.degrees ? prec_for(opt.digits) : trig_prec(work, opt.digits);
+  const long need = trig_need_bits(work, opt.digits);
+  if (need < 0) return Value::error("That angle is too large to reduce");
+
+  mpfr_prec_t wide_prec = prec_for(opt.digits);
+  if (work.is_real() && work.real_ptr()) wide_prec = mpfr_get_prec(work.real_ptr());
+  else if (!opt.degrees) wide_prec = static_cast<mpfr_prec_t>(need);
+  auto wide = std::make_unique<RealBuf>(wide_prec);
+  if (work.is_rational()) mpfr_set_q(wide->x, work.q().get_mpq_t(), MPFR_RNDN);
+  else if (work.is_real() && work.real_ptr()) mpfr_set(wide->x, work.real_ptr(), MPFR_RNDN);
+  check_stop(opt);
+  if (opt.degrees) {
+    if (work.is_real()) reduce_mod_360(wide->x);
+  } else {
+    reduce_mod_two_pi(wide->x);
+  }
+
+  // The reduced angle is O(1). Display precision is enough for the function,
+  // and it must not be raised or sin(pi) stops cancelling.
+  const mpfr_prec_t prec = prec_for(opt.digits);
   auto real = std::make_unique<RealBuf>(prec);
-  if (work.is_rational()) mpfr_set_q(real->x, work.q().get_mpq_t(), MPFR_RNDN);
-  else if (work.is_real() && work.real_ptr()) mpfr_set(real->x, work.real_ptr(), MPFR_RNDN);
+  mpfr_set(real->x, wide->x, MPFR_RNDN);
   if (opt.degrees) {
     mpfr_t pi;
-    mpfr_init2(pi, mpfr_get_prec(real->x));
+    mpfr_init2(pi, prec);
+    check_stop(opt);
     mpfr_const_pi(pi, MPFR_RNDN);
     mpfr_mul(real->x, real->x, pi, MPFR_RNDN);
     mpfr_div_ui(real->x, real->x, 180, MPFR_RNDN);
     mpfr_clear(pi);
   }
-  // Keep the radian argument so a tiny true result (sin of a tiny angle)
-  // is not wiped out, while sin(pi) noise is.
   auto arg_real = std::make_unique<RealBuf>(prec);
   mpfr_set(arg_real->x, real->x, MPFR_RNDN);
+  check_stop(opt);
   if (name == "sin") mpfr_sin(real->x, real->x, MPFR_RNDN);
   else if (name == "cos") mpfr_cos(real->x, real->x, MPFR_RNDN);
   else {
     if (mpfr_nan_p(real->x) || near_tan_pole(real->x)) {
       return Value::error("Tangent is undefined there");
     }
+    check_stop(opt);
     mpfr_tan(real->x, real->x, MPFR_RNDN);
     if (!mpfr_number_p(real->x)) return Value::error("Tangent is undefined there");
   }
@@ -1688,7 +1785,7 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
       if (args[0].is_percent) r.is_percent = true;
       return r;
     }
-    auto real = as_real(args[0], opt.digits);
+    auto real = as_real(args[0], opt);
     mpfr_abs(real->x, real->x, MPFR_RNDN);
     return Value::real(std::move(real));
   }
@@ -1696,7 +1793,7 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
     if (!need(1)) return Value::error(name + " expects one number");
     if (!args[0].dimensionless() || !args[0].is_rational()) {
       if (args[0].is_real()) {
-        auto real = as_real(args[0], opt.digits);
+        auto real = as_real(args[0], opt);
         if (name == "floor") mpfr_floor(real->x, real->x);
         else if (name == "ceil") mpfr_ceil(real->x, real->x);
         else mpfr_round(real->x, real->x);
@@ -1755,7 +1852,8 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
         if (n == 1) return Value::rational(c);
       }
     }
-    auto real = as_real(a, opt.digits);
+    auto real = as_real(a, opt);
+    check_stop(opt);
     if (name == "ln") mpfr_log(real->x, real->x, MPFR_RNDN);
     else if (name == "log" || name == "log10") mpfr_log10(real->x, real->x, MPFR_RNDN);
     else if (name == "log2") mpfr_log2(real->x, real->x, MPFR_RNDN);
@@ -1779,7 +1877,8 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
         return Value::rational(root);
       }
     }
-    auto real = as_real(args[0], opt.digits);
+    auto real = as_real(args[0], opt);
+    check_stop(opt);
     mpfr_cbrt(real->x, real->x, MPFR_RNDN);
     return from_real_snapped(std::move(real));
   }
@@ -1804,7 +1903,8 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
         if (name == "atan" && q == -1) return Value::rational(-45);
       }
     }
-    auto real = as_real(args[0], opt.digits);
+    auto real = as_real(args[0], opt);
+    check_stop(opt);
     if (name == "asin") mpfr_asin(real->x, real->x, MPFR_RNDN);
     else if (name == "acos") mpfr_acos(real->x, real->x, MPFR_RNDN);
     else mpfr_atan(real->x, real->x, MPFR_RNDN);
@@ -1822,7 +1922,8 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
   if (name == "sinh" || name == "cosh" || name == "tanh") {
     if (!need(1)) return Value::error(name + " expects one number");
     if (name != "tanh" && exp_arg_too_big(args[0])) return Value::error(too_big());
-    auto real = as_real(args[0], opt.digits);
+    auto real = as_real(args[0], opt);
+    check_stop(opt);
     if (name == "sinh") mpfr_sinh(real->x, real->x, MPFR_RNDN);
     else if (name == "cosh") mpfr_cosh(real->x, real->x, MPFR_RNDN);
     else mpfr_tanh(real->x, real->x, MPFR_RNDN);
@@ -1885,8 +1986,8 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
       bool less = false;
       if (best.is_rational() && args[i].is_rational()) less = args[i].q() < best.q();
       else {
-        auto br = as_real(best, opt.digits);
-        auto ar = as_real(args[i], opt.digits);
+        auto br = as_real(best, opt);
+        auto ar = as_real(args[i], opt);
         less = mpfr_cmp(ar->x, br->x) < 0;
       }
       if (name == "min" && less) best = args[i];
@@ -1920,8 +2021,9 @@ Value call_func(const std::string& name, const std::vector<Value>& args, const O
         if (yv.q() == -xv.q() && yp && xv.q() < 0) return Value::rational(135);
       }
     }
-    auto yy = as_real(yv, opt.digits);
-    auto xx = as_real(xv, opt.digits);
+    auto yy = as_real(yv, opt);
+    auto xx = as_real(xv, opt);
+    check_stop(opt);
     mpfr_atan2(yy->x, yy->x, xx->x, MPFR_RNDN);
     if (!mpfr_number_p(yy->x)) return Value::error("atan2 isn't defined for that pair");
     if (opt.degrees) {
@@ -1985,7 +2087,9 @@ Value eval_ident(const std::string& name, const Environment& env, const Options&
 
 struct Runner {
   Environment& env;
-  const Options& opt;
+  // By value so a trig call can raise eval_prec while it re-evaluates its
+  // argument, then put the caller's precision back.
+  Options opt;
   int depth = 0;
   int err_begin_ = -1;
   int err_end_ = -1;
@@ -2072,10 +2176,16 @@ struct Runner {
     };
     if (!n) return Value::error("Nothing to evaluate");
     if (stop_requested(opt)) throw CancelSignal();
-    if (depth > 2048) throw Fail("That expression is nested too deeply");
+    // Postfix chains (1%%%%…) are built iteratively, so the parser's depth
+    // guard never sees them. 256 frames stays inside the stack even with
+    // ASan red zones; 2048 overflowed it.
+    if (depth > 256) throw Fail("That expression is nested too deeply");
     Depth guard(depth);
     const int before = err_begin_;
     Value v = eval_node(n);
+    // Sample after the node returns so a chain of sines stops between calls
+    // instead of finishing every mpfr_sin that was already entered.
+    if (stop_requested(opt)) throw CancelSignal();
     if (!v.ok() && before < 0 && err_begin_ < 0) {
       err_begin_ = n->begin;
       err_end_ = n->end;
@@ -2137,6 +2247,28 @@ Value Runner::eval_node(const Node* n) {
         return Value::error("Unknown operator");
       }
       case Node::Kind::Call: {
+        // Trig arguments are evaluated again when display precision cannot
+        // see the bits below the top of a large irrational. The cap is
+        // kMaxTrigBits (262144). ans stays the exact previous result; only
+        // this subtree is recomputed.
+        if ((n->text == "sin" || n->text == "cos" || n->text == "tan") && n->kids.size() == 1) {
+          Value arg = eval(n->kids[0].get());
+          if (!arg.ok()) return arg;
+          if (real_needs_reeval(arg, opt.digits)) {
+            const long need = trig_need_bits(arg, opt.digits);
+            if (need < 0) return Value::error("That angle is too large to reduce");
+            const long saved = opt.eval_prec;
+            opt.eval_prec = need;
+            arg = eval(n->kids[0].get());
+            opt.eval_prec = saved;
+            if (!arg.ok()) return arg;
+          } else if (!opt.degrees && trig_need_bits(arg, opt.digits) < 0) {
+            // Exact degree rationals reduce with integer arithmetic and are
+            // not subject to the bit cap. Radian rationals are.
+            return Value::error("That angle is too large to reduce");
+          }
+          return trig(n->text, arg, opt);
+        }
         std::vector<Value> args;
         args.reserve(n->kids.size());
         for (const auto& k : n->kids) {
@@ -2174,7 +2306,8 @@ Value Runner::eval_node(const Node* n) {
       }
       case Node::Kind::Assign: {
         if (n->kids.empty()) return Value::error("Expected a value after '='");
-        Value v = mask_programmer(eval(n->kids[0].get()), opt);
+        // Names keep the exact value. Programmer word size is a view.
+        Value v = eval(n->kids[0].get());
         if (!v.ok()) return v;
         env.vars[n->text] = v;
         return v;
@@ -2345,8 +2478,14 @@ EvalOutput Engine::eval_tree(const Node* node, Environment& env, const Options& 
   try {
     Runner runner{env, opt};
     Value raw = runner.eval(node);
+    // The tape, ans, and variables store this exact value. Programmer mode
+    // masks it only when drawing the LCD, the base rows, and the bit grid
+    // (format_programmer / word_view). shl, shr, and not still wrap, and only
+    // in Programmer mode. ans inside Programmer is this exact number; the
+    // masked view follows the word size selected right now, so BYTE shows
+    // 300 as 44 and QWORD shows 300.
     out.truncated = programmer_fraction(raw, opt);
-    out.value = mask_programmer(raw, opt);
+    out.value = raw;
     out.error_begin = runner.err_begin_;
     out.error_end = runner.err_end_;
   } catch (const CancelSignal&) {
@@ -2430,7 +2569,12 @@ WordView word_view(const Value& value, int bits, bool signed_mode) {
 
 std::string format_programmer(const Value& value, int base, int bits, bool signed_mode, bool group) {
   if (!value.ok()) return value.error();
-  const WordView view = word_view(value, bits, signed_mode);
+  Options view_opt;
+  view_opt.programmer = true;
+  view_opt.word_bits = bits;
+  view_opt.word_signed = signed_mode;
+  const Value shown = mask_programmer(value, view_opt);
+  const WordView view = word_view(shown.is_rational() ? shown : value, bits, signed_mode);
   if (!view.ok) return value.format(false, 20);
   auto trim0 = [](std::string text) {
     std::size_t i = 0;

@@ -722,7 +722,9 @@ void MainWindow::on_calc_done() {
   if (applied) {
     show_busy(false);
     tape_view_.refresh();
-    push_lcd("", false, false);
+    // A heavy entry such as 5! was painted from the worker preview above.
+    // Clearing it here wiped that result before the next frame.
+    if (trim_copy(entry_.get_text()).empty()) push_lcd("", false, false);
     sync_tools();
     refresh_status();
     if (std::getenv("LUNDUKE_CALC_SHOW") && !tape().lines.empty()) {
@@ -919,8 +921,11 @@ void MainWindow::set_prog_width(int bits) {
   if (bits != 8 && bits != 16 && bits != 32 && bits != 64) bits = 64;
   settings_.word_bits = bits;
   if (prog_) prog_->set_width(bits);
+  // Stored results stay exact. The LCD, base rows, bit grid, and tools
+  // show that value masked to this word.
   sync_mode_menu();
   tape_view_.refresh();
+  sync_tools();
   refresh_preview();
 }
 

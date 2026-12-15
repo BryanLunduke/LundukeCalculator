@@ -8,10 +8,12 @@
 #include "parse.hpp"
 #include "tape.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -180,6 +182,7 @@ void test_scientific() {
 
 void test_programmer() {
   lc::Options opt;
+  opt.programmer = true;
   opt.word_bits = 8;
   opt.word_signed = false;
   expect_eq(fmt("0xFF AND 0x0F", opt), "15", "AND");
@@ -360,10 +363,12 @@ void test_qa_fixes() {
   prog.word_bits = 8;
   prog.word_signed = false;
   prog.input_base = 10;
-  expect_eq(fmt("255+1", prog), "0", "8-bit wrap add");
-  expect_eq(fmt("0xFF+1", prog), "0", "8-bit wrap hex");
+  expect_eq(fmt("255+1", prog), "256", "8-bit add stays exact");
+  expect_eq(lc::format_programmer(run("255+1", prog).value, 10, 8, false, false), "0", "8-bit view wraps");
+  expect_eq(fmt("0xFF+1", prog), "256", "hex add stays exact");
   prog.word_signed = true;
-  expect_eq(fmt("127+1", prog), "-128", "8-bit signed wrap");
+  expect_eq(fmt("127+1", prog), "128", "signed add stays exact");
+  expect_eq(lc::format_programmer(run("127+1", prog).value, 10, 8, true, false), "-128", "signed view wraps");
   prog.word_signed = false;
   prog.word_bits = 64;
   prog.input_base = 16;
@@ -473,10 +478,12 @@ void test_round3() {
   p8.programmer = true;
   p8.word_bits = 8;
   p8.word_signed = false;
-  expect_eq(fmt("255.5+1", p8), "0", "truncate then wrap");
-  expect_eq(fmt("1.9", p8), "1", "truncate toward zero");
+  expect_eq(fmt("255.5+1", p8), "256.5", "sum stays exact");
+  expect_eq(lc::format_programmer(run("255.5+1", p8).value, 10, 8, false, false), "0", "view truncates then wraps");
+  expect_eq(fmt("1.9", p8), "1.9", "fraction stays exact");
+  expect_eq(lc::format_programmer(run("1.9", p8).value, 10, 8, false, false), "1", "truncate toward zero");
   p8.word_signed = true;
-  expect_eq(fmt("-1.9", p8), "-1", "truncate negative");
+  expect_eq(lc::format_programmer(run("-1.9", p8).value, 10, 8, true, false), "-1", "truncate negative");
   p8.word_signed = false;
   p8.word_bits = 64;
   p8.input_base = 10;
@@ -555,10 +562,20 @@ void test_lcd_font() {
 void test_display_rounding() {
   lc::Options two;
   two.digits = 2;
-  expect_eq(fmt("0.996", two), "1.0", "0.996 at 2 digits");
+  expect_eq(fmt("0.996", two), "1.0…", "0.996 at 2 digits");
+  expect_eq(run("0.996", two).value.edit_text(false, 2), "0.996", "copy of rounded 0.996");
+  expect_eq(fmt("9.95", two), "10…", "9.95 at 2 digits");
+  expect_eq(run("9.95", two).value.edit_text(false, 2), "9.95", "copy of rounded 9.95");
+  expect_eq(fmt("99.5", two), "1.0e2…", "99.5 at 2 digits");
+  expect_eq(run("99.5", two).value.edit_text(false, 2), "99.5", "copy of rounded 99.5");
+  expect_eq(fmt("1.5", lc::Options{}), "1.5", "1.5 at 20 digits stays exact");
+  lc::Options one;
+  one.digits = 1;
+  expect_eq(fmt("1.5", one), "2…", "1.5 at 1 digit");
+  expect_eq(run("1.5", one).value.edit_text(false, 1), "1.5", "copy of rounded 1.5");
   lc::Options twenty;
   twenty.digits = 20;
-  expect_eq(fmt("999999999999999999995/100000000000000000000", twenty), "10.000000000000000000",
+  expect_eq(fmt("999999999999999999995/100000000000000000000", twenty), "10.000000000000000000…",
             "carry to 10 at 20 digits");
   const std::string tiny = fmt("10^-80", twenty);
   expect(tiny.find("e-80") != std::string::npos && tiny.size() < 16, "10^-80 scientific " + tiny);
@@ -621,6 +638,138 @@ void test_tape_keeps_entry_base() {
   expect(masked.ok && masked.dec == "0", "display mask of 2^100 at 16 bits");
 }
 
+void test_programmer_exact_store() {
+  lc::Engine engine;
+  lc::Tape tape;
+  tape.add_line("300");
+  tape.lines[0].input_base = 10;
+  tape.lines[0].programmer = true;
+  lc::Options byte;
+  byte.programmer = true;
+  byte.word_bits = 8;
+  byte.word_signed = false;
+  byte.digits = 20;
+  tape.recalculate(engine, byte);
+  expect_eq(tape.lines[0].result.format(false, 20), "300", "BYTE stores 300");
+  expect_eq(lc::format_programmer(tape.lines[0].result, 10, 8, false, false), "44", "BYTE shows 44");
+  expect_eq(lc::format_programmer(tape.lines[0].result, 16, 8, false, false), "2C", "BYTE hex is 2C");
+  expect_eq(lc::format_programmer(tape.lines[0].result, 16, 64, false, false), "12C", "QWORD hex is 12C");
+  expect_eq(lc::format_programmer(tape.lines[0].result, 10, 64, false, false), "300", "QWORD shows 300");
+
+  lc::Options basic;
+  basic.programmer = false;
+  basic.word_bits = 64;
+  basic.digits = 20;
+  tape.recalculate(engine, basic);
+  expect_eq(tape.lines[0].result.format(false, 20), "300", "Basic stores 300");
+  tape.add_line("ans+1");
+  tape.lines.back().programmer = false;
+  tape.lines.back().input_base = 10;
+  tape.recalculate(engine, basic);
+  expect_eq(tape.lines.back().result.format(false, 20), "301", "ans+1 in Basic is 301");
+
+  // Inside Programmer the stored ans is still exact. BYTE shows the view.
+  lc::Environment env;
+  lc::EvalOutput first = engine.evaluate("300", env, byte);
+  env.ans = first.value;
+  env.has_ans = true;
+  lc::EvalOutput next = engine.evaluate("ans+1", env, byte);
+  expect_eq(next.value.format(false, 20), "301", "ans+1 in BYTE stores 301");
+  expect_eq(lc::format_programmer(next.value, 10, 8, false, false), "45", "BYTE view of 301 is 45");
+  env.ans = first.value;
+  lc::Options qword = byte;
+  qword.word_bits = 64;
+  lc::EvalOutput wide = engine.evaluate("ans+1", env, qword);
+  expect_eq(wide.value.format(false, 20), "301", "ans+1 after QWORD is 301");
+  expect_eq(lc::format_programmer(wide.value, 10, 64, false, false), "301", "QWORD shows 301");
+}
+
+void test_shifts_outside_programmer() {
+  expect_eq(fmt("1 shl 64"), "18446744073709551616", "exact shl 64");
+  expect_eq(fmt("1 shl 100"), "1267650600228229401496703205376", "exact shl 100");
+  expect_eq(fmt("1 shr 3"), "0", "exact shr of 1");
+  expect_eq(fmt("-8 shr 1"), "-4", "exact arithmetic shr");
+  expect(fmt("not 0").find("Programmer") != std::string::npos, "not outside programmer");
+  expect(fmt("NOT 0").find("Programmer") != std::string::npos, "NOT outside programmer");
+  lc::Options prog;
+  prog.programmer = true;
+  prog.word_bits = 8;
+  prog.word_signed = false;
+  expect_eq(fmt("not 0", prog), "255", "not in programmer wraps");
+  expect_eq(fmt("1 shl 4", prog), "16", "shl in programmer wraps inside the word");
+  expect_eq(fmt("1 shl 8", prog), "0", "shl by the word width is 0");
+}
+
+void test_unit_exponent_range() {
+  expect(fmt("5 m^4294967298").find("out of range") != std::string::npos, "huge unit exponent");
+  expect(fmt("5 m^4294967297").find("out of range") != std::string::npos, "2^32+1 is not m^1");
+  expect(fmt("5 ft^4294967298").find("out of range") != std::string::npos, "huge foot exponent");
+  expect_eq(fmt("5 m^2"), "5 m^2", "m^2 still works");
+  expect_eq(fmt("5 m^12"), "5 m^12", "m^12 still works");
+  expect(fmt("5 m^13").find("out of range") != std::string::npos, "m^13 rejected");
+  expect(fmt("5 m^0").find("out of range") != std::string::npos, "m^0 rejected");
+}
+
+void test_rational_roots() {
+  expect_eq(fmt("(8/27)^(1/3)"), "0.66666666666666666667…", "cube root display");
+  expect(shown_eq(run("(8/27)^(1/3)").value, "2", "3"), "(8/27)^(1/3) is 2/3");
+  expect(shown_eq(run("(-8/27)^(1/3)").value, "-2", "3"), "odd root of a negative");
+  expect(shown_eq(run("(16/81)^(1/4)").value, "2", "3"), "fourth root");
+  expect(fmt("(-16/81)^(1/4)").find("isn't real") != std::string::npos, "even root of a negative");
+  expect_eq(fmt("8^(1/3)"), "2", "integer cube root");
+  expect_eq(fmt("(-8)^(1/3)"), "-2", "negative integer cube root");
+}
+
+void test_irrational_trig() {
+  lc::Options deg;
+  deg.degrees = true;
+  deg.digits = 20;
+  expect_eq(fmt("sin(sqrt(2)*10^50)", deg), "-0.42566372593445880117", "sin sqrt2 1e50 deg");
+  expect_eq(fmt("sin(sqrt(2)*10^40)", deg), "0.28767401414437307504", "sin sqrt2 1e40 deg");
+  expect_eq(fmt("sin(sqrt(2)*10^30)", deg), "-0.93787729949836654094", "sin sqrt2 1e30 deg");
+  expect_eq(fmt("sin(sqrt(2)*10^20)", deg), "0.64504263834459538388", "sin sqrt2 1e20 deg");
+  lc::Options rad = deg;
+  rad.degrees = false;
+  expect(fmt("sin(2^300000)", rad).find("too large") != std::string::npos, "radian past the bit cap");
+  expect_eq(fmt("sin(pi)", rad), "0", "sin pi still cancels");
+}
+
+void test_deep_percent_chain() {
+  std::string chain = "1";
+  chain.append(400, '%');
+  expect(fmt(chain).find("nested") != std::string::npos, "400 percents do not blow the stack");
+  expect_eq(fmt("50%"), "50%", "a single percent still formats");
+}
+
+void test_cancel_nested_sin() {
+  std::string expr = "1";
+  for (int i = 0; i < 30; ++i) expr = "sin(" + expr + ")";
+  lc::Options opt;
+  opt.digits = 100000;
+  opt.degrees = false;
+  std::atomic<bool> cancel{false};
+  std::atomic<std::int64_t> marked{0};
+  opt.cancel = &cancel;
+  lc::Engine engine;
+  lc::Environment env;
+  std::thread th([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(40));
+    marked.store(std::chrono::duration_cast<std::chrono::microseconds>(
+                     std::chrono::steady_clock::now().time_since_epoch())
+                     .count());
+    cancel.store(true);
+  });
+  lc::EvalOutput out = engine.evaluate(expr, env, opt);
+  const auto done = std::chrono::duration_cast<std::chrono::microseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+  th.join();
+  const double ms = marked.load() == 0 ? 1e9 : (done - marked.load()) / 1000.0;
+  std::cout << "cancel_nested_sin_ms=" << ms << "\n";
+  expect(out.cancelled, "nested sin at 100000 digits cancelled");
+  expect(ms < 1000.0, "cancel latency under a second, ms=" + std::to_string(ms));
+}
+
 int main() {
   test_exact();
   test_units_and_dates();
@@ -635,6 +784,13 @@ int main() {
   test_display_rounding();
   test_large_trig();
   test_tape_keeps_entry_base();
+  test_programmer_exact_store();
+  test_shifts_outside_programmer();
+  test_unit_exponent_range();
+  test_rational_roots();
+  test_irrational_trig();
+  test_cancel_nested_sin();
+  test_deep_percent_chain();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;
 }

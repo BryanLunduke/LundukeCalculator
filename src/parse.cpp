@@ -709,13 +709,17 @@ struct Parser {
         fail("Expected a unit exponent", true);
       }
       const Token e = advance();
-      if (!mpz_fits_slong_p(e.number.get_num_mpz_t()) || mpz_cmp_ui(e.number.get_den_mpz_t(), 1) != 0) {
+      if (mpz_cmp_ui(e.number.get_den_mpz_t(), 1) != 0) {
         fail("Unit exponents need to be small whole numbers");
       }
-      exp = static_cast<int>(mpz_get_si(e.number.get_num_mpz_t()));
-      if (exp > 12 || exp < -12 || exp == 0) {
+      // Compare the full integer before any cast. A value that fits in a
+      // long but not in int (2^32+2) used to become 2.
+      mpz_class expz;
+      mpz_set(expz.get_mpz_t(), e.number.get_num_mpz_t());
+      if (expz == 0 || expz > 12 || expz < -12) {
         fail("That unit exponent is out of range");
       }
+      exp = static_cast<int>(mpz_get_si(expz.get_mpz_t()));
     } else if (at(Token::Kind::Sup2)) {
       advance();
       exp = 2;
