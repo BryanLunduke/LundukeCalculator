@@ -32,6 +32,11 @@ struct Options {
   int em_pixels = 16;
   // Set by the background evaluator. A null pointer means "run to completion".
   std::atomic<bool>* cancel = nullptr;
+  // When non-zero, real steps use this significand width instead of the
+  // width implied by `digits`. Trig sets it to re-evaluate an argument whose
+  // magnitude does not fit in the display precision. The ceiling is 262144
+  // bits (kMaxTrigBits in eval.cpp); a larger angle is an error.
+  long eval_prec = 0;
 };
 
 }  // namespace lc

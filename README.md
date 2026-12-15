@@ -37,8 +37,14 @@ Version 1.2.0. License: GPL-3.0-or-later.
   the last mode is remembered. Programmer mode is a calculator: grouped
   hex, decimal, octal, and binary readouts (click a row, or the Mode menu,
   to set the input base), BYTE/WORD/DWORD/QWORD, and an optional bit grid.
-  Float Inspector, Character Table, and Bitfield Editor are on the Tools
-  menu in Programmer mode.
+  The tape, `ans`, and named values stay exact. The word size only changes
+  the view, so 300 entered as a byte shows 44 and shows 300 again as a
+  qword or back in Basic. `ans` is that exact value; the masked view follows
+  the word size selected now. Float Inspector, Character Table, and Bitfield
+  Editor are on the Tools menu in Programmer mode.
+* `shl` and `shr` outside Programmer are exact integers (`1 shl 64` is
+  2^64). `not` needs a word size, so it asks you to switch to Programmer.
+  In Programmer those three operations wrap inside the current word.
 * The display is a dot-matrix LCD. It shows the line you are typing and
   the current result. History stays on the paper tape.
 * Lines that start with `#` are headings. `//` starts a comment, either
@@ -53,7 +59,11 @@ Version 1.2.0. License: GPL-3.0-or-later.
   `px` is an inch divided by the dpi in Preferences (96 by default), and
   `em` is that many pixels (16 by default).
 * Long jobs such as `10000!` run on a background thread. The window stays
-  responsive, shows a working indicator, and Esc or Stop abandons the job.
+  responsive, shows a working indicator, and Esc or Stop abandons the job
+  between steps, including between the calls of a nested trig expression.
+  An angle whose reduction would need more than 262144 bits of precision
+  is refused. A chain deeper than 256 operations, such as hundreds of
+  trailing percent signs, is refused instead of growing the stack.
 * File, Edit, View, Mode, and Help are a classic menu bar. The window
   follows the GTK theme. There is no header bar and no network access.
 

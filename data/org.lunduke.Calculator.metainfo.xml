@@ -15,6 +15,11 @@
     <binary>lunduke-calculator</binary>
   </provides>
   <releases>
+    <release version="1.2.0-6" date="2026-12-15">
+      <description>
+        <p>Programmer word size changes the readout only. The tape keeps the exact value. Large irrational angles reduce correctly, Esc stops a long trig chain, and rounded results copy back exactly.</p>
+      </description>
+    </release>
     <release version="1.2.0-5" date="2026-12-15">
       <description>
         <p>The LCD keeps a full 20-digit result and shows a live answer while typing. Programmer base and word size no longer rewrite lines entered in another mode. Large angles, tiny numbers, and rounded powers of ten display correctly.</p>

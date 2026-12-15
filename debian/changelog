@@ -1,3 +1,17 @@
+lunduke-calculator (1.2.0-6) unstable; urgency=medium
+
+  * Programmer word size is a view. The tape, ans, and names keep the exact
+    value, so 300 entered as a byte shows 44 and shows 300 again at QWORD
+    or in Basic.
+  * Large irrational angles are reduced with enough precision, and Esc
+    stops a trig chain between steps. Unit exponents outside -12..12 are
+    rejected. Rounded displays keep an ellipsis and copy the exact value.
+    Rational roots such as (8/27)^(1/3) stay exact. Shifts outside
+    Programmer are exact integers. A chain deeper than 256 operations
+    is refused.
+
+ -- LCOS <lcos@lunduke.com>  Tue, 15 Dec 2026 18:00:00 +0000
+
 lunduke-calculator (1.2.0-5) unstable; urgency=medium
 
   * Keep a full 20-digit result on the LCD, including the degree sign and

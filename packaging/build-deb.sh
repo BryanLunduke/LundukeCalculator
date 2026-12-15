@@ -1,13 +1,13 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Build lunduke-calculator_1.2.0-5_amd64.deb.
+# Build lunduke-calculator_1.2.0-6_amd64.deb.
 # dpkg-buildpackage writes the package into the parent directory, so the
 # build runs from a temporary copy when that parent is not writable.
 set -eu
 root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 parent=$(dirname "$root")
 arch=$(dpkg-architecture -qDEB_HOST_ARCH)
-debname="lunduke-calculator_1.2.0-5_${arch}.deb"
+debname="lunduke-calculator_1.2.0-6_${arch}.deb"
 
 build_here() {
   rm -rf debian/.debhelper debian/files debian/*.substvars \
