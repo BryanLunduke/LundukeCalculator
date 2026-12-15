@@ -1,3 +1,12 @@
+lunduke-calculator (1.2.0-4) unstable; urgency=medium
+
+  * Replace the main display with a dot-matrix LCD. The entry and the
+    result are drawn with an embedded pixel font. After equals the
+    result is the large line. Basic still starts with only the three
+    faceplates on the Mode menu.
+
+ -- LCOS <lcos@lunduke.com>  Tue, 15 Dec 2026 02:30:00 +0000
+
 lunduke-calculator (1.2.0-3) unstable; urgency=medium
 
   * Remove the mode toolbar and the tape tab strip. Basic, Scientific,

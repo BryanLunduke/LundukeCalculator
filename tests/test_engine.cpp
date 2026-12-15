@@ -3,10 +3,12 @@
 
 #include "date.hpp"
 #include "eval.hpp"
+#include "lcdfont.hpp"
 #include "pagelayout.hpp"
 #include "parse.hpp"
 #include "tape.hpp"
 
+#include <cstdint>
 #include <iostream>
 #include <string>
 
@@ -513,6 +515,17 @@ void test_preview_and_bindings() {
 
 void test_release_12_impl(int& passed, int& failed);
 
+void test_lcd_font() {
+  const char* needed = "0123456789ABCDEF+-*/^()=.,%Error ";
+  for (const char* p = needed; *p; ++p) {
+    std::uint8_t rows[7];
+    const bool ok = lc::lcd_glyph(static_cast<unsigned char>(*p), rows);
+    int lit = 0;
+    for (int i = 0; i < 7; ++i) lit += rows[i] != 0;
+    expect(ok && (*p == ' ' || lit > 0), std::string("lcd glyph ") + *p);
+  }
+}
+
 int main() {
   test_exact();
   test_units_and_dates();
@@ -523,6 +536,7 @@ int main() {
   test_round3();
   test_preview_and_bindings();
   test_release_12_impl(g_passed, g_failed);
+  test_lcd_font();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;
 }

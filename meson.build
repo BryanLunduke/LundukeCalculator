@@ -62,7 +62,7 @@ test('fuzz', fuzz_expr, timeout: 120)
 app_src = files(
   'src/main.cpp',
   'src/window.cpp',
-  'src/pretty.cpp',
+  'src/lcd.cpp',
   'src/tapeview.cpp',
   'src/keypad.cpp',
   'src/progface.cpp',

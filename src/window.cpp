@@ -102,21 +102,18 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_menu_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
 
   entry_.set_placeholder_text("Type a calculation and press Enter");
-  entry_.get_style_context()->add_class("calc-entry");
-  entry_.set_width_chars(10);
+  entry_.get_style_context()->add_class("lcd-input");
+  entry_.set_width_chars(4);
   entry_.set_hexpand(true);
-  entry_.set_margin_start(4);
-  entry_.set_margin_end(4);
-  entry_.set_margin_bottom(2);
-  pretty_.set_margin_start(6);
-  pretty_.set_margin_end(6);
-  pretty_.set_margin_top(6);
-  pretty_scroll_.set_policy(Gtk::POLICY_AUTOMATIC, Gtk::POLICY_AUTOMATIC);
-  pretty_scroll_.set_shadow_type(Gtk::SHADOW_IN);
-  pretty_scroll_.set_propagate_natural_width(false);
-  pretty_scroll_.set_propagate_natural_height(false);
-  pretty_scroll_.set_size_request(-1, 140);
-  pretty_scroll_.add(pretty_);
+  entry_.set_vexpand(false);
+  entry_.set_size_request(-1, 1);
+  entry_.set_has_frame(false);
+  lcd_.set_hexpand(true);
+  lcd_.set_vexpand(false);
+  display_.add(lcd_);
+  display_.add_overlay(entry_);
+  display_.set_hexpand(true);
+  display_.set_vexpand(false);
 
   ensure_pad(0);
   if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_pad_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
@@ -126,9 +123,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   stack_.set_vhomogeneous(false);
 
   keypad_row_.pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
-  right_.pack_start(pretty_scroll_, Gtk::PACK_SHRINK);
-  right_.pack_start(entry_, Gtk::PACK_SHRINK);
+  right_.pack_start(display_, Gtk::PACK_SHRINK);
   right_.pack_start(keypad_row_, Gtk::PACK_EXPAND_WIDGET);
+  keypad_row_.set_vexpand(true);
+  keypad_row_.set_valign(Gtk::ALIGN_FILL);
   right_.set_hexpand(true);
 
   auto* first_page = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL));
@@ -370,6 +368,7 @@ void MainWindow::build_menu() {
     if (updating_) return;
     settings_.degrees = mi_degrees_->get_active();
     recalc();
+    refresh_preview();
     settings_.save();
   });
   view_menu_->append(*mi_fraction_);
@@ -507,6 +506,22 @@ void MainWindow::wire() {
     refresh_preview();
   });
   entry_.signal_activate().connect([this] { commit_entry(); });
+  entry_.signal_focus_in_event().connect([this](GdkEventFocus*) {
+    lcd_.set_focused(true);
+    return false;
+  });
+  entry_.signal_focus_out_event().connect([this](GdkEventFocus*) {
+    lcd_.set_focused(false);
+    return false;
+  });
+  entry_.signal_key_release_event().connect([this](GdkEventKey*) {
+    lcd_.set_cursor(entry_.get_position());
+    return false;
+  });
+  entry_.signal_button_release_event().connect([this](GdkEventButton*) {
+    lcd_.set_cursor(entry_.get_position());
+    return false;
+  });
   g_signal_connect(entry_.gobj(), "paste-clipboard", G_CALLBACK(paste_thunk), this);
   entry_.signal_key_press_event().connect([this](GdkEventKey* event) {
     if (basic_pad_) basic_pad_->flash_key(event->keyval);
@@ -688,8 +703,9 @@ void MainWindow::on_calc_done() {
       const bool incomplete = result.preview.incomplete || trim_copy(entry_.get_text()).empty();
       std::string err;
       if (!incomplete && !result.preview.value.ok()) err = result.preview.value.error();
-      pretty_.show_input(nullptr, result.preview.value, settings_.fraction, settings_.digits, incomplete,
-                         entry_.get_text(), err);
+      push_lcd(err.empty() && result.preview.value.ok() ? result.preview.value.format(settings_.fraction, settings_.digits)
+                                                       : err,
+               !err.empty(), !incomplete && (result.preview.value.ok() || !err.empty()));
       if (settings_.faceplate == 2 && prog_) prog_->show_word(word_view(preview_, settings_.word_bits, settings_.word_signed));
       sync_tools();
     }
@@ -698,6 +714,7 @@ void MainWindow::on_calc_done() {
   if (applied) {
     show_busy(false);
     tape_view_.refresh();
+    push_lcd("", false, false);
     refresh_status();
     if (std::getenv("LUNDUKE_CALC_SHOW") && !tape().lines.empty()) {
       const TapeLine& line = tape().lines.back();
@@ -713,7 +730,7 @@ void MainWindow::refresh_preview() {
   const bool heavy = text.find('!') != std::string::npos || text.size() > 300;
   if (heavy) {
     if (editing_ < 0) submit_calc(-2);
-    pretty_.show_input(engine_.parse(text, opt).root, Value(), true, settings_.digits, true, text, "");
+    push_lcd("", false, false);
     set_status("Working…  Esc cancels");
     return;
   }
@@ -725,13 +742,52 @@ void MainWindow::refresh_preview() {
   const bool incomplete = parsed.incomplete || ev.incomplete || trim_copy(text).empty();
   std::string err;
   if (!incomplete && !ev.value.ok()) err = ev.value.error();
-  pretty_.show_input(std::move(parsed.root), ev.value, settings_.fraction, settings_.digits, incomplete,
-                     text, err);
+  const bool show_result = !incomplete && (ev.value.ok() || !err.empty());
+  push_lcd(err.empty() && ev.value.ok() ? ev.value.format(settings_.fraction, settings_.digits) : err, !err.empty(),
+           show_result);
   if (settings_.faceplate == 2 && prog_) {
     prog_->show_word(word_view(ev.value.ok() ? ev.value : Value::rational(0), settings_.word_bits, settings_.word_signed));
   }
   sync_tools();
   refresh_status();
+}
+
+void MainWindow::push_lcd(const std::string& result, bool error, bool show_result) {
+  Glib::ustring base;
+  Glib::ustring width;
+  if (settings_.faceplate == 2) {
+    if (settings_.prog_base == 16) base = "HEX";
+    else if (settings_.prog_base == 8) base = "OCT";
+    else if (settings_.prog_base == 2) base = "BIN";
+    else base = "DEC";
+    width = std::to_string(settings_.word_bits);
+  }
+  const Glib::ustring angle = settings_.degrees ? "DEG" : "RAD";
+  const Glib::ustring typed = entry_.get_text();
+  if (!trim_copy(typed).empty()) {
+    lcd_.show_state(typed, entry_.get_position(), "", false, angle, base, width, entry_.has_focus(), false);
+    return;
+  }
+  if (editing_ < 0 && !tape().lines.empty()) {
+    const TapeLine& line = tape().lines.back();
+    const bool bad = !line.error.empty();
+    std::string shown;
+    if (bad) shown = line.error;
+    else if (line.result.ok() && settings_.faceplate == 2) {
+      shown = format_programmer(line.result, settings_.prog_base, settings_.word_bits, settings_.word_signed,
+                                settings_.group_digits);
+    } else if (line.result.ok()) {
+      shown = line.result.format(settings_.fraction, settings_.digits);
+    }
+    if (bad || !shown.empty()) {
+      lcd_.show_state(line.input, 0, shown, bad, angle, base, width, false, true);
+      return;
+    }
+  }
+  (void)result;
+  (void)error;
+  (void)show_result;
+  lcd_.show_state("", 0, "", false, angle, base, width, entry_.has_focus(), false);
 }
 
 void MainWindow::refresh_status() {
@@ -808,7 +864,7 @@ void MainWindow::ensure_programmer() {
   prog_->signal_show_bits.connect([this](bool on) { settings_.show_bits = on; });
   prog_->signal_toggle_bit.connect([this](int bit) { toggle_bit(bit); });
   right_.pack_start(*prog_, Gtk::PACK_SHRINK);
-  right_.reorder_child(*prog_, 2);
+  right_.reorder_child(*prog_, 1);
   prog_->show_all();
   prog_->set_show_bits(settings_.show_bits);
   if (prog_pad_) prog_pad_->set_input_base(settings_.prog_base);
@@ -983,7 +1039,7 @@ bool MainWindow::check_layout(std::string& why) {
     const bool placed = widget_inside(*this, entry_, "entry", why) &&
                         widget_inside(*this, stack_, "keypad", why) &&
                         widget_inside(*this, notebook_, "tape", why) &&
-                        widget_inside(*this, pretty_scroll_, "preview", why) &&
+                        widget_inside(*this, lcd_, "display", why) &&
                         widget_inside(*this, status_frame_, "status", why) &&
                         widget_inside(*this, menu_, "menu", why) &&
                         (settings_.faceplate != 2 || !prog_ || widget_inside(*this, *prog_, "programmer", why));
@@ -1120,8 +1176,6 @@ void MainWindow::set_face(int face) {
   if (face == 2) ensure_programmer();
   settings_.faceplate = face;
   sync_mode_menu();
-  pretty_.set_margin_top(face == 2 ? 1 : 6);
-  pretty_scroll_.set_size_request(-1, face == 2 ? 28 : 140);
   fit_paned();
   stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
   if (face == 2 && prog_) {

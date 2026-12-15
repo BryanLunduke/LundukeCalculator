@@ -39,8 +39,8 @@ Version 1.2.0. License: GPL-3.0-or-later.
   to set the input base), BYTE/WORD/DWORD/QWORD, and an optional bit grid.
   Float Inspector, Character Table, and Bitfield Editor are on the Tools
   menu in Programmer mode.
-* The display draws fractions, roots, and superscripts as you type, with a
-  live result before Enter.
+* The display is a dot-matrix LCD. It shows the line you are typing and
+  the current result. History stays on the paper tape.
 * Lines that start with `#` are headings. `//` starts a comment, either
   on its own line or after an expression. `sum above`, `total`, and
   `average above` use the successful values since the last heading or
