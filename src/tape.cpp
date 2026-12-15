@@ -89,6 +89,16 @@ bool stopped(const Options& opt) {
   return opt.cancel && opt.cancel->load(std::memory_order_relaxed);
 }
 
+Options options_for_line(const TapeLine& line, const Options& opt) {
+  Options out = opt;
+  int base = line.input_base;
+  if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
+  out.input_base = base;
+  out.programmer = line.programmer;
+  out.bare_hex = line.programmer && base == 16;
+  return out;
+}
+
 void apply_output(TapeLine& line, const EvalOutput& out, int lead) {
   line.result = out.value;
   line.error_begin = -1;
@@ -149,7 +159,7 @@ void Tape::analyze_line(int index, const Options& opt) {
   line.in_cycle = false;
   line.analyzed = true;
   if (prep.kind != LineKind::Expr) return;
-  ParseOutput parsed = parse_expression(prep.code, opt.input_base, true);
+  ParseOutput parsed = parse_expression(prep.code, options_for_line(line, opt).input_base, true);
   if (!parsed.root) return;
   walk_refs(parsed.root.get(), line);
 }
@@ -273,7 +283,7 @@ void Tape::eval_dirty(const Engine& engine, const Options& opt, const std::vecto
     const Prepared prep = prepare_line(line.input);
     env.above = section;
     ++last_eval_count;
-    EvalOutput out = engine.evaluate(prep.code, env, opt);
+    EvalOutput out = engine.evaluate(prep.code, env, options_for_line(line, opt));
     if (out.cancelled || stopped(opt)) return;
     apply_output(line, out, prep.lead);
     if (!line.error.empty() || !line.result.ok()) continue;

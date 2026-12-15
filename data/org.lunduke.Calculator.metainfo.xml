@@ -15,6 +15,11 @@
     <binary>lunduke-calculator</binary>
   </provides>
   <releases>
+    <release version="1.2.0-5" date="2026-12-15">
+      <description>
+        <p>The LCD keeps a full 20-digit result and shows a live answer while typing. Programmer base and word size no longer rewrite lines entered in another mode. Large angles, tiny numbers, and rounded powers of ten display correctly.</p>
+      </description>
+    </release>
     <release version="1.2.0-4" date="2026-12-15">
       <description>
         <p>The main display is a dot-matrix LCD. It shows the current entry and the current result in a pixel font, with the angle mode and, in Programmer, the base and word size.</p>

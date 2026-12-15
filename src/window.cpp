@@ -501,6 +501,7 @@ void MainWindow::wire() {
     if (updating_) return;
     if (editing_ >= 0) {
       tape().set_line(editing_, entry_.get_text());
+      stamp_line_mode(tape().lines[static_cast<std::size_t>(editing_)]);
       recalc_from(editing_);
     }
     refresh_preview();
@@ -637,7 +638,13 @@ void MainWindow::submit_calc(int edited) {
   request.edited = edited;
   request.opt = current_options();
   request.inputs.reserve(tape().lines.size());
-  for (const TapeLine& line : tape().lines) request.inputs.push_back(line.input);
+  request.input_bases.reserve(tape().lines.size());
+  request.programmer_lines.reserve(tape().lines.size());
+  for (const TapeLine& line : tape().lines) {
+    request.inputs.push_back(line.input);
+    request.input_bases.push_back(line.input_base);
+    request.programmer_lines.push_back(line.programmer ? 1 : 0);
+  }
   const std::string preview = entry_.get_text();
   if (!trim_copy(preview).empty()) {
     request.preview = preview;
@@ -694,6 +701,8 @@ void MainWindow::on_calc_done() {
       dst.uses_section = src.uses_section;
       dst.in_cycle = src.in_cycle;
       dst.analyzed = src.analyzed;
+      dst.input_base = src.input_base;
+      dst.programmer = src.programmer;
     }
     tape().env = result.lines.empty() ? Environment{} : tape().environment_before(static_cast<int>(tape().lines.size()));
     if (result.have_preview && result.preview.value.ok()) preview_ = result.preview.value;
@@ -706,7 +715,6 @@ void MainWindow::on_calc_done() {
       push_lcd(err.empty() && result.preview.value.ok() ? result.preview.value.format(settings_.fraction, settings_.digits)
                                                        : err,
                !err.empty(), !incomplete && (result.preview.value.ok() || !err.empty()));
-      if (settings_.faceplate == 2 && prog_) prog_->show_word(word_view(preview_, settings_.word_bits, settings_.word_signed));
       sync_tools();
     }
   }
@@ -715,6 +723,7 @@ void MainWindow::on_calc_done() {
     show_busy(false);
     tape_view_.refresh();
     push_lcd("", false, false);
+    sync_tools();
     refresh_status();
     if (std::getenv("LUNDUKE_CALC_SHOW") && !tape().lines.empty()) {
       const TapeLine& line = tape().lines.back();
@@ -745,11 +754,29 @@ void MainWindow::refresh_preview() {
   const bool show_result = !incomplete && (ev.value.ok() || !err.empty());
   push_lcd(err.empty() && ev.value.ok() ? ev.value.format(settings_.fraction, settings_.digits) : err, !err.empty(),
            show_result);
-  if (settings_.faceplate == 2 && prog_) {
-    prog_->show_word(word_view(ev.value.ok() ? ev.value : Value::rational(0), settings_.word_bits, settings_.word_signed));
-  }
   sync_tools();
   refresh_status();
+}
+
+Value MainWindow::active_result() const {
+  if (!trim_copy(entry_.get_text()).empty()) {
+    return preview_.ok() ? preview_ : Value::rational(0);
+  }
+  if (editing_ < 0 && !tape().lines.empty()) {
+    const TapeLine& line = tape().lines.back();
+    if (line.error.empty() && line.result.ok()) return line.result;
+  }
+  return preview_.ok() ? preview_ : Value::rational(0);
+}
+
+void MainWindow::stamp_line_mode(TapeLine& line) {
+  if (settings_.faceplate == 2) {
+    line.programmer = true;
+    line.input_base = settings_.prog_base;
+  } else {
+    line.programmer = false;
+    line.input_base = 10;
+  }
 }
 
 void MainWindow::push_lcd(const std::string& result, bool error, bool show_result) {
@@ -765,7 +792,11 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
   const Glib::ustring angle = settings_.degrees ? "DEG" : "RAD";
   const Glib::ustring typed = entry_.get_text();
   if (!trim_copy(typed).empty()) {
-    lcd_.show_state(typed, entry_.get_position(), "", false, angle, base, width, entry_.has_focus(), false);
+    // The entry stays the large line. The live result, or an error, is the
+    // smaller line above it.
+    const bool show = show_result && !result.empty();
+    lcd_.show_state(typed, entry_.get_position(), show ? result : std::string(), show && error, angle, base,
+                    width, entry_.has_focus(), false);
     return;
   }
   if (editing_ < 0 && !tape().lines.empty()) {
@@ -859,7 +890,8 @@ void MainWindow::ensure_programmer() {
   prog_->signal_signed.connect([this](bool on) {
     if (updating_) return;
     settings_.word_signed = on;
-    recalc();
+    tape_view_.refresh();
+    refresh_preview();
   });
   prog_->signal_show_bits.connect([this](bool on) { settings_.show_bits = on; });
   prog_->signal_toggle_bit.connect([this](int bit) { toggle_bit(bit); });
@@ -877,6 +909,7 @@ void MainWindow::set_prog_base(int base) {
   if (prog_) prog_->set_base(base);
   if (prog_pad_) prog_pad_->set_input_base(base);
   sync_mode_menu();
+  tape_view_.refresh();
   refresh_status();
   refresh_preview();
 }
@@ -887,14 +920,19 @@ void MainWindow::set_prog_width(int bits) {
   settings_.word_bits = bits;
   if (prog_) prog_->set_width(bits);
   sync_mode_menu();
-  recalc();
+  tape_view_.refresh();
+  refresh_preview();
 }
 
 void MainWindow::sync_tools() {
-  const Value shown = preview_.ok() ? preview_ : Value::rational(0);
-  if (float_win_ && float_win_->get_visible()) float_win_->show_value(shown, settings_.word_bits, settings_.word_signed);
-  if (ascii_win_ && ascii_win_->get_visible()) ascii_win_->show_value(shown, settings_.word_bits, settings_.word_signed);
-  if (field_win_ && field_win_->get_visible()) field_win_->show_value(shown, settings_.word_bits, settings_.word_signed);
+  const Value shown = active_result();
+  const Value tool = shown.ok() ? shown : Value::rational(0);
+  if (settings_.faceplate == 2 && prog_) {
+    prog_->show_word(word_view(tool, settings_.word_bits, settings_.word_signed));
+  }
+  if (float_win_ && float_win_->get_visible()) float_win_->show_value(tool, settings_.word_bits, settings_.word_signed);
+  if (ascii_win_ && ascii_win_->get_visible()) ascii_win_->show_value(tool, settings_.word_bits, settings_.word_signed);
+  if (field_win_ && field_win_->get_visible()) field_win_->show_value(tool, settings_.word_bits, settings_.word_signed);
 }
 
 void MainWindow::open_tool(const std::string& name) {
@@ -940,8 +978,8 @@ void MainWindow::fit_paned() {
   int pos = settings_.paned_basic;
   if (settings_.faceplate == 1) pos = settings_.paned_sci;
   else if (settings_.faceplate == 2) pos = settings_.paned_prog;
-  const int min_tape = 200;
-  const int min_right = settings_.faceplate == 2 ? 560 : 400;
+  const int min_tape = 240;
+  const int min_right = settings_.faceplate == 2 ? 500 : 400;
   if (pos < min_tape) pos = min_tape;
   if (width - pos < min_right) pos = std::max(min_tape, width - min_right);
   if (pos > width - 160) pos = std::max(min_tape, width - 160);
@@ -1185,13 +1223,13 @@ void MainWindow::set_face(int face) {
   } else if (prog_) {
     prog_->hide();
   }
+  tape_view_.refresh();
   refresh_preview();
   settings_.save();
 }
 
 void MainWindow::toggle_bit(int bit) {
-  WordView view = word_view(preview_.ok() ? preview_ : Value::rational(0), settings_.word_bits,
-                            settings_.word_signed);
+  WordView view = word_view(active_result(), settings_.word_bits, settings_.word_signed);
   if (!view.ok) {
     view = word_view(Value::rational(0), settings_.word_bits, settings_.word_signed);
   }
@@ -1272,6 +1310,7 @@ void MainWindow::commit_entry() {
     std::string text = entry_.get_text();
     if (settings_.faceplate == 2) text = canonicalize_input(text, settings_.prog_base);
     tape().set_line(editing_, text);
+    stamp_line_mode(tape().lines[static_cast<std::size_t>(editing_)]);
     edit_saved_ = false;
     editing_ = -1;
     tape_view_.set_editing(-1);
@@ -1289,6 +1328,7 @@ void MainWindow::commit_entry() {
   if (settings_.faceplate == 2) text = canonicalize_input(text, settings_.prog_base);
   push_undo();
   tape().add_line(text);
+  stamp_line_mode(tape().lines.back());
   updating_ = true;
   entry_.set_text("");
   updating_ = false;
@@ -1301,6 +1341,8 @@ void MainWindow::begin_edit(int index) {
   if (index < 0 || index >= static_cast<int>(tape().lines.size())) return;
   editing_ = index;
   edit_original_ = tape().lines[static_cast<std::size_t>(index)].input;
+  edit_base_ = tape().lines[static_cast<std::size_t>(index)].input_base;
+  edit_programmer_ = tape().lines[static_cast<std::size_t>(index)].programmer;
   const auto undo_before = undo_.size();
   push_undo();
   edit_saved_ = undo_.size() != undo_before;
@@ -1317,6 +1359,8 @@ void MainWindow::begin_edit(int index) {
 void MainWindow::cancel_edit() {
   if (editing_ < 0) return;
   tape().set_line(editing_, edit_original_);
+  tape().lines[static_cast<std::size_t>(editing_)].input_base = edit_base_;
+  tape().lines[static_cast<std::size_t>(editing_)].programmer = edit_programmer_;
   if (edit_saved_ && !undo_.empty()) undo_.pop_back();
   edit_saved_ = false;
   editing_ = -1;
@@ -1644,6 +1688,14 @@ void MainWindow::copy_result_or_selection() {
   if (preview_.ok() && !trim_copy(entry_.get_text()).empty()) {
     Gtk::Clipboard::get()->set_text(preview_.edit_text(settings_.fraction, settings_.digits));
     set_status("Copied the current result");
+    return;
+  }
+  if (editing_ < 0 && !tape().lines.empty()) {
+    const TapeLine& line = tape().lines.back();
+    if (line.error.empty() && line.result.ok()) {
+      Gtk::Clipboard::get()->set_text(line.result.edit_text(settings_.fraction, settings_.digits));
+      set_status("Copied the result");
+    }
   }
 }
 

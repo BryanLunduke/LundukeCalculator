@@ -8,9 +8,11 @@
 #include "parse.hpp"
 #include "tape.hpp"
 
+#include <chrono>
 #include <cstdint>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -518,12 +520,105 @@ void test_release_12_impl(int& passed, int& failed);
 void test_lcd_font() {
   const char* needed = "0123456789ABCDEF+-*/^()=.,%Error ";
   for (const char* p = needed; *p; ++p) {
-    std::uint8_t rows[7];
+    std::uint8_t rows[7] = {};
     const bool ok = lc::lcd_glyph(static_cast<unsigned char>(*p), rows);
     int lit = 0;
     for (int i = 0; i < 7; ++i) lit += rows[i] != 0;
     expect(ok && (*p == ' ' || lit > 0), std::string("lcd glyph ") + *p);
   }
+  const unsigned specials[] = {0x00B0, 0x2212, 0x00D7, 0x00F7, 0x2026};
+  for (unsigned code : specials) {
+    std::uint8_t rows[7] = {};
+    int lit = 0;
+    const bool ok = lc::lcd_glyph(code, rows);
+    for (int i = 0; i < 7; ++i) lit += rows[i] != 0;
+    expect(ok && lit > 0, "lcd special " + std::to_string(code));
+  }
+  // 23 glyphs (0. + 20 threes + ellipsis) fit at scale 1 in an 800x600 glass.
+  std::vector<unsigned> third(23, static_cast<unsigned>('3'));
+  third[0] = '0';
+  third[1] = '.';
+  third.back() = 0x2026;
+  const int inner = 440;
+  const lc::LcdFit fit = lc::fit_lcd_glyphs(third, 3, 1, 2, inner);
+  expect(fit.codes == third, "1/3 glyphs fit without ellipsis cut");
+  expect(fit.scale >= 1 && lc::lcd_text_px(static_cast<int>(fit.codes.size()), fit.scale, 2) <= inner,
+         "1/3 scale fits the glass");
+  std::vector<unsigned> huge(40000, static_cast<unsigned>('9'));
+  const auto t0 = std::chrono::steady_clock::now();
+  const lc::LcdFit cut = lc::fit_lcd_glyphs(huge, 3, 1, 2, inner);
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  expect(cut.codes.size() < 80 && !cut.codes.empty() && cut.codes.back() == 0x2026, "long fit ellipsizes once");
+  expect(ms < 5.0, "long fit stays linear, ms=" + std::to_string(ms));
+}
+
+void test_display_rounding() {
+  lc::Options two;
+  two.digits = 2;
+  expect_eq(fmt("0.996", two), "1.0", "0.996 at 2 digits");
+  lc::Options twenty;
+  twenty.digits = 20;
+  expect_eq(fmt("999999999999999999995/100000000000000000000", twenty), "10.000000000000000000",
+            "carry to 10 at 20 digits");
+  const std::string tiny = fmt("10^-80", twenty);
+  expect(tiny.find("e-80") != std::string::npos && tiny.size() < 16, "10^-80 scientific " + tiny);
+  expect(tiny.find("00000000000000000000") == std::string::npos, "10^-80 is not a zero run");
+  const std::string small = fmt("10^-100030", twenty);
+  expect(small.find('e') != std::string::npos && small.size() < 24, "past the old zero cap " + small);
+}
+
+void test_large_trig() {
+  lc::Options deg;
+  deg.degrees = true;
+  deg.digits = 20;
+  expect_eq(fmt("sin(10^40)", deg), "-0.98480775301220805937", "sin 10^40 deg");
+  expect_eq(fmt("sin(10^50)", deg), "-0.98480775301220805937", "sin 10^50 deg");
+  expect_eq(fmt("sin(2^200)", deg), "-0.97029572627599647231", "sin 2^200 deg");
+  expect_eq(fmt("cos(10^40)", deg), "0.17364817766693034885", "cos 10^40 deg");
+  expect_eq(fmt("sin(180)", deg), "0", "sin 180 still exact");
+  expect_eq(fmt("sin(360*10^15+30)", deg), "0.5", "sin of a reduced exact angle");
+}
+
+void test_tape_keeps_entry_base() {
+  lc::Engine engine;
+  lc::Tape tape;
+  tape.add_line("2^100");
+  tape.lines[0].input_base = 10;
+  tape.lines[0].programmer = false;
+  tape.add_line("32 F in C");
+  tape.lines[1].input_base = 10;
+  tape.lines[1].programmer = false;
+  lc::Options basic;
+  basic.digits = 20;
+  tape.recalculate(engine, basic);
+  expect_eq(tape.lines[0].result.format(false, 20), "1267650600228229401496703205376", "basic power");
+  expect(tape.lines[1].error.empty(), "basic temperature " + tape.lines[1].error);
+  expect_eq(tape.lines[1].result.format(false, 20), "0 °C", "32 F");
+
+  lc::Options prog;
+  prog.programmer = true;
+  prog.input_base = 16;
+  prog.bare_hex = true;
+  prog.word_bits = 8;
+  prog.word_signed = false;
+  prog.digits = 20;
+  tape.recalculate(engine, prog);
+  expect(tape.lines[0].error.empty(), "power survives hex recalc " + tape.lines[0].error);
+  expect_eq(tape.lines[0].result.format(false, 20), "1267650600228229401496703205376", "power not masked");
+  expect(tape.lines[1].error.empty(), "temperature survives hex recalc " + tape.lines[1].error);
+  expect_eq(tape.lines[1].result.format(false, 20), "0 °C", "temperature after word change");
+
+  tape.add_line("FF");
+  tape.lines.back().input_base = 16;
+  tape.lines.back().programmer = true;
+  tape.recalculate(engine, basic);
+  expect(tape.lines.back().error.empty(), "hex line " + tape.lines.back().error);
+  expect_eq(tape.lines.back().result.format(false, 20), "255", "FF entered in hex");
+  expect_eq(tape.lines[0].result.format(false, 20), "1267650600228229401496703205376", "basic line after return");
+  expect_eq(tape.lines[1].result.format(false, 20), "0 °C", "temperature after return");
+
+  const lc::WordView masked = lc::word_view(tape.lines[0].result, 16, false);
+  expect(masked.ok && masked.dec == "0", "display mask of 2^100 at 16 bits");
 }
 
 int main() {
@@ -537,6 +632,9 @@ int main() {
   test_preview_and_bindings();
   test_release_12_impl(g_passed, g_failed);
   test_lcd_font();
+  test_display_rounding();
+  test_large_trig();
+  test_tape_keeps_entry_base();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;
 }

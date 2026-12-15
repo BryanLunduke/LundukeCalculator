@@ -21,6 +21,9 @@ struct CalcRequest {
   std::uint64_t generation = 0;
   int doc = 0;
   std::vector<std::string> inputs;
+  // Parallel to inputs. Empty means every line was entered in decimal.
+  std::vector<int> input_bases;
+  std::vector<char> programmer_lines;
   Options opt;
   int edited = -1;
   std::string preview;

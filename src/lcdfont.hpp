@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <vector>
 
 namespace lc {
 
@@ -106,10 +107,76 @@ inline bool lcd_glyph(unsigned code, std::uint8_t rows[7]) {
       {0x0C, 0x04, 0x04, 0x02, 0x04, 0x04, 0x0C},  // '}'
       {0x00, 0x00, 0x00, 0x19, 0x13, 0x00, 0x00},  // '~'
   };
+  if (code == 0x00B0) {  // degree
+    const std::uint8_t g[7] = {0x0E, 0x11, 0x11, 0x0E, 0x00, 0x00, 0x00};
+    for (int i = 0; i < 7; ++i) rows[i] = g[i];
+    return true;
+  }
+  if (code == 0x2212) {  // unicode minus
+    const std::uint8_t g[7] = {0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00};
+    for (int i = 0; i < 7; ++i) rows[i] = g[i];
+    return true;
+  }
+  if (code == 0x00D7) {  // multiply
+    const std::uint8_t g[7] = {0x00, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x00};
+    for (int i = 0; i < 7; ++i) rows[i] = g[i];
+    return true;
+  }
+  if (code == 0x00F7) {  // divide
+    const std::uint8_t g[7] = {0x00, 0x04, 0x00, 0x1F, 0x00, 0x04, 0x00};
+    for (int i = 0; i < 7; ++i) rows[i] = g[i];
+    return true;
+  }
+  if (code == 0x2026) {  // ellipsis
+    const std::uint8_t g[7] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x15};
+    for (int i = 0; i < 7; ++i) rows[i] = g[i];
+    return true;
+  }
   if (code < 32 || code > 126) return false;
   const std::uint8_t* src = kFont[code - 32];
   for (int i = 0; i < 7; ++i) rows[i] = src[i];
   return true;
+}
+
+constexpr int kLcdAdvance = 6;
+
+inline int lcd_text_px(int glyphs, int scale, int pitch) {
+  if (glyphs <= 0 || scale < 1 || pitch < 1) return 0;
+  return glyphs * kLcdAdvance * scale * pitch - scale * pitch;
+}
+
+struct LcdFit {
+  std::vector<unsigned> codes;
+  int scale = 1;
+};
+
+// Drop the scale until the run fits, then ellipsize once from the width budget.
+// The ellipsis is one glyph (U+2026), never a split of a UTF-8 sequence.
+inline LcdFit fit_lcd_glyphs(const std::vector<unsigned>& codes, int scale, int min_scale, int pitch,
+                             int width) {
+  LcdFit out;
+  if (min_scale < 1) min_scale = 1;
+  if (scale < min_scale) scale = min_scale;
+  if (pitch < 1) pitch = 1;
+  const int limit = std::max(kLcdAdvance * pitch, width);
+  const int n = static_cast<int>(codes.size());
+  while (scale > min_scale && lcd_text_px(n, scale, pitch) > limit) --scale;
+  const int step = kLcdAdvance * scale * pitch;
+  const int gap = scale * pitch;
+  int fit = step > 0 ? (limit + gap) / step : 1;
+  if (fit < 1) fit = 1;
+  if (n <= fit) {
+    out.codes = codes;
+    out.scale = scale;
+    return out;
+  }
+  int keep = fit - 1;
+  if (keep < 0) keep = 0;
+  if (keep > n) keep = n;
+  out.codes.assign(codes.begin(), codes.begin() + keep);
+  out.codes.push_back(0x2026);
+  out.scale = scale;
+  return out;
 }
 
 }  // namespace lc

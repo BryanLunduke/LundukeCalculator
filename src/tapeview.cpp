@@ -195,6 +195,47 @@ void split_result(const std::string& text, std::string& head, std::string& tail,
   (void)start_digits;
 }
 
+// Break a grouped number after commas so a long integer wraps on a
+// thousands boundary instead of in the middle of a group.
+std::string wrap_grouped(const Glib::RefPtr<Pango::Layout>& layout, const std::string& shown, int text_w) {
+  layout->set_width(-1);
+  layout->set_text(shown);
+  int full = 0;
+  int h = 0;
+  layout->get_pixel_size(full, h);
+  if (full <= text_w || shown.find(',') == std::string::npos) return shown;
+  std::string out;
+  std::string line;
+  std::size_t i = 0;
+  while (i < shown.size()) {
+    const std::size_t comma = shown.find(',', i);
+    std::string piece;
+    if (comma == std::string::npos) {
+      piece = shown.substr(i);
+      i = shown.size();
+    } else {
+      piece = shown.substr(i, comma + 1 - i);
+      i = comma + 1;
+    }
+    const std::string trial = line.empty() ? piece : line + piece;
+    layout->set_text(trial);
+    int tw = 0;
+    layout->get_pixel_size(tw, h);
+    if (!line.empty() && tw > text_w) {
+      if (!out.empty()) out.push_back('\n');
+      out += line;
+      line = piece;
+    } else {
+      line = std::move(trial);
+    }
+  }
+  if (!line.empty()) {
+    if (!out.empty()) out.push_back('\n');
+    out += line;
+  }
+  return out;
+}
+
 int px(const Glib::RefPtr<Pango::Layout>& layout, const std::string& text) {
   layout->set_text(text.empty() ? " " : text);
   int w = 0;
@@ -228,7 +269,7 @@ TapeView::TapeView() {
   add(scroll_);
   set_size_request(160, 80);
   mono_ = Pango::FontDescription("DejaVu Sans Mono");
-  mono_.set_size(11 * PANGO_SCALE);
+  mono_.set_size(8 * PANGO_SCALE);
   head_font_ = Pango::FontDescription("DejaVu Sans");
   head_font_.set_size(9 * PANGO_SCALE);
   head_font_.set_weight(Pango::WEIGHT_BOLD);
@@ -331,22 +372,25 @@ void TapeView::layout_rows(int width) {
     std::string shown;
     if (!line.error.empty()) shown = line.error;
     else if (line.kind == LineKind::Comment) shown.clear();
-    else if (line.result.ok() && settings_ && settings_->faceplate == 2) {
-      shown = format_programmer(line.result, settings_->prog_base, settings_->word_bits, settings_->word_signed,
-                                grouping);
-    } else if (line.result.ok()) {
+    else if (line.result.ok()) {
+      // The paper keeps the exact value. Programmer base and word size are
+      // applied on the LCD and the base rows, not by rewriting the tape.
       shown = line.result.format(fraction, digits);
       if (grouping) shown = group_digits(shown);
     }
+    // Stay clear of the red margin and the pane edge.
+    const int result_budget = std::max(80, width - 72);
+    if (shown.find(',') != std::string::npos) shown = wrap_grouped(layout_, shown, result_budget);
     row.result_text = shown;
     split_result(shown, row.result_head, row.result_tail, row.numeric, row.negative);
     layout_->set_width(-1);
     const int full_w = px(layout_, shown.empty() ? " " : shown);
-    row.wrapped = !shown.empty() && full_w > text_w;
+    row.wrapped = shown.find('\n') != std::string::npos || (!shown.empty() && full_w > text_w);
     int wrapped_h = eh;
     if (row.wrapped) {
-      layout_->set_width(text_w * PANGO_SCALE);
-      layout_->set_wrap(Pango::WRAP_WORD_CHAR);
+      const bool grouped = shown.find('\n') != std::string::npos;
+      layout_->set_width(grouped ? -1 : text_w * PANGO_SCALE);
+      layout_->set_wrap(grouped ? Pango::WRAP_WORD : Pango::WRAP_WORD_CHAR);
       layout_->set_alignment(Pango::ALIGN_RIGHT);
       layout_->set_text(shown);
       int ww = 0;
@@ -408,9 +452,16 @@ void TapeView::layout_rows(int width) {
     layout_->set_width(-1);
     if (row.numeric && line.error.empty()) {
       const int hw = px(layout_, row.result_head);
-      row.res_x = col - hw;
+      const int tw = px(layout_, row.result_tail.empty() ? " " : row.result_tail);
+      double x = col - hw;
+      // Keep the decimal column when it fits. A long integer otherwise stays
+      // on the paper instead of sliding off the left edge.
+      if (x < 44.0 || x + hw + tw > width - 12.0) {
+        x = std::max(44.0, width - 12.0 - (hw + tw));
+      }
+      row.res_x = x;
       row.res_y = row.expr_y + row.expr_h + 1;
-      row.res_w = hw + px(layout_, row.result_tail);
+      row.res_w = hw + tw;
     } else if (!row.result_text.empty()) {
       const int rw = px(layout_, row.result_text);
       row.res_w = std::min(rw, text_w);
@@ -537,11 +588,16 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
       if (!line.error.empty()) cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
       else if (row.negative) cr->set_source_rgb(ink.neg_r, ink.neg_g, ink.neg_b);
       else cr->set_source_rgb(ink.num_r, ink.num_g, ink.num_b);
-      layout_->set_width(std::max(40, width - 56) * PANGO_SCALE);
-      layout_->set_wrap(Pango::WRAP_WORD_CHAR);
+      const bool grouped = row.result_text.find('\n') != std::string::npos;
+      layout_->set_width(grouped ? -1 : std::max(40, width - 56) * PANGO_SCALE);
+      layout_->set_wrap(grouped ? Pango::WRAP_WORD : Pango::WRAP_WORD_CHAR);
       layout_->set_alignment(Pango::ALIGN_RIGHT);
       layout_->set_text(row.result_text);
-      cr->move_to(44, row.res_y);
+      int block_w = 0;
+      int block_h = 0;
+      layout_->get_pixel_size(block_w, block_h);
+      const double bx = std::max(44.0, width - 12.0 - block_w);
+      cr->move_to(bx, row.res_y);
       layout_->show_in_cairo_context(cr);
       layout_->set_width(-1);
       layout_->set_wrap(Pango::WRAP_WORD);

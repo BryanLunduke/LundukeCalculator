@@ -74,6 +74,8 @@ class MainWindow : public Gtk::Window {
   void set_prog_base(int base);
   void set_prog_width(int bits);
   void sync_tools();
+  Value active_result() const;
+  void stamp_line_mode(TapeLine& line);
   void wire();
   void load_session();
   void save_state();
@@ -138,6 +140,8 @@ class MainWindow : public Gtk::Window {
   bool updating_ = false;
   int editing_ = -1;
   std::string edit_original_;
+  int edit_base_ = 10;
+  bool edit_programmer_ = false;
   Value preview_;
   Value memory_ = Value::rational(0);
   bool memory_set_ = false;

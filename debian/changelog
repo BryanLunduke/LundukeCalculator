@@ -1,3 +1,16 @@
+lunduke-calculator (1.2.0-5) unstable; urgency=medium
+
+  * Keep a full 20-digit result on the LCD, including the degree sign and
+    the ellipsis, and show the live result while typing. The cursor blinks
+    only while the entry is focused.
+  * Programmer base and word size change the readout only. Lines keep the
+    base they were entered in, and Basic shows those values again.
+  * Large degree arguments reduce exactly. Very small rationals use
+    scientific notation, and a rounded power of ten keeps the right number
+    of digits.
+
+ -- LCOS <lcos@lunduke.com>  Tue, 15 Dec 2026 12:00:00 +0000
+
 lunduke-calculator (1.2.0-4) unstable; urgency=medium
 
   * Replace the main display with a dot-matrix LCD. The entry and the
