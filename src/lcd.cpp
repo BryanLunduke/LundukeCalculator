@@ -100,10 +100,13 @@ void draw_block(const Cairo::RefPtr<Cairo::Context>& cr, int x, int y, int scale
   cr->fill();
 }
 
-Glib::ustring fit_result(const Glib::ustring& text, int scale, int pitch, int width, int& used_scale) {
+Glib::ustring fit_result(const Glib::ustring& text, int scale, int min_scale, int pitch, int width,
+                          int& used_scale) {
   used_scale = scale;
+  if (min_scale < 1) min_scale = 1;
+  if (used_scale < min_scale) used_scale = min_scale;
   const int limit = std::max(kAdvance * pitch, width - pitch * 4);
-  while (used_scale > 1 && text_px(static_cast<int>(codes_of(text).size()), used_scale, pitch) > limit) {
+  while (used_scale > min_scale && text_px(static_cast<int>(codes_of(text).size()), used_scale, pitch) > limit) {
     --used_scale;
   }
   std::vector<unsigned> codes = codes_of(text);
@@ -117,11 +120,6 @@ Glib::ustring fit_result(const Glib::ustring& text, int scale, int pitch, int wi
     out.erase(out.size() - 1, 1);
   }
   return out + "..";
-}
-
-Rgb mix(const Gdk::RGBA& color, double toward_black) {
-  const double k = 1.0 - toward_black;
-  return Rgb{color.get_red() * k, color.get_green() * k, color.get_blue() * k};
 }
 
 }  // namespace
@@ -141,7 +139,8 @@ LcdView::~LcdView() {
 void LcdView::set_compact(bool on) {
   if (compact_ == on) return;
   compact_ = on;
-  set_size_request(-1, on ? 58 : 108);
+  set_vexpand(!on);
+  set_size_request(-1, on ? 64 : 120);
   queue_draw();
 }
 
@@ -189,13 +188,14 @@ void LcdView::set_cursor(int cursor) {
 
 void LcdView::show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
                          const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
-                         bool focused) {
+                         bool focused, bool settled) {
   note_activity(entry, cursor);
   entry_ = entry;
   cursor_ = std::max(0, cursor);
   if (cursor_ > static_cast<int>(entry_.size())) cursor_ = static_cast<int>(entry_.size());
   result_ = result;
   error_ = error;
+  settled_ = settled;
   angle_ = angle;
   base_ = base;
   width_ = width;
@@ -213,33 +213,45 @@ bool LcdView::on_blink() {
   return true;
 }
 
+void round_rect(const Cairo::RefPtr<Cairo::Context>& cr, double x, double y, double w, double h, double r) {
+  if (r < 1) r = 1;
+  if (r * 2 > w) r = w / 2;
+  if (r * 2 > h) r = h / 2;
+  cr->begin_new_path();
+  cr->arc(x + w - r, y + r, r, -G_PI_2, 0);
+  cr->arc(x + w - r, y + h - r, r, 0, G_PI_2);
+  cr->arc(x + r, y + h - r, r, G_PI_2, G_PI);
+  cr->arc(x + r, y + r, r, G_PI, 3 * G_PI_2);
+  cr->close_path();
+}
+
 bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   const int w = std::max(1, get_allocated_width());
   const int h = std::max(1, get_allocated_height());
   get_style_context()->render_background(cr, 0, 0, w, h);
 
-  const Gdk::RGBA theme = get_style_context()->get_background_color(get_style_context()->get_state());
-  const Rgb hi = mix(theme, -0.18);
-  const Rgb lo = mix(theme, 0.28);
-  cr->set_source_rgb(lo.r, lo.g, lo.b);
-  cr->rectangle(0, 0, w, kBezel);
-  cr->rectangle(0, 0, kBezel, h);
-  cr->fill();
-  cr->set_source_rgb(std::min(1.0, hi.r), std::min(1.0, hi.g), std::min(1.0, hi.b));
-  cr->rectangle(0, h - kBezel, w, kBezel);
-  cr->rectangle(w - kBezel, 0, kBezel, h);
+  constexpr double kRadius = 6;
+  round_rect(cr, 0.5, 0.5, w - 1, h - 1, kRadius);
+  cr->set_source_rgb(0x3A / 255.0, 0x44 / 255.0, 0x50 / 255.0);
   cr->fill();
 
-  const int x0 = kBezel;
-  const int y0 = kBezel;
-  const int gw = std::max(1, w - kBezel * 2);
-  const int gh = std::max(1, h - kBezel * 2);
+  const double inset = 2.5;
+  const int x0 = static_cast<int>(inset + 1);
+  const int y0 = static_cast<int>(inset + 1);
+  const int gw = std::max(1, w - x0 * 2);
+  const int gh = std::max(1, h - y0 * 2);
+  round_rect(cr, x0, y0, gw, gh, kRadius - 2);
   cr->set_source_rgb(kGlass.r, kGlass.g, kGlass.b);
-  cr->rectangle(x0, y0, gw, gh);
-  cr->fill();
-  cr->set_source_rgb(kShade.r, kShade.g, kShade.b);
+  cr->fill_preserve();
+  cr->clip();
+
+  cr->set_source_rgba(kShade.r, kShade.g, kShade.b, 0.85);
   cr->rectangle(x0, y0, gw, 2);
   cr->rectangle(x0, y0, 2, gh);
+  cr->fill();
+  cr->set_source_rgba(0xE4 / 255.0, 0xEB / 255.0, 0xD4 / 255.0, 0.55);
+  cr->rectangle(x0, y0 + gh - 2, gw, 2);
+  cr->rectangle(x0 + gw - 2, y0, 2, gh);
   cr->fill();
 
   const int pitch = compact_ ? 1 : 2;
@@ -255,69 +267,77 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   const int inner_l = x0 + pad;
   const int inner_r = x0 + gw - pad;
   const int inner_w = std::max(kAdvance * pitch, inner_r - inner_l);
-  int y = y0 + pad;
 
-  auto line = [&](const Glib::ustring& text, int scale, bool right, bool with_cursor) {
+  auto paint = [&](const Glib::ustring& text, int scale, int y, bool right, bool with_cursor, int cursor_at) {
     int used = scale;
     Glib::ustring shown = text;
-    if (!with_cursor) {
-      shown = fit_result(text, scale, pitch, inner_w, used);
-    } else {
-      used = scale;
-    }
+    if (!with_cursor) shown = fit_result(text, scale, scale, pitch, inner_w, used);
     const int step = kAdvance * used * pitch;
-    const int glyphs = static_cast<int>(codes_of(shown).size()) + (with_cursor ? 1 : 0);
+    const std::vector<unsigned> codes = codes_of(shown);
+    const int glyphs = static_cast<int>(codes.size()) + (with_cursor ? 1 : 0);
     const int ink = text_px(std::max(1, glyphs), used, pitch);
     int origin = right ? inner_r - ink - pitch : inner_l;
     if (origin < inner_l) origin = inner_l;
-
+    int scroll = 0;
+    if (with_cursor) {
+      const int cursor_x = std::max(0, cursor_at) * step;
+      const int limit = std::max(0, inner_w - step);
+      if (cursor_x > limit) scroll = cursor_x - limit;
+    }
     cr->save();
     cr->rectangle(inner_l, y, inner_w, kRows * used * pitch);
     cr->clip();
-
-    int scroll = 0;
-    if (with_cursor) {
-      const int cursor_x = cursor_ * step;
-      const int limit = inner_w - step;
-      if (cursor_x - scroll > limit) scroll = cursor_x - std::max(0, limit);
-      if (cursor_x < scroll) scroll = cursor_x;
-    }
-    const std::vector<unsigned> codes = codes_of(shown);
     int pen = origin - scroll;
-    for (int i = 0; i <= static_cast<int>(codes.size()); ++i) {
-      if (with_cursor && i == cursor_) {
+    const int last = static_cast<int>(codes.size());
+    for (int i = 0; i <= last; ++i) {
+      if (with_cursor && i == cursor_at) {
         if (blink_on_ || !focused_ || idle_) draw_block(cr, pen, y, used, pitch);
         pen += step;
       }
-      if (i < static_cast<int>(codes.size())) {
+      if (i < last) {
         draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch);
         pen += step;
       }
     }
     cr->restore();
-    y += kRows * used * pitch + pitch * 2;
-    (void)glyphs;
+    return used;
   };
 
   Glib::ustring ann = angle_.empty() ? Glib::ustring("DEG") : angle_;
   if (!base_.empty()) ann += "  " + base_;
   if (!width_.empty()) ann += "  " + width_;
-  line(ann, 1, false, false);
+  const int ann_h = kRows * pitch;
+  paint(ann, 1, y0 + pad, false, false, -1);
 
-  int result_scale = compact_ ? 2 : 3;
-  int entry_scale = std::max(1, result_scale - 1);
-  const int budget = gh - pad * 2;
-  while (result_scale > 1) {
-    entry_scale = std::max(1, result_scale - 1);
-    const int need = kRows * pitch + pitch * 2 + kRows * result_scale * pitch + pitch * 2 +
-                     kRows * entry_scale * pitch;
-    if (need <= budget) break;
-    --result_scale;
+  int big_scale = compact_ ? 2 : 3;
+  const int floor = y0 + pad + ann_h + pitch * 2;
+  if (settled_) {
+    while (big_scale > 1) {
+      const int small_h = kRows * std::max(1, big_scale - 1) * pitch;
+      const int need = small_h + pitch * 2 + kRows * big_scale * pitch;
+      if (y0 + gh - pad - need >= floor) break;
+      --big_scale;
+    }
   }
-  entry_scale = std::max(1, result_scale - 1);
-  const Glib::ustring shown_result = result_.empty() && entry_.empty() && !error_ ? Glib::ustring("0") : result_;
-  line(shown_result, result_scale, true, false);
-  line(entry_, entry_scale, false, true);
+  const int big_h = kRows * big_scale * pitch;
+  const int y_big = y0 + gh - pad - big_h;
+  if (settled_) {
+    int used_big = big_scale;
+    const int min_big = std::max(1, big_scale - 1);
+    const Glib::ustring big = fit_result(result_, big_scale, min_big, pitch, inner_w, used_big);
+    const int y_fit = y0 + gh - pad - kRows * used_big * pitch;
+    const int small_scale = std::max(1, used_big - 1);
+    int used_small = small_scale;
+    const Glib::ustring small = fit_result(entry_, small_scale, small_scale, pitch, inner_w, used_small);
+    const int y_small = y_fit - pitch * 2 - kRows * used_small * pitch;
+    paint(small, used_small, y_small, true, false, -1);
+    paint(big, used_big, y_fit, true, false, -1);
+  } else {
+    const bool blank = entry_.empty();
+    const Glib::ustring big = blank ? Glib::ustring("0") : entry_;
+    const int cursor_at = blank ? 1 : cursor_;
+    paint(big, big_scale, y_big, true, true, cursor_at);
+  }
   return true;
 }
 
