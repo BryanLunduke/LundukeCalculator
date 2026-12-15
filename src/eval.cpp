@@ -1538,21 +1538,75 @@ bool exp_arg_too_big(const Value& a) {
   return false;
 }
 
+// Bring a degree measure into [0, 360) with exact integer arithmetic.
+mpq_class reduce_degrees(mpq_class q) {
+  q.canonicalize();
+  mpq_class turns = q / 360;
+  mpz_class turns_floor;
+  mpz_fdiv_q(turns_floor.get_mpz_t(), turns.get_num_mpz_t(), turns.get_den_mpz_t());
+  q -= mpq_class(turns_floor) * 360;
+  q.canonicalize();
+  if (q < 0) {
+    q += 360;
+    q.canonicalize();
+  }
+  return q;
+}
+
+// Radian argument reduction needs the angle's magnitude plus a guard, or
+// sin of a huge radian value is just the low bits that survived rounding.
+mpfr_prec_t trig_prec(const Value& arg, int digits) {
+  const mpfr_prec_t prec = prec_for(digits);
+  if (arg.is_rational()) {
+    // The rational is exact. Keep enough bits for its magnitude plus a guard
+    // so argument reduction sees the low bits.
+    long extra = 64;
+    const long nb = static_cast<long>(mpz_sizeinbase(arg.q().get_num_mpz_t(), 2));
+    const long db = static_cast<long>(mpz_sizeinbase(arg.q().get_den_mpz_t(), 2));
+    extra += std::max(nb, db);
+    if (extra > 200000) extra = 200000;
+    return prec + static_cast<mpfr_prec_t>(extra);
+  }
+  if (arg.is_real() && arg.real_ptr()) {
+    // A real already carries its own precision. Raising past that invents
+    // bits and breaks sin(pi) / tan(pi/2) cancellation.
+    const long e = mpfr_number_p(arg.real_ptr()) ? static_cast<long>(mpfr_get_exp(arg.real_ptr())) : 0;
+    const mpfr_prec_t have = mpfr_get_prec(arg.real_ptr());
+    mpfr_prec_t want = std::max(prec, have);
+    if (e > static_cast<long>(have)) {
+      long extra = e - static_cast<long>(have) + 64;
+      if (extra > 200000) extra = 200000;
+      want += static_cast<mpfr_prec_t>(extra);
+    }
+    return want;
+  }
+  return prec;
+}
+
 Value trig(const std::string& name, const Value& arg, const Options& opt) {
   if (!arg.ok()) return arg;
   if (!arg.dimensionless() || arg.is_date || arg.is_percent) {
     return Value::error(name + " wants a plain number");
   }
+  Value work = arg;
   if (opt.degrees && arg.is_rational()) {
+    work = Value::rational(reduce_degrees(arg.q()));
+  }
+  if (opt.degrees && work.is_rational()) {
     mpq_class exact;
     ExactKind kind = ExactKind::No;
-    if (name == "sin") kind = sin_exact(arg.q(), exact);
-    else if (name == "cos") kind = cos_exact(arg.q(), exact);
-    else if (name == "tan") kind = tan_exact(arg.q(), exact);
+    if (name == "sin") kind = sin_exact(work.q(), exact);
+    else if (name == "cos") kind = cos_exact(work.q(), exact);
+    else if (name == "tan") kind = tan_exact(work.q(), exact);
     if (kind == ExactKind::Undef) return Value::error("Tangent is undefined there");
     if (kind == ExactKind::Yes) return Value::rational(exact);
   }
-  auto real = as_real(arg, opt.digits);
+  // Degrees are reduced first, so display precision is enough. Radians keep
+  // extra bits equal to the argument's magnitude.
+  const mpfr_prec_t prec = opt.degrees ? prec_for(opt.digits) : trig_prec(work, opt.digits);
+  auto real = std::make_unique<RealBuf>(prec);
+  if (work.is_rational()) mpfr_set_q(real->x, work.q().get_mpq_t(), MPFR_RNDN);
+  else if (work.is_real() && work.real_ptr()) mpfr_set(real->x, work.real_ptr(), MPFR_RNDN);
   if (opt.degrees) {
     mpfr_t pi;
     mpfr_init2(pi, mpfr_get_prec(real->x));
@@ -1563,11 +1617,8 @@ Value trig(const std::string& name, const Value& arg, const Options& opt) {
   }
   // Keep the radian argument so a tiny true result (sin of a tiny angle)
   // is not wiped out, while sin(pi) noise is.
-  auto arg_real = as_real(arg, opt.digits);
-  if (opt.degrees) {
-    // arg_real is still degrees; compare against the converted angle.
-    mpfr_set(arg_real->x, real->x, MPFR_RNDN);
-  }
+  auto arg_real = std::make_unique<RealBuf>(prec);
+  mpfr_set(arg_real->x, real->x, MPFR_RNDN);
   if (name == "sin") mpfr_sin(real->x, real->x, MPFR_RNDN);
   else if (name == "cos") mpfr_cos(real->x, real->x, MPFR_RNDN);
   else {

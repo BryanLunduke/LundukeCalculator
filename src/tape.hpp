@@ -14,6 +14,10 @@ enum class LineKind { Expr, Heading, Comment, Blank };
 
 struct TapeLine {
   std::string input;
+  // Base this line was entered in. A later change of the programmer base or
+  // word size does not re-parse it. The word mask is a display concern.
+  int input_base = 10;
+  bool programmer = false;
   Value result;
   std::string error;
   int error_begin = -1;

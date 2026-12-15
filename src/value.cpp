@@ -73,6 +73,41 @@ struct DecOut {
   bool exact = true;
 };
 
+// Scientific form shared with format_real, without padding the mantissa with zeros.
+std::string compact_scientific(mpfr_srcptr x, int digits) {
+  std::string s = format_real(x, digits);
+  const auto epos = s.find('e');
+  if (epos == std::string::npos) return s;
+  std::string man = s.substr(0, epos);
+  const std::string exp = s.substr(epos);
+  const auto dot = man.find('.');
+  if (dot != std::string::npos) {
+    while (man.size() > dot + 1 && man.back() == '0') man.pop_back();
+    if (!man.empty() && man.back() == '.') man.pop_back();
+  }
+  return man + exp;
+}
+
+int significant_digits(const std::string& ip, const std::string& frac) {
+  int n = 0;
+  bool saw = false;
+  for (char c : ip) {
+    if (c != '0') saw = true;
+    if (saw) ++n;
+  }
+  if (!saw) {
+    for (char c : frac) {
+      if (!saw) {
+        if (c == '0') continue;
+        saw = true;
+      }
+      if (saw) ++n;
+    }
+    return n;
+  }
+  return n + static_cast<int>(frac.size());
+}
+
 DecOut format_decimal(const mpq_class& q_in, int sig) {
   DecOut out;
   if (sig < 1) {
@@ -97,14 +132,23 @@ DecOut format_decimal(const mpq_class& q_in, int sig) {
     return out;
   }
 
-  if (ip != 0 && static_cast<int>(ip_s.size()) > sig) {
+  auto as_scientific = [&]() {
     const int bits = sig * 4 + 128;
     mpfr_t tmp;
     mpfr_init2(tmp, bits);
     mpfr_set_q(tmp, q_in.get_mpq_t(), MPFR_RNDN);
-    out.text = format_real(tmp, sig);
+    out.text = compact_scientific(tmp, sig);
     out.exact = false;
     mpfr_clear(tmp);
+  };
+  // Fixed point only inside the 20-digit window. Smaller values use scientific
+  // notation, the same shape as format_real, instead of a run of zeros.
+  if (q < mpq_class(1, 1000000)) {
+    as_scientific();
+    return out;
+  }
+  if (ip != 0 && static_cast<int>(ip_s.size()) > sig) {
+    as_scientific();
     return out;
   }
 
@@ -112,7 +156,8 @@ DecOut format_decimal(const mpq_class& q_in, int sig) {
   int sig_count = (ip != 0) ? static_cast<int>(ip_s.size()) : 0;
   bool saw = ip != 0;
   int round_digit = -1;
-  const int kHardCap = sig + 100000;
+  // At most a handful of leading zeros: anything smaller already went scientific.
+  const int kHardCap = sig + 8;
   int guard = 0;
   while (rem != 0 && guard < kHardCap) {
     ++guard;
@@ -145,7 +190,20 @@ DecOut format_decimal(const mpq_class& q_in, int sig) {
   if (!out.exact && round_digit >= 5) {
     round_up_digits(ip_s, frac);
   }
-  if (out.exact) {
+  // A carry that creates an extra integer digit leaves fractional zeros.
+  // Keep exactly `sig` significant digits and do not pretend there are more.
+  bool normalized = false;
+  if (!out.exact && significant_digits(ip_s, frac) > sig) {
+    while (!frac.empty() && frac.back() == '0' && significant_digits(ip_s, frac) > sig) {
+      frac.pop_back();
+    }
+    if (significant_digits(ip_s, frac) > sig) {
+      as_scientific();
+      return out;
+    }
+    normalized = true;
+  }
+  if (out.exact && !normalized) {
     while (!frac.empty() && frac.back() == '0') {
       frac.pop_back();
     }
@@ -156,7 +214,7 @@ DecOut format_decimal(const mpq_class& q_in, int sig) {
     text += ".";
     text += frac;
   }
-  if (!out.exact) {
+  if (!out.exact && !normalized) {
     text += "…";
   }
   if (neg && text != "0") {

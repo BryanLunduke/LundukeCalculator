@@ -19,8 +19,8 @@ struct Settings {
   int height = 600;
   int paned = 320;
   int paned_basic = 320;
-  int paned_sci = 280;
-  int paned_prog = 220;
+  int paned_sci = 360;
+  int paned_prog = 280;
   bool show_bits = false;
   int word_bits = 64;
   bool word_signed = false;

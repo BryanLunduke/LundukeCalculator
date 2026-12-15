@@ -58,6 +58,20 @@ CalcResult CalcWorker::run(const CalcRequest& request) {
   const int stamp = option_stamp(opt);
   bool fresh = cached_doc_ != request.doc || cached_.lines.size() != request.inputs.size() ||
                cached_stamp_ != stamp || request.edited == -1;
+  auto apply_modes = [&](Tape& tape) {
+    for (std::size_t i = 0; i < tape.lines.size(); ++i) {
+      int base = 10;
+      bool programmer = false;
+      if (i < request.input_bases.size()) base = request.input_bases[i];
+      if (i < request.programmer_lines.size()) programmer = request.programmer_lines[i] != 0;
+      TapeLine& line = tape.lines[i];
+      if (line.input_base != base || line.programmer != programmer) {
+        line.input_base = base;
+        line.programmer = programmer;
+        line.analyzed = false;
+      }
+    }
+  };
   if (!fresh) {
     int changes = 0;
     for (std::size_t i = 0; i < request.inputs.size(); ++i) {
@@ -71,9 +85,13 @@ CalcResult CalcWorker::run(const CalcRequest& request) {
   if (fresh) {
     cached_.clear();
     for (const std::string& line : request.inputs) cached_.add_line(line);
+    apply_modes(cached_);
     cached_.recalculate(engine, opt);
   } else if (request.edited >= 0) {
+    apply_modes(cached_);
     cached_.recalculate_from(engine, opt, request.edited);
+  } else {
+    apply_modes(cached_);
   }
   cached_doc_ = request.doc;
   cached_stamp_ = stamp;

@@ -9,6 +9,7 @@
 #include <sigc++/connection.h>
 
 #include <cstdint>
+#include <vector>
 
 namespace lc {
 
@@ -31,10 +32,14 @@ class LcdView : public Gtk::DrawingArea {
   bool on_blink();
   void note_activity(const Glib::ustring& entry, int cursor);
   void describe();
+  void ensure_blink();
+  void cache_codes();
 
   Glib::ustring entry_;
+  std::vector<unsigned> entry_codes_;
   int cursor_ = 0;
   Glib::ustring result_;
+  std::vector<unsigned> result_codes_;
   bool error_ = false;
   bool settled_ = false;
   Glib::ustring angle_ = "DEG";
@@ -45,6 +50,11 @@ class LcdView : public Gtk::DrawingArea {
   bool idle_ = false;
   std::int64_t active_us_ = 0;
   sigc::connection blink_;
+  int cursor_x_ = 0;
+  int cursor_y_ = 0;
+  int cursor_w_ = 1;
+  int cursor_h_ = 1;
+  bool have_cursor_ = false;
 };
 
 }  // namespace lc
