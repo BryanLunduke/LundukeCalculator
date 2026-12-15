@@ -1,7 +1,7 @@
 Source: lunduke-calculator
 Section: math
 Priority: optional
-Maintainer: LCOS <lcos@lunduke.com>
+Maintainer: Lunduke Journal <bryan@lunduke.com>
 Build-Depends: debhelper-compat (= 13),
                meson (>= 0.56),
                ninja-build,

@@ -75,8 +75,8 @@ const char kCss[] =
 
 void load_icon() {
   const char* paths[] = {
-      "data/icons/hicolor/128x128/apps/org.lunduke.Calculator.png",
-      "/usr/share/icons/hicolor/128x128/apps/org.lunduke.Calculator.png",
+      "data/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png",
+      "/usr/share/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png",
   };
   for (const char* path : paths) {
     if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) continue;

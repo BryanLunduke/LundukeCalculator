@@ -1,14 +1,14 @@
 Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: lunduke-calculator
-Upstream-Contact: LCOS <lcos@lunduke.com>
+Upstream-Contact: Lunduke Journal <bryan@lunduke.com>
 Source: https://github.com/BryanLunduke/LundukeCalculator
 
 Files: *
-Copyright: 2026 LCOS <lcos@lunduke.com>
+Copyright: 2026 Lunduke Journal <bryan@lunduke.com>
 License: GPL-3.0-or-later
 
 Files: debian/*
-Copyright: 2026 LCOS <lcos@lunduke.com>
+Copyright: 2026 Lunduke Journal <bryan@lunduke.com>
 License: GPL-3.0-or-later
 
 License: GPL-3.0-or-later

@@ -3,7 +3,7 @@
 The desktop calculator for LCOS. It is a GTK 3 application with a paper
 tape, exact rational arithmetic, and three faceplates that share that tape.
 
-Version 1.2.0. License: GPL-3.0-or-later.
+Version 1.1.0. License: GPL-3.0-or-later.
 
 ## What it does
 
@@ -111,7 +111,7 @@ The binary is `build/lunduke-calculator`. Settings go in
 ./packaging/build-deb.sh
 ```
 
-That produces `lunduke-calculator_1.2.0-1_amd64.deb`.
+That produces `lunduke-calculator_1.1.0-1_amd64.deb`.
 
 ## Phrases and totals
 

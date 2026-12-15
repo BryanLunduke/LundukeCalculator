@@ -3,7 +3,7 @@
 project(
   'lunduke-calculator',
   'cpp',
-  version: '1.2.0',
+  version: '1.1.0',
   license: 'GPL-3.0-or-later',
   meson_version: '>=0.56.0',
   default_options: [
@@ -114,25 +114,23 @@ test(
 )
 
 install_data(
-  'data/org.lunduke.Calculator.desktop',
+  'data/org.lunduke.LundukeCalculator.desktop',
   install_dir: get_option('datadir') / 'applications',
 )
 install_data(
-  'data/org.lunduke.Calculator.metainfo.xml',
+  'data/org.lunduke.LundukeCalculator.metainfo.xml',
   install_dir: get_option('datadir') / 'metainfo',
 )
 install_data(
-  'data/icons/hicolor/scalable/apps/org.lunduke.Calculator.svg',
+  'data/icons/hicolor/scalable/apps/org.lunduke.LundukeCalculator.svg',
   install_dir: get_option('datadir') / 'icons/hicolor/scalable/apps',
 )
-install_data(
-  'data/icons/hicolor/48x48/apps/org.lunduke.Calculator.png',
-  install_dir: get_option('datadir') / 'icons/hicolor/48x48/apps',
-)
-install_data(
-  'data/icons/hicolor/128x128/apps/org.lunduke.Calculator.png',
-  install_dir: get_option('datadir') / 'icons/hicolor/128x128/apps',
-)
+foreach size : ['16', '22', '24', '32', '48', '64', '128', '256', '512']
+  install_data(
+    'data/icons/hicolor/@0@x@0@/apps/org.lunduke.LundukeCalculator.png'.format(size),
+    install_dir: get_option('datadir') / 'icons/hicolor/@0@x@0@/apps'.format(size),
+  )
+endforeach
 install_man('data/lunduke-calculator.1')
 install_data(
   'data/lunduke-calculator.xml',

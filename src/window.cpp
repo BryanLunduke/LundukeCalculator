@@ -1595,14 +1595,14 @@ void MainWindow::show_about() {
   dlg.set_transient_for(*this);
   dlg.set_program_name(LC_APP_NAME);
   dlg.set_version(LC_VERSION);
-  dlg.set_copyright("Copyright © 2026 LCOS");
+  dlg.set_copyright("Copyright © 2026 Lunduke Journal");
   dlg.set_comments("An exact desktop calculator for LCOS.\n"
                    "No network, no accounts, and no telemetry.");
   dlg.set_license_type(Gtk::LICENSE_GPL_3_0);
-  dlg.set_authors({"LCOS <lcos@lunduke.com>"});
+  dlg.set_authors({"Lunduke Journal <bryan@lunduke.com>"});
   std::vector<std::string> paths = {
-      "data/icons/hicolor/128x128/apps/org.lunduke.Calculator.png",
-      "/usr/share/icons/hicolor/128x128/apps/org.lunduke.Calculator.png",
+      "data/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png",
+      "/usr/share/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png",
   };
   char exe[4096];
   const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
@@ -1611,8 +1611,8 @@ void MainWindow::show_about() {
     std::string dir(exe);
     const auto slash = dir.rfind('/');
     if (slash != std::string::npos) dir.resize(slash);
-    paths.insert(paths.begin(), dir + "/../data/icons/hicolor/128x128/apps/org.lunduke.Calculator.png");
-    paths.insert(paths.begin(), dir + "/../../data/icons/hicolor/128x128/apps/org.lunduke.Calculator.png");
+    paths.insert(paths.begin(), dir + "/../data/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png");
+    paths.insert(paths.begin(), dir + "/../../data/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png");
   }
   for (const std::string& path : paths) {
     if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) continue;
@@ -1914,7 +1914,7 @@ void MainWindow::offer_column_paste(const std::vector<std::string>& numbers) {
 }
 
 void MainWindow::show_whats_new() {
-  Gtk::MessageDialog dlg(*this, "What's new in 1.2", false, Gtk::MESSAGE_INFO, Gtk::BUTTONS_CLOSE, true);
+  Gtk::MessageDialog dlg(*this, "What's new in 1.1", false, Gtk::MESSAGE_INFO, Gtk::BUTTONS_CLOSE, true);
   dlg.set_secondary_text(
       "Calculations run in the background and Esc or Stop cancels a long one.\n"
       "Editing a line recalculates only the lines that depend on it.\n"
