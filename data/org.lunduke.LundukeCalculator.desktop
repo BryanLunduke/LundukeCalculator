@@ -2,7 +2,7 @@
 Name=Lunduke Calculator
 Comment=Exact desktop calculator with a paper tape
 Exec=lunduke-calculator %f
-Icon=org.lunduke.Calculator
+Icon=org.lunduke.LundukeCalculator
 Terminal=false
 Type=Application
 Categories=Utility;Calculator;

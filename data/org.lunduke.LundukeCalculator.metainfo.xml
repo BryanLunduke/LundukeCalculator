@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>org.lunduke.Calculator</id>
+  <id>org.lunduke.LundukeCalculator</id>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <name>Lunduke Calculator</name>
@@ -10,7 +10,7 @@
     <p>Arithmetic stays exact when it can: one tenth plus two tenths is three tenths, and a named line can be edited later so only what depends on it recalculates.</p>
     <p>Version 1.2 adds a notebook of tapes, headings and totals, background calculation you can cancel, accounting-style results, and a programmer toolkit for floating-point bits.</p>
   </description>
-  <launchable type="desktop-id">org.lunduke.Calculator.desktop</launchable>
+  <launchable type="desktop-id">org.lunduke.LundukeCalculator.desktop</launchable>
   <provides>
     <binary>lunduke-calculator</binary>
   </provides>
