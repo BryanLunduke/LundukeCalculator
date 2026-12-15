@@ -3,6 +3,6 @@
 
 #pragma once
 
-#define LC_VERSION "1.2.0"
+#define LC_VERSION "1.1.0"
 #define LC_APP_ID "org.lunduke.LundukeCalculator"
 #define LC_APP_NAME "Lunduke Calculator"

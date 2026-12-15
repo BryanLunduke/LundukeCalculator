@@ -1914,7 +1914,7 @@ void MainWindow::offer_column_paste(const std::vector<std::string>& numbers) {
 }
 
 void MainWindow::show_whats_new() {
-  Gtk::MessageDialog dlg(*this, "What's new in 1.2", false, Gtk::MESSAGE_INFO, Gtk::BUTTONS_CLOSE, true);
+  Gtk::MessageDialog dlg(*this, "What's new in 1.1", false, Gtk::MESSAGE_INFO, Gtk::BUTTONS_CLOSE, true);
   dlg.set_secondary_text(
       "Calculations run in the background and Esc or Stop cancels a long one.\n"
       "Editing a line recalculates only the lines that depend on it.\n"

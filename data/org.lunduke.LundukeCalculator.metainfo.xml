@@ -8,13 +8,18 @@
   <description>
     <p>Lunduke Calculator is the desktop calculator for LCOS. It keeps an exact paper tape, understands units, dates, and percentages, and includes basic, scientific, and programmer faceplates.</p>
     <p>Arithmetic stays exact when it can: one tenth plus two tenths is three tenths, and a named line can be edited later so only what depends on it recalculates.</p>
-    <p>Version 1.2 adds a notebook of tapes, headings and totals, background calculation you can cancel, accounting-style results, and a programmer toolkit for floating-point bits.</p>
+    <p>The LCOS 1.1 release adds a notebook of tapes, headings and totals, background calculation you can cancel, accounting-style results, and a programmer toolkit for floating-point bits.</p>
   </description>
   <launchable type="desktop-id">org.lunduke.LundukeCalculator.desktop</launchable>
   <provides>
     <binary>lunduke-calculator</binary>
   </provides>
   <releases>
+    <release version="1.1.0-1" date="2026-12-15">
+      <description>
+        <p>The calculator ships as version 1.1.0 for LCOS 1.1 and includes everything from the earlier 1.2.0 builds. New Pocket LCD icon, and the application ID is now org.lunduke.LundukeCalculator.</p>
+      </description>
+    </release>
     <release version="1.2.0-6" date="2026-12-15">
       <description>
         <p>Programmer word size changes the readout only. The tape keeps the exact value. Large irrational angles reduce correctly, Esc stops a long trig chain, and rounded results copy back exactly.</p>

@@ -1,3 +1,21 @@
+lunduke-calculator (1.1.0-1) unstable; urgency=medium
+
+  * Reset the version for LCOS 1.1. The calculator now ships as 1.1.0, in
+    step with the other LCOS 1.1 apps (lunduke-video, lunduke-terminal,
+    lunduke-paint). Everything in the earlier 1.2.0-N entries below is
+    included. dpkg sorts 1.1.0-1 below the old 1.2.0-6, so a machine that
+    has a 1.2.0-N build installed needs a downgrade (or a new epoch) to
+    take this one.
+  * New Pocket LCD icon in every hicolor size plus scalable, and the
+    application ID is now org.lunduke.LundukeCalculator (desktop file,
+    AppStream id and icon name) to match the other Lunduke apps. The
+    .tape MIME type is unchanged.
+  * The maintainer and this entry's trailer follow the LCOS repo
+    convention, Lunduke Journal <bryan@lunduke.com>.
+  * The What's New dialog now says 1.1 and the README names the right deb.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Tue, 15 Dec 2026 11:50:20 -0600
+
 lunduke-calculator (1.2.0-6) unstable; urgency=medium
 
   * Programmer word size is a view. The tape, ans, and names keep the exact
