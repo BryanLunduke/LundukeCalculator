@@ -55,7 +55,7 @@
   </releases>
   <content_rating type="oars-1.1"/>
   <developer id="org.lunduke">
-    <name>LCOS</name>
+    <name>Lunduke Journal</name>
   </developer>
   <url type="homepage">https://github.com/BryanLunduke/LundukeCalculator</url>
 </component>
