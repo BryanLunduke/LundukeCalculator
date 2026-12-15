@@ -18,7 +18,6 @@ class LcdView : public Gtk::DrawingArea {
   LcdView();
   ~LcdView() override;
 
-  void set_compact(bool on);
   void set_focused(bool on);
   void set_cursor(int cursor);
   void show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
@@ -33,7 +32,6 @@ class LcdView : public Gtk::DrawingArea {
   void note_activity(const Glib::ustring& entry, int cursor);
   void describe();
 
-  bool compact_ = false;
   Glib::ustring entry_;
   int cursor_ = 0;
   Glib::ustring result_;

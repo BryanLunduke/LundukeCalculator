@@ -64,6 +64,7 @@ Value div_values(const Value& a, const Value& b, const Options& opt);
 Value pow_values(const Value& a, const Value& b, const Options& opt);
 
 WordView word_view(const Value& value, int bits, bool signed_mode);
+std::string format_programmer(const Value& value, int base, int bits, bool signed_mode, bool group);
 std::string literal_for_bits(const std::vector<int>& bits_lsb, int base, bool signed_mode);
 
 }  // namespace lc

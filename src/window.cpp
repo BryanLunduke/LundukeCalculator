@@ -109,11 +109,11 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   entry_.set_size_request(-1, 1);
   entry_.set_has_frame(false);
   lcd_.set_hexpand(true);
-  lcd_.set_vexpand(true);
+  lcd_.set_vexpand(false);
   display_.add(lcd_);
   display_.add_overlay(entry_);
   display_.set_hexpand(true);
-  display_.set_vexpand(true);
+  display_.set_vexpand(false);
 
   ensure_pad(0);
   if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_pad_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
@@ -123,9 +123,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   stack_.set_vhomogeneous(false);
 
   keypad_row_.pack_start(stack_, Gtk::PACK_EXPAND_WIDGET);
-  right_.pack_start(display_, Gtk::PACK_EXPAND_WIDGET);
-  right_.pack_start(keypad_row_, Gtk::PACK_SHRINK);
-  keypad_row_.set_valign(Gtk::ALIGN_START);
+  right_.pack_start(display_, Gtk::PACK_SHRINK);
+  right_.pack_start(keypad_row_, Gtk::PACK_EXPAND_WIDGET);
+  keypad_row_.set_vexpand(true);
+  keypad_row_.set_valign(Gtk::ALIGN_FILL);
   right_.set_hexpand(true);
 
   auto* first_page = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL));
@@ -770,7 +771,14 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
   if (editing_ < 0 && !tape().lines.empty()) {
     const TapeLine& line = tape().lines.back();
     const bool bad = !line.error.empty();
-    const std::string shown = bad ? line.error : (line.result.ok() ? line.result.format(settings_.fraction, settings_.digits) : "");
+    std::string shown;
+    if (bad) shown = line.error;
+    else if (line.result.ok() && settings_.faceplate == 2) {
+      shown = format_programmer(line.result, settings_.prog_base, settings_.word_bits, settings_.word_signed,
+                                settings_.group_digits);
+    } else if (line.result.ok()) {
+      shown = line.result.format(settings_.fraction, settings_.digits);
+    }
     if (bad || !shown.empty()) {
       lcd_.show_state(line.input, 0, shown, bad, angle, base, width, false, true);
       return;
@@ -1168,10 +1176,6 @@ void MainWindow::set_face(int face) {
   if (face == 2) ensure_programmer();
   settings_.faceplate = face;
   sync_mode_menu();
-  lcd_.set_compact(face == 2);
-  display_.set_vexpand(face != 2);
-  gtk_box_set_child_packing(right_.gobj(), GTK_WIDGET(display_.gobj()), face != 2, TRUE, 0, GTK_PACK_START);
-  gtk_box_set_child_packing(right_.gobj(), GTK_WIDGET(keypad_row_.gobj()), face == 2, TRUE, 0, GTK_PACK_START);
   fit_paned();
   stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
   if (face == 2 && prog_) {

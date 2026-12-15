@@ -3,6 +3,7 @@
 
 #include "tapeview.hpp"
 
+#include "eval.hpp"
 #include "parse.hpp"
 #include "text.hpp"
 #include "units.hpp"
@@ -330,15 +331,32 @@ void TapeView::layout_rows(int width) {
     std::string shown;
     if (!line.error.empty()) shown = line.error;
     else if (line.kind == LineKind::Comment) shown.clear();
-    else if (line.result.ok()) {
+    else if (line.result.ok() && settings_ && settings_->faceplate == 2) {
+      shown = format_programmer(line.result, settings_->prog_base, settings_->word_bits, settings_->word_signed,
+                                grouping);
+    } else if (line.result.ok()) {
       shown = line.result.format(fraction, digits);
       if (grouping) shown = group_digits(shown);
     }
     row.result_text = shown;
     split_result(shown, row.result_head, row.result_tail, row.numeric, row.negative);
     layout_->set_width(-1);
-    const int hw = row.numeric ? px(layout_, row.result_head) : px(layout_, shown);
-    const int tw = row.numeric ? px(layout_, row.result_tail.empty() ? " " : row.result_tail) : 0;
+    const int full_w = px(layout_, shown.empty() ? " " : shown);
+    row.wrapped = !shown.empty() && full_w > text_w;
+    int wrapped_h = eh;
+    if (row.wrapped) {
+      layout_->set_width(text_w * PANGO_SCALE);
+      layout_->set_wrap(Pango::WRAP_WORD_CHAR);
+      layout_->set_alignment(Pango::ALIGN_RIGHT);
+      layout_->set_text(shown);
+      int ww = 0;
+      layout_->get_pixel_size(ww, wrapped_h);
+      layout_->set_width(-1);
+      layout_->set_wrap(Pango::WRAP_WORD);
+      layout_->set_alignment(Pango::ALIGN_LEFT);
+    }
+    const int hw = row.wrapped ? text_w : (row.numeric ? px(layout_, row.result_head) : full_w);
+    const int tw = row.wrapped || !row.numeric ? 0 : px(layout_, row.result_tail.empty() ? " " : row.result_tail);
     max_head = std::max(max_head, hw);
     max_tail = std::max(max_tail, tw);
     row.y = y;
@@ -346,8 +364,8 @@ void TapeView::layout_rows(int width) {
     row.expr_y = y + 4;
     row.expr_w = ew;
     row.expr_h = eh;
-    row.res_h = eh;
-    row.h = 8 + eh + (shown.empty() ? 0 : eh) + 8;
+    row.res_h = row.wrapped ? wrapped_h : eh;
+    row.h = 8 + eh + (shown.empty() ? 0 : row.res_h) + 8;
     if (!line.suggestion.empty() && !line.error.empty()) {
       layout_->set_text("Did you mean " + line.suggestion + "?");
       int sw = 0;
@@ -515,7 +533,20 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
       }
       x += w;
     }
-    if (!line.error.empty()) {
+    if (row.wrapped && !row.result_text.empty()) {
+      if (!line.error.empty()) cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
+      else if (row.negative) cr->set_source_rgb(ink.neg_r, ink.neg_g, ink.neg_b);
+      else cr->set_source_rgb(ink.num_r, ink.num_g, ink.num_b);
+      layout_->set_width(std::max(40, width - 56) * PANGO_SCALE);
+      layout_->set_wrap(Pango::WRAP_WORD_CHAR);
+      layout_->set_alignment(Pango::ALIGN_RIGHT);
+      layout_->set_text(row.result_text);
+      cr->move_to(44, row.res_y);
+      layout_->show_in_cairo_context(cr);
+      layout_->set_width(-1);
+      layout_->set_wrap(Pango::WRAP_WORD);
+      layout_->set_alignment(Pango::ALIGN_LEFT);
+    } else if (!line.error.empty()) {
       cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
       layout_->set_text(line.error);
       cr->move_to(row.res_x, row.res_y);

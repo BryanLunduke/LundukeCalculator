@@ -2377,6 +2377,33 @@ WordView word_view(const Value& value, int bits, bool signed_mode) {
   return view;
 }
 
+std::string format_programmer(const Value& value, int base, int bits, bool signed_mode, bool group) {
+  if (!value.ok()) return value.error();
+  const WordView view = word_view(value, bits, signed_mode);
+  if (!view.ok) return value.format(false, 20);
+  auto trim0 = [](std::string text) {
+    std::size_t i = 0;
+    while (i + 1 < text.size() && text[i] == '0') ++i;
+    return text.substr(i);
+  };
+  if (base == 16) return trim0(view.hex);
+  if (base == 8) return trim0(view.oct);
+  if (base == 2) {
+    std::string raw;
+    for (char c : view.bin) {
+      if (c != ' ') raw.push_back(c);
+    }
+    raw = trim0(raw);
+    std::string out;
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+      if (i > 0 && (raw.size() - i) % 4 == 0) out.push_back(' ');
+      out.push_back(raw[i]);
+    }
+    return out;
+  }
+  return group ? group_digits(view.dec) : view.dec;
+}
+
 std::string literal_for_bits(const std::vector<int>& bits_lsb, int base, bool signed_mode) {
   const int bits = clamp_bits(static_cast<int>(bits_lsb.size()));
   mpz_class pattern = 0;

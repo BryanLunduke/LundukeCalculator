@@ -58,6 +58,7 @@ class TapeView : public Gtk::Frame {
     std::string result_tail;
     bool negative = false;
     bool numeric = false;
+    bool wrapped = false;
     std::vector<NumHit> nums;
   };
 

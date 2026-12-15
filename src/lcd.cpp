@@ -125,8 +125,10 @@ Glib::ustring fit_result(const Glib::ustring& text, int scale, int min_scale, in
 }  // namespace
 
 LcdView::LcdView() {
-  set_size_request(-1, 108);
+  // Annunciator, expression, and result, plus a slim bezel. Fixed in every mode.
+  set_size_request(-1, 106);
   set_hexpand(true);
+  set_vexpand(false);
   set_can_focus(false);
   active_us_ = g_get_monotonic_time();
   blink_ = Glib::signal_timeout().connect(sigc::mem_fun(*this, &LcdView::on_blink), 480);
@@ -134,14 +136,6 @@ LcdView::LcdView() {
 
 LcdView::~LcdView() {
   blink_.disconnect();
-}
-
-void LcdView::set_compact(bool on) {
-  if (compact_ == on) return;
-  compact_ = on;
-  set_vexpand(!on);
-  set_size_request(-1, on ? 64 : 120);
-  queue_draw();
 }
 
 void LcdView::note_activity(const Glib::ustring& entry, int cursor) {
@@ -254,7 +248,7 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   cr->rectangle(x0 + gw - 2, y0, 2, gh);
   cr->fill();
 
-  const int pitch = compact_ ? 1 : 2;
+  constexpr int pitch = 2;
   cr->set_source_rgb(kGrid.r, kGrid.g, kGrid.b);
   for (int y = y0; y < y0 + gh; y += pitch) {
     for (int x = x0; x < x0 + gw; x += pitch) {
@@ -309,7 +303,7 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   const int ann_h = kRows * pitch;
   paint(ann, 1, y0 + pad, false, false, -1);
 
-  int big_scale = compact_ ? 2 : 3;
+  int big_scale = 3;
   const int floor = y0 + pad + ann_h + pitch * 2;
   if (settled_) {
     while (big_scale > 1) {
