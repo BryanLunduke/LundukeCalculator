@@ -55,6 +55,16 @@ struct TapeDoc {
   Tape tape;
 };
 
+// The keypad and LCD stay a comfortable width. Extra window space is shared
+// around them instead of stretching every key.
+class FaceColumn : public Gtk::Box {
+ public:
+  FaceColumn();
+
+ protected:
+  void on_size_allocate(Gtk::Allocation& allocation) override;
+};
+
 class MainWindow : public Gtk::Window {
  public:
   MainWindow(gint64 started_us, bool self_test);
@@ -105,6 +115,9 @@ class MainWindow : public Gtk::Window {
   void push_lcd(const std::string& result, bool error, bool show_result);
   void sync_mode_menu();
   void set_face(int face);
+  void set_show_tape(bool on);
+  void apply_tape_visibility();
+  void sync_lcd_caret();
   void fit_paned();
   void relayout_bits();
   void update_programmer(const Value& value);
@@ -163,7 +176,7 @@ class MainWindow : public Gtk::Window {
   Gtk::Notebook notebook_;
   std::vector<Gtk::Box*> tape_pages_;
   TapeView tape_view_;
-  Gtk::Box right_{Gtk::ORIENTATION_VERTICAL};
+  FaceColumn right_;
   Gtk::Overlay display_;
   LcdView lcd_;
   bool entry_truncated_ = false;
@@ -198,6 +211,7 @@ class MainWindow : public Gtk::Window {
   Gtk::MenuItem* mi_fields_ = nullptr;
   Gtk::CheckMenuItem* mi_fraction_ = nullptr;
   Gtk::CheckMenuItem* mi_degrees_ = nullptr;
+  Gtk::CheckMenuItem* mi_tape_ = nullptr;
   Gtk::MenuItem* mi_stop_ = nullptr;
   Gtk::Menu* view_menu_ = nullptr;
   Gtk::MenuItem* view_item_ = nullptr;

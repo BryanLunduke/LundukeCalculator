@@ -26,6 +26,8 @@ struct Settings {
   bool word_signed = false;
   int prog_base = 10;
   bool group_digits = true;
+  // Off until the user chooses View > Paper Tape. A missing key stays off.
+  bool show_tape = false;
   int dpi = 96;
   int em_px = 16;
   std::vector<std::string> recent;

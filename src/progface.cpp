@@ -62,8 +62,8 @@ void style_name(Gtk::Label& label) {
 }  // namespace
 
 ProgFace::ProgFace() : Gtk::Box(Gtk::ORIENTATION_VERTICAL, 2) {
-  set_margin_start(4);
-  set_margin_end(4);
+  set_margin_start(6);
+  set_margin_end(6);
   set_margin_top(2);
   build_bases();
   build_width();

@@ -19,9 +19,10 @@ namespace lc {
 
 namespace {
 
-constexpr int kCols = 5;
-constexpr int kRows = 7;
-constexpr int kBezel = 4;
+constexpr int kCols = kLcdCols;
+constexpr int kRows = kLcdRows;
+static_assert(kCols == 5, "LCD glyphs are 5 columns");
+static_assert(kRows == 7, "LCD glyphs are 7 rows");
 
 struct Rgb {
   double r;
@@ -109,6 +110,11 @@ void LcdView::cache_codes() {
 }
 
 void LcdView::ensure_blink() {
+  if (g_getenv("LUNDUKE_CALC_NOBLINK")) {
+    blink_on_ = true;
+    if (blink_.connected()) blink_.disconnect();
+    return;
+  }
   const bool want = focused_ && !settled_ && !idle_;
   if (want) {
     if (!blink_.connected()) {
@@ -164,9 +170,19 @@ void LcdView::set_cursor(int cursor) {
   queue_draw();
 }
 
+void LcdView::set_selection(int lo, int hi) {
+  if (lo > hi) std::swap(lo, hi);
+  if (lo < 0) lo = 0;
+  if (hi < 0) hi = 0;
+  if (lo == sel_lo_ && hi == sel_hi_) return;
+  sel_lo_ = lo;
+  sel_hi_ = hi;
+  queue_draw();
+}
+
 void LcdView::show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
                          const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
-                         bool focused, bool settled) {
+                         bool focused, bool settled, int sel_lo, int sel_hi) {
   const bool entry_changed = entry != entry_;
   const bool result_changed = result != result_;
   note_activity(entry, cursor);
@@ -175,6 +191,9 @@ void LcdView::show_state(const Glib::ustring& entry, int cursor, const Glib::ust
   if (entry_changed || result_changed) cache_codes();
   cursor_ = std::max(0, cursor);
   if (cursor_ > static_cast<int>(entry_codes_.size())) cursor_ = static_cast<int>(entry_codes_.size());
+  if (sel_lo > sel_hi) std::swap(sel_lo, sel_hi);
+  sel_lo_ = std::max(0, sel_lo);
+  sel_hi_ = std::max(0, sel_hi);
   error_ = error;
   settled_ = settled;
   angle_ = angle;
@@ -254,6 +273,8 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   cr->fill();
 
   constexpr int pitch = 2;
+  // Pixel font. Antialiasing would blur a 1-dot grid and the integer scale.
+  cr->set_antialias(Cairo::ANTIALIAS_NONE);
   cr->set_source_rgb(kGrid.r, kGrid.g, kGrid.b);
   const int grid_x0 = std::max(x0, static_cast<int>(clip_x1) - 1);
   const int grid_x1 = std::min(x0 + gw, static_cast<int>(clip_x2) + 1);
@@ -282,19 +303,34 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     const int used = fit.scale;
     const int step = kLcdAdvance * used * pitch;
     const std::vector<unsigned>& codes = fit.codes;
-    const int glyphs = static_cast<int>(codes.size()) + (with_cursor ? 1 : 0);
-    const int ink = lcd_text_px(std::max(1, glyphs), used, pitch);
-    int origin = right ? inner_r - ink - pitch : inner_l;
-    if (origin < inner_l) origin = inner_l;
+    // Last lit column, not the glyph cell. A "1" or a "." leaves the right
+    // column dark; counting that column (or a trailing space) as ink pushed
+    // the number left of the margin. The margin itself is one grid dot,
+    // snapped, so scale 1 and scale 3 share an edge and an odd window width
+    // cannot add a partial column.
+    const LcdAlign align = lcd_place(codes, used, pitch, x0, inner_l, inner_r, right, with_cursor,
+                                     cursor_at, pitch);
+    int origin = align.origin;
     int scroll = 0;
     if (with_cursor) {
-      const int cursor_x = std::max(0, cursor_at) * step;
-      const int limit = std::max(0, inner_w - step);
-      if (cursor_x > limit) scroll = cursor_x - limit;
+      const int at = std::max(0, cursor_at);
+      const int caret_px = (at * kLcdAdvance + kLcdCols) * used * pitch;
+      scroll = lcd_scroll(origin, caret_px, align.right);
     }
     cr->save();
     cr->rectangle(inner_l, y, inner_w, kRows * used * pitch);
     cr->clip();
+    if (with_cursor && sel_hi_ > sel_lo_) {
+      const int a = std::max(0, sel_lo_);
+      const int b = std::min(static_cast<int>(codes.size()), sel_hi_);
+      const int wpx = (b - a) * step - used * pitch;
+      if (b > a && wpx > 0) {
+        const int sx = origin - scroll + a * step;
+        cr->set_source_rgba(kInk.r, kInk.g, kInk.b, 0.16);
+        cr->rectangle(sx, y, wpx, kRows * used * pitch);
+        cr->fill();
+      }
+    }
     int pen = origin - scroll;
     const int last = static_cast<int>(codes.size());
     const int cell = used * pitch;

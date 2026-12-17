@@ -110,6 +110,7 @@ void Settings::load() {
     prog_base = 10;
   }
   group_digits = getb("group_digits", group_digits);
+  show_tape = getb("show_tape", false);
   dpi = clamp_int(geti("dpi", dpi), 36, 600);
   em_px = clamp_int(geti("em_px", em_px), 1, 256);
   recent.clear();
@@ -143,6 +144,7 @@ void Settings::save() const {
   file.set_boolean("general", "word_signed", word_signed);
   file.set_integer("general", "prog_base", prog_base);
   file.set_boolean("general", "group_digits", group_digits);
+  file.set_boolean("general", "show_tape", show_tape);
   file.set_integer("general", "dpi", dpi);
   file.set_integer("general", "em_px", em_px);
   for (int i = 0; i < 8; ++i) {

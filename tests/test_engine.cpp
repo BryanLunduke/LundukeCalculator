@@ -559,6 +559,70 @@ void test_lcd_font() {
   expect(ms < 5.0, "long fit stays linear, ms=" + std::to_string(ms));
 }
 
+void test_lcd_align() {
+  auto codes = [](const char* text) {
+    std::vector<unsigned> out;
+    for (const char* p = text; *p; ++p) out.push_back(static_cast<unsigned char>(*p));
+    return out;
+  };
+  expect(lc::lcd_glyph_right_col('0') == 4, "0 uses the right column");
+  expect(lc::lcd_glyph_right_col('8') == 4, "8 uses the right column");
+  expect(lc::lcd_glyph_right_col('1') == 3, "1 leaves the right column dark");
+  expect(lc::lcd_glyph_right_col('.') == 3, "decimal point leaves the right column dark");
+  expect(lc::lcd_glyph_right_col(' ') == -1, "space has no ink");
+  expect(lc::lcd_glyph_right_col('-') == 4, "minus is full width");
+  expect(lc::lcd_glyph_right_col(200) == 4, "unknown glyph box is full width");
+  expect(lc::lcd_ink_px(lc::lcd_ink_cols(codes("888"), false, -1), 3, 2) == lc::lcd_text_px(3, 3, 2),
+         "full-width digits keep the cell measure");
+  expect(lc::lcd_ink_cols(codes("1"), false, -1) + 1 == lc::lcd_ink_cols(codes("8"), false, -1),
+         "1 is one column narrower than 8");
+
+  const int grid = 3;
+  const int pitch = 2;
+  const int left = grid + pitch * 2;
+  const int edge = 400;
+  auto place = [&](const char* text, int scale, int at_edge, bool cursor, int cursor_at) {
+    return lc::lcd_place(codes(text), scale, pitch, grid, left, at_edge, true, cursor, cursor_at, pitch);
+  };
+  const lc::LcdAlign twenty = place("20", 3, edge, false, -1);
+  const lc::LcdAlign twenty_one = place("21", 3, edge, false, -1);
+  const lc::LcdAlign padded = place("21 ", 3, edge, false, -1);
+  const lc::LcdAlign decimal = place("2.", 3, edge, false, -1);
+  const lc::LcdAlign negative = place("-1", 1, edge, false, -1);
+  const lc::LcdAlign small = place("20", 1, edge, false, -1);
+  expect(twenty.right == twenty_one.right && twenty_one.right == padded.right && padded.right == decimal.right &&
+             decimal.right == negative.right && negative.right == small.right,
+         "expression and result share one right edge");
+  expect(twenty_one.origin == twenty.origin + 3 * pitch, "trailing 1 closes the empty column");
+  expect(padded.origin == twenty_one.origin && padded.ink_px == twenty_one.ink_px, "trailing space adds no gap");
+  expect(twenty_one.origin + twenty_one.ink_px == twenty_one.right, "lit pixels end on the margin");
+  expect((twenty.right - grid) % pitch == 0, "margin sits on the dot grid");
+  expect(twenty.right <= edge - pitch && edge - pitch - twenty.right < pitch, "snap keeps a whole dot of margin");
+  expect((twenty.origin - grid) % pitch == 0 && (small.origin - grid) % pitch == 0, "both scales start on a dot");
+
+  int previous = -1;
+  for (int width = 180; width < 220; ++width) {
+    const lc::LcdAlign run = place("21", 3, width, false, -1);
+    expect((run.right - grid) % pitch == 0, "every window width stays on the grid");
+    expect(run.origin + run.ink_px == run.right, "ink meets the margin");
+    if (previous >= 0) {
+      const int delta = run.right - previous;
+      expect(delta == 0 || delta == pitch, "a 1px wider window does not open a 1px gap");
+    }
+    previous = run.right;
+  }
+
+  const lc::LcdAlign caret_one = place("1", 3, edge, true, 1);
+  const lc::LcdAlign caret_eight = place("8", 3, edge, true, 1);
+  expect(caret_one.origin == caret_eight.origin && caret_one.ink_px == caret_eight.ink_px,
+         "the cursor block shares a right edge");
+  expect(lc::lcd_scroll(caret_one.origin, caret_one.ink_px, caret_one.right) == 0, "a short entry does not scroll");
+  const int caret_px = (40 * lc::kLcdAdvance + lc::kLcdCols) * 3 * pitch;
+  const int scroll = lc::lcd_scroll(left, caret_px, twenty.right);
+  expect(scroll == left + caret_px - twenty.right, "a long entry keeps the caret on the margin");
+  expect((twenty.right - (left + caret_px - scroll)) == 0, "scrolled caret still ends on the margin");
+}
+
 void test_display_rounding() {
   lc::Options two;
   two.digits = 2;
@@ -781,6 +845,7 @@ int main() {
   test_preview_and_bindings();
   test_release_12_impl(g_passed, g_failed);
   test_lcd_font();
+  test_lcd_align();
   test_display_rounding();
   test_large_trig();
   test_tape_keeps_entry_base();
