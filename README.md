@@ -7,7 +7,9 @@ Version 1.1.0. License: GPL-3.0-or-later.
 
 ## What it does
 
-* Every calculation is printed on a scrolling paper tape. Click a line to
+* Every calculation is kept on a paper tape. View > Paper Tape (Ctrl+T)
+  shows or hides it; a fresh launch leaves it hidden until you turn it on,
+  and that choice is remembered. Click a line to
   edit it and that line plus anything that depends on it recalculates.
   Drag a number left or right to scrub it; dependent lines follow.
   Click a result to copy it. The tape is saved as
@@ -33,7 +35,7 @@ Version 1.1.0. License: GPL-3.0-or-later.
   previous result.
 * Choose Basic, Scientific, or Programmer from the Mode menu (Ctrl+1,
   Ctrl+2, Ctrl+3). In Basic and Scientific that menu is only those three.
-  View sets Show Fractions and Degrees. A fresh install opens in Basic and
+  View sets Show Fractions, Degrees, and Paper Tape. A fresh install opens in Basic and
   the last mode is remembered. Programmer mode is a calculator: grouped
   hex, decimal, octal, and binary readouts (click a row, or the Mode menu,
   to set the input base), BYTE/WORD/DWORD/QWORD, and an optional bit grid.
@@ -46,7 +48,8 @@ Version 1.1.0. License: GPL-3.0-or-later.
   2^64). `not` needs a word size, so it asks you to switch to Programmer.
   In Programmer those three operations wrap inside the current word.
 * The display is a dot-matrix LCD. It shows the line you are typing and
-  the current result. History stays on the paper tape.
+  the current result, right-aligned to the last lit pixel. History stays
+  on the paper tape.
 * Lines that start with `#` are headings. `//` starts a comment, either
   on its own line or after an expression. `sum above`, `total`, and
   `average above` use the successful values since the last heading or
@@ -111,7 +114,7 @@ The binary is `build/lunduke-calculator`. Settings go in
 ./packaging/build-deb.sh
 ```
 
-That produces `lunduke-calculator_1.1.0-1_amd64.deb`.
+That produces `lunduke-calculator_1.1.0-2_amd64.deb`.
 
 ## Phrases and totals
 

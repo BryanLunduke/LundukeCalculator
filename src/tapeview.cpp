@@ -526,7 +526,7 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
     const TapeLine& line = tape_->lines[static_cast<std::size_t>(row.index)];
     if (line.kind == LineKind::Blank) continue;
     if (row.index == hover_ || row.index == editing_) {
-      cr->set_source_rgba(ink.fg_r, ink.fg_g, ink.fg_b, row.index == editing_ ? 0.10 : 0.05);
+      cr->set_source_rgba(ink.fg_r, ink.fg_g, ink.fg_b, row.index == editing_ ? 0.14 : 0.08);
       cr->rectangle(4, row.y, width - 8, row.h);
       cr->fill();
     }

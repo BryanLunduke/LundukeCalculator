@@ -96,7 +96,9 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     }
   }
   set_default_size(settings_.width, settings_.height);
-  set_size_request(640, 480);
+  // The face's own minimum is narrower than this. 480 is the fresh width
+  // with the tape hidden, so the window is allowed to sit there.
+  set_size_request(420, 480);
 
   build_menu_shell();
   if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_menu_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
@@ -114,6 +116,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   display_.add_overlay(entry_);
   display_.set_hexpand(true);
   display_.set_vexpand(false);
+  // Same inset as the keypad, so the glass lines up with the keys.
+  display_.set_margin_start(6);
+  display_.set_margin_end(6);
+  display_.set_margin_top(2);
 
   ensure_pad(0);
   if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_pad_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
@@ -206,6 +212,9 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
         open_tool(tool);
       }
     }
+    if (const char* tape = std::getenv("LUNDUKE_CALC_TAPE")) {
+      set_show_tape(tape[0] != '0');
+    }
     entry_.grab_focus();
     if (!reported_) {
       reported_ = true;
@@ -268,6 +277,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   }
   if (const char* typed = std::getenv("LUNDUKE_CALC_ENTRY")) {
     entry_.set_text(typed);
+  }
+  apply_tape_visibility();
+  if (std::getenv("LUNDUKE_CALC_SHOW")) {
+    std::cerr << "tape_visible=" << (settings_.show_tape ? "1" : "0") << "\n";
   }
   if (std::getenv("LUNDUKE_CALC_TIMING")) {
     std::cerr << "after_window_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
@@ -373,6 +386,15 @@ void MainWindow::build_menu() {
   });
   view_menu_->append(*mi_fraction_);
   view_menu_->append(*mi_degrees_);
+  view_menu_->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  mi_tape_ = Gtk::manage(new Gtk::CheckMenuItem("Paper _Tape", true));
+  mi_tape_->set_active(settings_.show_tape);
+  mi_tape_->signal_toggled().connect([this] {
+    if (updating_) return;
+    set_show_tape(mi_tape_->get_active());
+  });
+  mi_tape_->add_accelerator("activate", accel_, GDK_KEY_t, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
+  view_menu_->append(*mi_tape_);
   view_item_ = Gtk::manage(new Gtk::MenuItem("_View", true));
   view_item_->set_submenu(*view_menu_);
 
@@ -516,11 +538,11 @@ void MainWindow::wire() {
     return false;
   });
   entry_.signal_key_release_event().connect([this](GdkEventKey*) {
-    lcd_.set_cursor(entry_.get_position());
+    sync_lcd_caret();
     return false;
   });
   entry_.signal_button_release_event().connect([this](GdkEventButton*) {
-    lcd_.set_cursor(entry_.get_position());
+    sync_lcd_caret();
     return false;
   });
   g_signal_connect(entry_.gobj(), "paste-clipboard", G_CALLBACK(paste_thunk), this);
@@ -793,12 +815,19 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
   }
   const Glib::ustring angle = settings_.degrees ? "DEG" : "RAD";
   const Glib::ustring typed = entry_.get_text();
+  int sel_lo = 0;
+  int sel_hi = 0;
+  if (!entry_.get_selection_bounds(sel_lo, sel_hi)) {
+    sel_lo = 0;
+    sel_hi = 0;
+  }
+  if (sel_lo > sel_hi) std::swap(sel_lo, sel_hi);
   if (!trim_copy(typed).empty()) {
     // The entry stays the large line. The live result, or an error, is the
     // smaller line above it.
     const bool show = show_result && !result.empty();
     lcd_.show_state(typed, entry_.get_position(), show ? result : std::string(), show && error, angle, base,
-                    width, entry_.has_focus(), false);
+                    width, entry_.has_focus(), false, sel_lo, sel_hi);
     return;
   }
   if (editing_ < 0 && !tape().lines.empty()) {
@@ -977,8 +1006,106 @@ void MainWindow::open_tool(const std::string& name) {
   sync_tools();
 }
 
+void MainWindow::sync_lcd_caret() {
+  int sel_lo = 0;
+  int sel_hi = 0;
+  if (!entry_.get_selection_bounds(sel_lo, sel_hi)) {
+    sel_lo = 0;
+    sel_hi = 0;
+  }
+  lcd_.set_cursor(entry_.get_position());
+  lcd_.set_selection(sel_lo, sel_hi);
+}
+
+int MainWindow::tape_span() const {
+  int pos = settings_.paned_basic;
+  if (settings_.faceplate == 1) pos = settings_.paned_sci;
+  else if (settings_.faceplate == 2) pos = settings_.paned_prog;
+  if (settings_.show_tape && paned_.get_parent() == &root_) {
+    const int live = paned_.get_position();
+    if (live >= 120) pos = live;
+  }
+  if (pos < 160) pos = 160;
+  return pos;
+}
+
+void MainWindow::resize_for_tape(bool on) {
+  int w = 0;
+  int h = 0;
+  get_size(w, h);
+  if (w < 200) w = settings_.width;
+  if (h < 200) h = settings_.height;
+  const int span = tape_span();
+  if (on) w += span;
+  else w -= span;
+  if (w < 420) w = 420;
+  if (h < 480) h = settings_.height > 0 ? settings_.height : 600;
+  settings_.width = w;
+  settings_.height = h;
+  layout_width_ = w;
+  set_default_size(w, h);
+  resize(w, h);
+  if (get_window()) get_window()->resize(w, h);
+}
+
+void MainWindow::set_show_tape(bool on) {
+  const bool changed = settings_.show_tape != on;
+  if (changed && on && get_mapped()) resize_for_tape(true);
+  settings_.show_tape = on;
+  apply_tape_visibility();
+  if (changed && !on && get_mapped()) resize_for_tape(false);
+  layout_width_ = 0;
+  if (mi_tape_ && mi_tape_->get_active() != on) {
+    const bool was = updating_;
+    updating_ = true;
+    mi_tape_->set_active(on);
+    updating_ = was;
+  }
+  settings_.save();
+}
+
+void MainWindow::apply_tape_visibility() {
+  auto detach = [](Gtk::Widget& widget) {
+    if (auto* parent = dynamic_cast<Gtk::Container*>(widget.get_parent())) parent->remove(widget);
+  };
+  if (settings_.show_tape) {
+    if (right_.get_parent() != &paned_) {
+      detach(right_);
+      paned_.pack2(right_, true, true);
+    }
+    if (paned_.get_parent() != &root_) {
+      detach(paned_);
+      root_.pack_start(paned_, Gtk::PACK_EXPAND_WIDGET);
+      root_.reorder_child(paned_, 1);
+    }
+    notebook_.set_no_show_all(false);
+    notebook_.show_all();
+    notebook_.set_show_tabs(false);
+    notebook_.set_show_border(false);
+    paned_.show();
+    right_.show();
+    fit_paned();
+  } else if (right_.get_parent() != &root_ || paned_.get_parent() == &root_) {
+    // Drop the pane entirely. A hidden child still leaves the splitter gutter.
+    if (right_.get_parent() == &paned_) paned_.remove(right_);
+    if (paned_.get_parent() == &root_) root_.remove(paned_);
+    if (right_.get_parent() != &root_) {
+      detach(right_);
+      root_.pack_start(right_, Gtk::PACK_EXPAND_WIDGET);
+      root_.reorder_child(right_, 1);
+    }
+    notebook_.set_no_show_all(true);
+    notebook_.hide();
+    right_.show();
+  }
+  queue_resize();
+}
+
 void MainWindow::fit_paned() {
+  if (!settings_.show_tape) return;
   int width = get_allocated_width();
+  // A resize requested in the same turn has not landed in the allocation yet.
+  if (layout_width_ > width) width = layout_width_;
   if (width < 400) width = settings_.width > 0 ? settings_.width : 800;
   int pos = settings_.paned_basic;
   if (settings_.faceplate == 1) pos = settings_.paned_sci;
@@ -1024,6 +1151,11 @@ bool widget_inside(Gtk::Widget& root, Gtk::Widget& widget, const char* name, std
 }  // namespace
 
 bool MainWindow::check_layout(std::string& why) {
+  const int opened = get_allocated_width();
+  if (opened < 420 || opened > 560) {
+    why = "fresh window is " + std::to_string(opened) + " wide; it should hug the calculator";
+    return false;
+  }
   settings_.width = 800;
   settings_.height = 600;
   auto pump = [this] {
@@ -1036,6 +1168,15 @@ bool MainWindow::check_layout(std::string& why) {
   };
   refit();
   pump();
+  const bool tape_in_tree = paned_.get_parent() == &root_ && notebook_.get_mapped();
+  if (tape_in_tree || settings_.show_tape) {
+    why = "paper tape is visible without a saved preference";
+    return false;
+  }
+  if (mi_tape_ && mi_tape_->get_active()) {
+    why = "Paper Tape is checked without a saved preference";
+    return false;
+  }
   struct Case {
     int face;
     int bits;
@@ -1049,6 +1190,15 @@ bool MainWindow::check_layout(std::string& why) {
       {2, 64, true, "programmer-bits"},
       {2, 8, true, "programmer-byte"},
   };
+  set_show_tape(true);
+  settings_.width = 800;
+  settings_.height = 600;
+  refit();
+  pump();
+  if (!mi_tape_ || !mi_tape_->get_active() || paned_.get_parent() != &root_ || !notebook_.get_mapped()) {
+    why = "Paper Tape did not turn on";
+    return false;
+  }
   for (const Case& item : cases) {
     set_face(item.face);
     if (item.face == 2 && prog_) {
@@ -1088,6 +1238,10 @@ bool MainWindow::check_layout(std::string& why) {
                         (settings_.faceplate != 2 || !prog_ || widget_inside(*this, *prog_, "programmer", why));
     if (notebook_.get_show_tabs()) {
       why = std::string(item.name) + ": tape tab strip is visible";
+      return false;
+    }
+    if (paned_.get_parent() != &root_ || !notebook_.get_mapped()) {
+      why = std::string(item.name) + ": paper tape is not showing";
       return false;
     }
     const bool prog_menu = item.face == 2;
@@ -1170,6 +1324,71 @@ bool MainWindow::check_layout(std::string& why) {
       return false;
     }
   }
+  settings_.width = 800;
+  settings_.height = 600;
+  refit();
+  pump();
+  set_show_tape(false);
+  pump();
+  if (mi_tape_->get_active() || paned_.get_parent() == &root_ || notebook_.get_mapped()) {
+    why = "Paper Tape did not turn off";
+    return false;
+  }
+  const int tightened = get_allocated_width();
+  if (tightened > 560) {
+    why = "hiding the tape left the window " + std::to_string(tightened) + " wide";
+    return false;
+  }
+  {
+    int kx = 0;
+    int ky = 0;
+    if (stack_.translate_coordinates(*this, 0, 0, kx, ky)) {
+      const int gap = get_allocated_width() - (kx + stack_.get_allocated_width());
+      if (gap > 28) {
+        why = "calculator face leaves " + std::to_string(gap) + " px empty on the right";
+        return false;
+      }
+    }
+  }
+  settings_.width = 800;
+  settings_.height = 600;
+  refit();
+  pump();
+  for (const Case& item : cases) {
+    set_face(item.face);
+    if (item.face == 2 && prog_) {
+      set_prog_width(item.bits);
+      settings_.show_bits = item.show_bits;
+      prog_->set_show_bits(item.show_bits);
+    }
+    refit();
+    pump();
+    Gtk::Requisition minimum;
+    Gtk::Requisition natural;
+    root_.get_preferred_size(minimum, natural);
+    const int allocated_w = get_allocated_width();
+    const int allocated_h = get_allocated_height();
+    std::cerr << "tape-off " << item.name << " min=" << minimum.width << "x" << minimum.height
+              << " natural=" << natural.width << "x" << natural.height << " allocated=" << allocated_w << "x"
+              << allocated_h << "\n";
+    if (natural.width > 800 || natural.height > 600 || allocated_w > 800 || allocated_h > 600 || minimum.width > 800 ||
+        minimum.height > 600) {
+      std::ostringstream out;
+      out << "tape-off " << item.name << " does not fit 800x600: min " << minimum.width << "x" << minimum.height
+          << " natural " << natural.width << "x" << natural.height << " allocated " << allocated_w << "x"
+          << allocated_h;
+      why = out.str();
+      return false;
+    }
+    if (paned_.get_parent() == &root_ || notebook_.get_mapped()) {
+      why = std::string("tape-off ") + item.name + ": paper tape is showing";
+      return false;
+    }
+    if (!widget_inside(*this, stack_, "keypad", why) || !widget_inside(*this, lcd_, "display", why)) {
+      why = std::string("tape-off ") + item.name + ": " + why;
+      return false;
+    }
+  }
   return true;
 }
 
@@ -1189,6 +1408,7 @@ void MainWindow::sync_mode_menu() {
   if (mi_qword_) mi_qword_->set_active(settings_.word_bits == 64);
   if (mi_fraction_) mi_fraction_->set_active(settings_.fraction);
   if (mi_degrees_) mi_degrees_->set_active(settings_.degrees);
+  if (mi_tape_) mi_tape_->set_active(settings_.show_tape);
   updating_ = was;
   const bool prog = settings_.faceplate == 2;
   auto reveal = [prog](Gtk::Widget* widget) {
@@ -1403,7 +1623,12 @@ void MainWindow::save_state() {
     settings_.width = w;
     settings_.height = h;
   }
-  settings_.paned = paned_.get_position();
+  // A hidden tape reports a zero split. Keep the position the user set
+  // while the tape was showing.
+  if (settings_.show_tape && paned_.get_parent() == &root_) {
+    const int pos = paned_.get_position();
+    if (pos >= 120) settings_.paned = pos;
+  }
   settings_.save();
   save_tape();
 }
@@ -1446,6 +1671,7 @@ void MainWindow::open_tape() {
     editing_ = -1;
     recalc();
     tape_view_.scroll_to_bottom();
+    if (!settings_.show_tape) set_show_tape(true);
   } catch (const Glib::Error& err) {
     set_status(err.what());
   }
@@ -1784,6 +2010,7 @@ void MainWindow::new_tape_tab() {
   tape_view_.refresh();
   recalc();
   rebuild_tapes_menu();
+  if (!settings_.show_tape) set_show_tape(true);
 }
 
 void MainWindow::close_tape_tab() {
@@ -1922,7 +2149,8 @@ void MainWindow::show_whats_new() {
       "File > New Tape opens another tape. File > Tapes switches among them.\n"
       "Choose Basic, Scientific, or Programmer from the Mode menu.\n"
       "Hex, word size, and the tool windows appear only in Programmer mode.\n"
-      "View sets fractions and degrees.\n"
+      "View sets fractions, degrees, and the paper tape. A fresh launch hides the tape.\n"
+      "The LCD keeps the last lit pixel against the right edge.\n"
       "Drag a number and every dependent line follows.\n"
       "Results line up on the decimal, negatives are carbon red, and units are muted.\n"
       "A mistake is underlined, with a suggestion you can accept with a click or Tab.\n"

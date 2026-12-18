@@ -21,9 +21,10 @@ class LcdView : public Gtk::DrawingArea {
 
   void set_focused(bool on);
   void set_cursor(int cursor);
+  void set_selection(int lo, int hi);
   void show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
                   const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
-                  bool focused, bool settled);
+                  bool focused, bool settled, int sel_lo = 0, int sel_hi = 0);
 
  protected:
   bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override;
@@ -38,6 +39,8 @@ class LcdView : public Gtk::DrawingArea {
   Glib::ustring entry_;
   std::vector<unsigned> entry_codes_;
   int cursor_ = 0;
+  int sel_lo_ = 0;
+  int sel_hi_ = 0;
   Glib::ustring result_;
   std::vector<unsigned> result_codes_;
   bool error_ = false;

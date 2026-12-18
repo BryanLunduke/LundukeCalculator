@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -138,11 +139,108 @@ inline bool lcd_glyph(unsigned code, std::uint8_t rows[7]) {
   return true;
 }
 
+constexpr int kLcdCols = 5;
+constexpr int kLcdRows = 7;
 constexpr int kLcdAdvance = 6;
 
+// Cell-box width of a run: each glyph keeps a 5-column body and a 1-column
+// gap, and the trailing gap is not part of the box. Used to decide whether
+// a line fits. Right alignment uses the lit width instead.
 inline int lcd_text_px(int glyphs, int scale, int pitch) {
   if (glyphs <= 0 || scale < 1 || pitch < 1) return 0;
   return glyphs * kLcdAdvance * scale * pitch - scale * pitch;
+}
+
+// Rightmost lit column, 0..4. -1 when the glyph has no ink (a space).
+// An unknown code is drawn as a full box.
+inline int lcd_glyph_right_col(unsigned code) {
+  std::uint8_t rows[kLcdRows] = {};
+  if (!lcd_glyph(code, rows)) return kLcdCols - 1;
+  int right = -1;
+  for (int row = 0; row < kLcdRows; ++row) {
+    const unsigned bits = rows[row];
+    for (int col = kLcdCols - 1; col >= 0; --col) {
+      if ((bits & (1u << (kLcdCols - 1 - col))) == 0) continue;
+      if (col > right) right = col;
+      break;
+    }
+  }
+  return right;
+}
+
+// Exclusive end of the last lit column, in unscaled glyph columns.
+// Blank glyphs add nothing, so a trailing space or an empty pad column
+// cannot open a gap. A cursor block is a solid kLcdCols-wide cell.
+inline int lcd_ink_cols(const std::vector<unsigned>& codes, bool with_cursor, int cursor_at) {
+  int ink = 0;
+  const int n = static_cast<int>(codes.size());
+  for (int i = 0; i < n; ++i) {
+    const int right = lcd_glyph_right_col(codes[static_cast<std::size_t>(i)]);
+    if (right >= 0) ink = std::max(ink, i * kLcdAdvance + right + 1);
+  }
+  if (with_cursor) {
+    int at = cursor_at;
+    if (at < 0) at = 0;
+    if (at > n) at = n;
+    ink = std::max(ink, at * kLcdAdvance + kLcdCols);
+  }
+  return ink;
+}
+
+inline int lcd_ink_px(int cols, int scale, int pitch) {
+  if (cols <= 0 || scale < 1 || pitch < 1) return 0;
+  return cols * scale * pitch;
+}
+
+// Largest dot-grid coordinate <= x. The grid is grid_origin + n * pitch.
+inline int lcd_snap_floor(int x, int grid_origin, int pitch) {
+  if (pitch < 1) pitch = 1;
+  if (x <= grid_origin) return grid_origin;
+  return grid_origin + ((x - grid_origin) / pitch) * pitch;
+}
+
+struct LcdAlign {
+  int origin = 0;
+  int right = 0;
+  int ink_px = 0;
+};
+
+// Right-align a run so the last lit column ends on the dot grid.
+// `margin` is the gap, in screen pixels, wanted between that column and
+// `edge`. It is snapped down onto the grid, so the gap is a whole number
+// of dots at every integer scale and does not grow when the window width
+// is off the grid by a pixel. Every line shares that same screen edge.
+inline LcdAlign lcd_place(const std::vector<unsigned>& codes, int scale, int pitch, int grid_origin,
+                          int left, int edge, bool right_align, bool with_cursor, int cursor_at,
+                          int margin) {
+  LcdAlign out;
+  if (scale < 1) scale = 1;
+  if (pitch < 1) pitch = 1;
+  if (margin < 0) margin = 0;
+  out.ink_px = lcd_ink_px(lcd_ink_cols(codes, with_cursor, cursor_at), scale, pitch);
+  if (!right_align) {
+    out.origin = lcd_snap_floor(left, grid_origin, pitch);
+    if (out.origin < left) out.origin = left;
+    out.right = out.origin + out.ink_px;
+    return out;
+  }
+  int limit = edge - margin;
+  if (limit < left) limit = left;
+  out.right = lcd_snap_floor(limit, grid_origin, pitch);
+  if (out.right < left) out.right = left;
+  out.origin = out.right - out.ink_px;
+  if (out.origin < left) {
+    out.origin = left;
+  }
+  return out;
+}
+
+// How far to scroll a right-aligned entry so the caret's right edge stays
+// on the margin once the run is wider than the glass.
+inline int lcd_scroll(int origin, int caret_px, int right_edge) {
+  const int end = origin + std::max(0, caret_px);
+  if (end > right_edge) return end - right_edge;
+  return 0;
 }
 
 struct LcdFit {

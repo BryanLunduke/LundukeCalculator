@@ -19,6 +19,11 @@ probe() {
     printf '%s\n' "$out"
     exit 1
   }
+  printf '%s\n' "$out" | grep -F "tape_visible=0" >/dev/null || {
+    echo "paper tape was visible on a fresh launch"
+    printf '%s\n' "$out"
+    exit 1
+  }
 }
 probe '20% off 80' '64'
 probe 'tip 18% on 64.20 split 3' '25.252'

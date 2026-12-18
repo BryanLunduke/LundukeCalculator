@@ -50,6 +50,16 @@ test_engine = executable(
 
 test('engine', test_engine, timeout: 180)
 
+glibmm = dependency('glibmm-2.4')
+test_settings = executable(
+  'test_settings',
+  'tests/test_settings.cpp',
+  'src/settings.cpp',
+  include_directories: inc,
+  dependencies: [glibmm],
+)
+test('settings', test_settings, timeout: 30)
+
 fuzz_expr = executable(
   'fuzz_expr',
   'tests/fuzz.cpp',
@@ -98,19 +108,29 @@ test(
 )
 test(
   'layout-adwaita',
-  calculator,
-  args: ['--layout-check'],
+  find_program('sh'),
+  args: [
+    '-c',
+    'rm -rf "$HOME" && mkdir -p "$HOME" && exec "$1" --layout-check',
+    'layout-adwaita',
+    calculator.full_path(),
+  ],
   timeout: 60,
   is_parallel: false,
-  env: [lsan, 'GTK_THEME=Adwaita'],
+  env: [lsan, 'GTK_THEME=Adwaita', 'HOME=/tmp/lc-layout-adwaita'],
 )
 test(
   'layout-clearlooks',
-  calculator,
-  args: ['--layout-check'],
+  find_program('sh'),
+  args: [
+    '-c',
+    'rm -rf "$HOME" && mkdir -p "$HOME" && exec "$1" --layout-check',
+    'layout-clearlooks',
+    calculator.full_path(),
+  ],
   timeout: 60,
   is_parallel: false,
-  env: [lsan, 'GTK_THEME=Clearlooks-Phenix'],
+  env: [lsan, 'GTK_THEME=Clearlooks-Phenix', 'HOME=/tmp/lc-layout-clearlooks'],
 )
 
 install_data(

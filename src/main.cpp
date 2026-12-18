@@ -21,6 +21,8 @@ namespace {
 
 const char kCss[] =
     "button.key { font-weight: bold; padding: 1px 2px; min-width: 0; }\n"
+    "button.key:hover { box-shadow: inset 0 0 0 1px alpha(@theme_fg_color, 0.35); }\n"
+    "button.key:active { box-shadow: inset 0 0 0 1px alpha(@theme_fg_color, 0.55); }\n"
     "button.key-basic { font-size: 13pt; min-height: 32px; min-width: 0; }\n"
     "button.key-sci { font-size: 9pt; min-height: 22px; min-width: 0; }\n"
     "button.key-prog {\n"

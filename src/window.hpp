@@ -105,6 +105,11 @@ class MainWindow : public Gtk::Window {
   void push_lcd(const std::string& result, bool error, bool show_result);
   void sync_mode_menu();
   void set_face(int face);
+  void set_show_tape(bool on);
+  void apply_tape_visibility();
+  void resize_for_tape(bool on);
+  int tape_span() const;
+  void sync_lcd_caret();
   void fit_paned();
   void relayout_bits();
   void update_programmer(const Value& value);
@@ -164,6 +169,7 @@ class MainWindow : public Gtk::Window {
   std::vector<Gtk::Box*> tape_pages_;
   TapeView tape_view_;
   Gtk::Box right_{Gtk::ORIENTATION_VERTICAL};
+  int layout_width_ = 0;
   Gtk::Overlay display_;
   LcdView lcd_;
   bool entry_truncated_ = false;
@@ -198,6 +204,7 @@ class MainWindow : public Gtk::Window {
   Gtk::MenuItem* mi_fields_ = nullptr;
   Gtk::CheckMenuItem* mi_fraction_ = nullptr;
   Gtk::CheckMenuItem* mi_degrees_ = nullptr;
+  Gtk::CheckMenuItem* mi_tape_ = nullptr;
   Gtk::MenuItem* mi_stop_ = nullptr;
   Gtk::Menu* view_menu_ = nullptr;
   Gtk::MenuItem* view_item_ = nullptr;

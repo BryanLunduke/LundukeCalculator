@@ -27,6 +27,8 @@ Keypad::Keypad(Face face) : face_(face) {
   const int gap = face == Face::Programmer ? 1 : 4;
   set_row_spacing(gap);
   set_column_spacing(gap);
+  set_column_homogeneous(true);
+  set_row_homogeneous(true);
   set_margin_start(6);
   set_margin_end(6);
   set_margin_top(face == Face::Programmer ? 2 : 4);
