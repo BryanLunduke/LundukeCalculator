@@ -17,7 +17,7 @@
   <releases>
     <release version="1.1.0-2" date="2026-12-17">
       <description>
-        <p>The LCD right-aligns to the last lit pixel, so a 1, a decimal point, or a trailing space no longer leaves a gap, and the margin holds across scales and window widths. The paper tape stays hidden until View &gt; Paper Tape. A saved choice is remembered, and the window lays out cleanly with the tape off or on.</p>
+        <p>The LCD right-aligns to the last lit pixel, so a 1, a decimal point, or a trailing space no longer leaves a gap, and the margin holds across scales and window widths. The paper tape stays hidden until View &gt; Paper Tape. A fresh launch opens at the width of the face; showing the tape widens the window, and hiding it tightens the window again.</p>
       </description>
     </release>
     <release version="1.1.0-1" date="2026-12-15">

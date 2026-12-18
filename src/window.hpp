@@ -55,16 +55,6 @@ struct TapeDoc {
   Tape tape;
 };
 
-// The keypad and LCD stay a comfortable width. Extra window space is shared
-// around them instead of stretching every key.
-class FaceColumn : public Gtk::Box {
- public:
-  FaceColumn();
-
- protected:
-  void on_size_allocate(Gtk::Allocation& allocation) override;
-};
-
 class MainWindow : public Gtk::Window {
  public:
   MainWindow(gint64 started_us, bool self_test);
@@ -117,6 +107,8 @@ class MainWindow : public Gtk::Window {
   void set_face(int face);
   void set_show_tape(bool on);
   void apply_tape_visibility();
+  void resize_for_tape(bool on);
+  int tape_span() const;
   void sync_lcd_caret();
   void fit_paned();
   void relayout_bits();
@@ -176,7 +168,8 @@ class MainWindow : public Gtk::Window {
   Gtk::Notebook notebook_;
   std::vector<Gtk::Box*> tape_pages_;
   TapeView tape_view_;
-  FaceColumn right_;
+  Gtk::Box right_{Gtk::ORIENTATION_VERTICAL};
+  int layout_width_ = 0;
   Gtk::Overlay display_;
   LcdView lcd_;
   bool entry_truncated_ = false;

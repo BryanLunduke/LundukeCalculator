@@ -5,9 +5,10 @@ lunduke-calculator (1.1.0-2) unstable; urgency=medium
     empty column, and the margin stays put when the scale or the window
     width changes.
   * Hide the paper tape until View > Paper Tape (Ctrl+T). A missing
-    preference stays off; turning it on is remembered. The window lays
-    out without a splitter gutter while the tape is hidden, and the
-    800x600 faces still fit with the tape on.
+    preference stays off; turning it on is remembered. A fresh launch
+    opens at the width of the face. Showing the tape widens the window
+    by the tape, and hiding it tightens the window back. The face fills
+    that width, and every face still fits in 800x600.
   * Draw the entry selection on the glass, and give the keys a clearer
     hover.
 

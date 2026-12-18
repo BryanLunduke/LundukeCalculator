@@ -48,7 +48,7 @@ int main() {
     fresh.load();
     expect(!fresh.show_tape, "missing settings file hides the paper tape");
     expect(fresh.faceplate == 0, "fresh launch is Basic");
-    expect(fresh.width == 800 && fresh.height == 600, "fresh size stays 800x600");
+    expect(fresh.width == 480 && fresh.height == 600, "fresh window hugs the face");
   }
   write_ini("[general]\ndigits=12\nfaceplate=1\n");
   {
