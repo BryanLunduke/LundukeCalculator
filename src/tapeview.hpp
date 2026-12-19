@@ -89,6 +89,7 @@ class TapeView : public Gtk::Frame {
   std::vector<Row> rows_;
   double content_h_ = 200;
   int requested_h_ = -1;
+  int layout_width_ = 0;
   int editing_ = -1;
   int hover_ = -1;
   bool dragging_ = false;

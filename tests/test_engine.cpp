@@ -127,6 +127,11 @@ void test_units_and_dates() {
   expect_eq(fmt("40 min"), "40 min", "40 minutes");
   expect_eq(fmt("15% of 84.20"), "12.63", "percent of");
   expect_eq(fmt("84.20 + 15%"), "96.83", "add percent");
+  expect_eq(fmt("-5%"), "-5%", "unary minus keeps a percent");
+  expect_eq(fmt("(-5)%"), "-5%", "postfix percent of a negative");
+  expect_eq(fmt("100 + -5%"), "95", "add a negative percent");
+  expect_eq(fmt("100 - 5%"), "95", "subtract a percent");
+  expect(run("-5%").value.is_percent, "negative percent stays a percent");
   expect(shown_eq(run("15% of 84.20").value, "1263", "100"), "12.63 exact");
   expect(shown_eq(run("84.20 + 15%").value, "9683", "100"), "96.83 exact");
   expect_eq(fmt("2 GiB in MB"), "2147.483648 MB", "GiB to MB");
@@ -621,6 +626,10 @@ void test_lcd_align() {
   const int scroll = lc::lcd_scroll(left, caret_px, twenty.right);
   expect(scroll == left + caret_px - twenty.right, "a long entry keeps the caret on the margin");
   expect((twenty.right - (left + caret_px - scroll)) == 0, "scrolled caret still ends on the margin");
+  expect(lc::lcd_entry_scroll(left, caret_px, twenty.right, true) == 0,
+         "a caret left at the end keeps the leading digits");
+  expect(lc::lcd_entry_scroll(left, caret_px, twenty.right, false) == scroll,
+         "a moved caret still scrolls into view");
 }
 
 void test_display_rounding() {

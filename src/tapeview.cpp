@@ -12,9 +12,12 @@
 #include <gdkmm/rgba.h>
 #include <glibmm/main.h>
 #include <gtkmm/adjustment.h>
+#include <pangomm/attributes.h>
 #include <pangomm/fontdescription.h>
+#include <pangomm/layoutline.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 namespace lc {
 
@@ -253,7 +256,7 @@ TapeView::TapeView() {
   body_.pack_start(slot_, Gtk::PACK_SHRINK);
   body_.pack_start(scroll_, Gtk::PACK_EXPAND_WIDGET);
   add(body_);
-  set_size_request(160, 80);
+  set_size_request(240, 80);
   mono_ = Pango::FontDescription("DejaVu Sans Mono");
   mono_.set_size(8 * PANGO_SCALE);
   head_font_ = Pango::FontDescription("DejaVu Sans");
@@ -295,7 +298,11 @@ void TapeView::refresh() {
   if (refreshing_) return;
   refreshing_ = true;
   ensure_layout();
-  const int width = std::max(canvas_.get_allocated_width(), 240);
+  // Lay out against the canvas that will be painted. A 240 px floor made a
+  // narrower pane place results past the right edge.
+  int width = canvas_.get_allocated_width();
+  if (width < 2) width = 240;
+  layout_width_ = width;
   layout_rows(width);
   const int height = std::max(160, static_cast<int>(content_h_));
   if (height != requested_h_) {
@@ -365,6 +372,7 @@ void TapeView::layout_rows(int width) {
     int ew = 0;
     int eh = 0;
     layout_->get_pixel_size(ew, eh);
+    const int wrapped_expr_lines = std::max(1, layout_->get_line_count());
     std::string shown;
     if (!line.error.empty()) shown = line.error;
     else if (line.kind == LineKind::Comment) shown.clear();
@@ -403,9 +411,11 @@ void TapeView::layout_rows(int width) {
     row.expr_x = 44;
     row.expr_y = y;
     row.expr_w = ew;
-    row.expr_h = eh;
-    row.res_h = row.wrapped ? wrapped_h : eh;
-    const int expr_lines = std::max(1, (eh + line_h_ - 1) / line_h_);
+    // One ledger slot per wrapped line, so paint and rules share a pitch.
+    const int measured_lines = wrapped_expr_lines;
+    row.expr_h = measured_lines * line_h_;
+    row.res_h = row.wrapped ? std::max(line_h_, wrapped_h) : eh;
+    const int expr_lines = wrapped_expr_lines;
     const int res_lines =
         shown.empty() ? 0 : std::max(1, (static_cast<int>(row.res_h) + line_h_ - 1) / line_h_);
     row.h = (expr_lines + res_lines) * rule_pitch_;
@@ -487,6 +497,10 @@ int TapeView::row_at(double y) const {
 bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
   ensure_layout();
   const int width = std::max(2, canvas_.get_allocated_width());
+  if (width != layout_width_) {
+    layout_width_ = width;
+    layout_rows(width);
+  }
   const int height = std::max(2, canvas_.get_allocated_height());
   const double H = std::min(8000.0, std::max(static_cast<double>(height), content_h_));
   const Ink ink = ink_from(get_style_context());
@@ -530,7 +544,7 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
     if (row.expr_h > 0) {
       const int lines = std::max(1, (static_cast<int>(row.expr_h) + line_h_ - 1) / line_h_);
       for (int i = 0; i < lines; ++i) {
-        const double baseline = row.expr_y + (i + 1) * line_h_ - 1;
+        const double baseline = row.expr_y + i * rule_pitch_ + line_h_ - 1;
         rule_at(baseline);
         last_rule = baseline;
       }
@@ -542,7 +556,7 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
     if (row.res_h > 0) {
       const int lines = std::max(1, (static_cast<int>(row.res_h) + line_h_ - 1) / line_h_);
       for (int i = 0; i < lines; ++i) {
-        const double baseline = row.res_y + (i + 1) * line_h_ - 1;
+        const double baseline = row.res_y + i * rule_pitch_ + line_h_ - 1;
         rule_at(baseline);
         last_rule = baseline;
       }
@@ -595,47 +609,70 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
       layout_->set_font_description(mono_);
       continue;
     }
-    layout_->set_width(-1);
-    double x = row.expr_x;
+    const int text_w = std::max(80, width - 56);
+    layout_->set_width(text_w * PANGO_SCALE);
+    layout_->set_wrap(Pango::WRAP_WORD_CHAR);
+    layout_->set_alignment(Pango::ALIGN_LEFT);
+    auto ink_rgb = [&](Tok tok) {
+      if (tok == Tok::Num) return std::array<double, 3>{ink.num_r, ink.num_g, ink.num_b};
+      if (tok == Tok::Op) return std::array<double, 3>{ink.op_r, ink.op_g, ink.op_b};
+      if (tok == Tok::Unit) return std::array<double, 3>{ink.unit_r, ink.unit_g, ink.unit_b};
+      if (tok == Tok::Name) return std::array<double, 3>{ink.name_r, ink.name_g, ink.name_b};
+      if (tok == Tok::Comment) return std::array<double, 3>{ink.comment_r, ink.comment_g, ink.comment_b};
+      return std::array<double, 3>{ink.fg_r, ink.fg_g, ink.fg_b};
+    };
     if (line.kind == LineKind::Comment) {
       cr->set_source_rgb(ink.comment_r, ink.comment_g, ink.comment_b);
+      Pango::AttrList plain;
+      layout_->set_attributes(plain);
       layout_->set_text(line.input);
-      cr->move_to(x, row.expr_y);
-      layout_->show_in_cairo_context(cr);
-      continue;
-    }
-    for (const Run& run : color_runs(line.input)) {
-      const std::string piece = line.input.substr(static_cast<std::size_t>(run.begin),
-                                                 static_cast<std::size_t>(run.end - run.begin));
-      if (run.tok == Tok::Num) cr->set_source_rgb(ink.num_r, ink.num_g, ink.num_b);
-      else if (run.tok == Tok::Op) cr->set_source_rgb(ink.op_r, ink.op_g, ink.op_b);
-      else if (run.tok == Tok::Unit) cr->set_source_rgb(ink.unit_r, ink.unit_g, ink.unit_b);
-      else if (run.tok == Tok::Name) cr->set_source_rgb(ink.name_r, ink.name_g, ink.name_b);
-      else if (run.tok == Tok::Comment) cr->set_source_rgb(ink.comment_r, ink.comment_g, ink.comment_b);
-      else cr->set_source_rgb(ink.fg_r, ink.fg_g, ink.fg_b);
-      layout_->set_text(piece);
-      cr->move_to(x, row.expr_y);
-      layout_->show_in_cairo_context(cr);
-      int w = 0;
-      int h = 0;
-      layout_->get_pixel_size(w, h);
-      if (!line.error.empty() && line.error_begin >= 0 && run.end > line.error_begin && run.begin < line.error_end) {
-        const int from = std::max(run.begin, line.error_begin);
-        const int to = std::min(run.end, line.error_end);
-        const int pre = px(layout_, line.input.substr(static_cast<std::size_t>(run.begin),
-                                                      static_cast<std::size_t>(from - run.begin)));
-        const int uw = px(layout_, line.input.substr(static_cast<std::size_t>(from),
-                                                     static_cast<std::size_t>(to - from)));
-        cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
-        cr->set_line_width(1.2);
-        const double uy = row.expr_y + row.expr_h - 1;
-        cr->move_to(x + pre, uy);
-        cr->line_to(x + pre + std::max(4, uw), uy);
-        cr->stroke();
+    } else {
+      Pango::AttrList attrs;
+      for (const Run& run : color_runs(line.input)) {
+        const auto rgb = ink_rgb(run.tok);
+        auto attr = Pango::Attribute::create_attr_foreground(
+            static_cast<guint16>(rgb[0] * 65535.0), static_cast<guint16>(rgb[1] * 65535.0),
+            static_cast<guint16>(rgb[2] * 65535.0));
+        attr.set_start_index(static_cast<guint>(run.begin));
+        attr.set_end_index(static_cast<guint>(run.end));
+        attrs.insert(attr);
       }
-      x += w;
+      layout_->set_attributes(attrs);
+      layout_->set_text(line.input.empty() ? std::string(" ") : line.input);
+      cr->set_source_rgb(ink.fg_r, ink.fg_g, ink.fg_b);
     }
-    if (row.wrapped && !row.result_text.empty()) {
+    // show_layout uses the top-left. Extra spacing puts each wrapped line on
+    // the next ledger rule instead of Pango's tighter default leading.
+    layout_->set_spacing((rule_pitch_ - line_h_) * PANGO_SCALE);
+    cr->move_to(row.expr_x, row.expr_y);
+    layout_->show_in_cairo_context(cr);
+    layout_->set_spacing(0);
+    if (!line.error.empty() && line.error_begin >= 0 && line.error_end > line.error_begin) {
+      Pango::Rectangle ink_pos = layout_->index_to_pos(line.error_begin);
+      Pango::Rectangle end_pos = layout_->index_to_pos(line.error_end);
+      const int line_index = std::max(0, [&] {
+        int found = 0;
+        for (int i = 0; i < layout_->get_line_count(); ++i) {
+          Glib::RefPtr<Pango::LayoutLine> one = layout_->get_line(i);
+          if (one && line.error_begin >= one->get_start_index()) found = i;
+        }
+        return found;
+      }());
+      cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
+      cr->set_line_width(1.2);
+      const double uy = row.expr_y + line_index * rule_pitch_ + line_h_ - 1;
+      const double x0 = row.expr_x + ink_pos.get_x() / static_cast<double>(PANGO_SCALE);
+      double x1 = row.expr_x + end_pos.get_x() / static_cast<double>(PANGO_SCALE);
+      if (x1 < x0 + 4) x1 = x0 + 4;
+      cr->move_to(x0, uy);
+      cr->line_to(x1, uy);
+      cr->stroke();
+    }
+    Pango::AttrList plain;
+    layout_->set_attributes(plain);
+    layout_->set_width(-1);
+    layout_->set_wrap(Pango::WRAP_WORD);
+    if (row.wrapped && line.error.empty() && !row.result_text.empty()) {
       if (!line.error.empty()) cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
       else if (row.negative) cr->set_source_rgb(ink.neg_r, ink.neg_g, ink.neg_b);
       else cr->set_source_rgb(ink.num_r, ink.num_g, ink.num_b);
@@ -647,7 +684,10 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
       int block_w = 0;
       int block_h = 0;
       layout_->get_pixel_size(block_w, block_h);
-      const double bx = std::max(44.0, width - 12.0 - block_w);
+      // get_pixel_size is the ink width. A right-aligned layout is as wide as
+      // the wrap box, so the box has to start at the paper's right margin.
+      const int box_w = grouped ? block_w : std::max(40, width - 56);
+      const double bx = std::max(44.0, width - 12.0 - box_w);
       cr->move_to(bx, row.res_y);
       layout_->show_in_cairo_context(cr);
       layout_->set_width(-1);
@@ -655,9 +695,21 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
       layout_->set_alignment(Pango::ALIGN_LEFT);
     } else if (!line.error.empty()) {
       cr->set_source_rgb(ink.err_r, ink.err_g, ink.err_b);
+      layout_->set_width(std::max(40, width - 56) * PANGO_SCALE);
+      layout_->set_wrap(Pango::WRAP_WORD_CHAR);
+      layout_->set_alignment(Pango::ALIGN_RIGHT);
       layout_->set_text(line.error);
-      cr->move_to(row.res_x, row.res_y);
+      layout_->set_spacing((rule_pitch_ - line_h_) * PANGO_SCALE);
+      // get_pixel_size is the ink width, not the wrap box. Place the box so
+      // the right-aligned error ends on the paper instead of past the edge.
+      const int box_w = std::max(40, width - 56);
+      const double err_x = std::max(44.0, width - 12.0 - box_w);
+      cr->move_to(err_x, row.res_y);
       layout_->show_in_cairo_context(cr);
+      layout_->set_spacing(0);
+      layout_->set_width(-1);
+      layout_->set_wrap(Pango::WRAP_WORD);
+      layout_->set_alignment(Pango::ALIGN_LEFT);
     } else if (!row.result_text.empty()) {
       if (row.negative) cr->set_source_rgb(ink.neg_r, ink.neg_g, ink.neg_b);
       else cr->set_source_rgb(ink.num_r, ink.num_g, ink.num_b);

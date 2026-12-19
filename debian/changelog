@@ -1,3 +1,15 @@
+lunduke-calculator (1.1.0-5) unstable; urgency=medium
+
+  * Keep a leading minus on a percent, so -5% stays -5% and 100 + -5% is 95.
+  * Keep the paper tape at least 240 px wide, wrap long tape lines on the
+    ledger rules, and restore the face width when the tape is hidden.
+  * Open the programmer bit grid from Show bits, and rewrite a bare integer
+    when the input base changes.
+  * Keep the start of a long LCD entry visible while the caret stays at the
+    end, and install the faceplate stylesheet once.
+
+ -- LCOS <lcos@lunduke.com>  Sat, 19 Dec 2026 18:10:00 +0000
+
 lunduke-calculator (1.1.0-4) unstable; urgency=medium
 
   * Restyle the calculator as retro hardware. Classic Dark is the default

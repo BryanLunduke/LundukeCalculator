@@ -163,13 +163,19 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     int width = get_allocated_width();
     if (width < 400) width = settings_.width;
     int tape_w = width - pos;
-    if (tape_w < 120) return;
+    // Animation and an unfinished resize clamp the splitter. Do not save that
+    // squeeze; the tape keeps the width the user last chose, at least 240 px.
+    if (tape_animating_ || width + 2 < settings_.width) return;
+    if (tape_w < 240) return;
     if (settings_.faceplate == 1) settings_.paned_sci = tape_w;
     else if (settings_.faceplate == 2) settings_.paned_prog = tape_w;
     else {
       settings_.paned_basic = tape_w;
       settings_.paned = tape_w;
     }
+  });
+  signal_size_allocate().connect_notify([this](Gtk::Allocation&) {
+    if (settings_.show_tape) fit_paned();
   });
 
   status_.set_xalign(0);
@@ -970,13 +976,54 @@ void MainWindow::ensure_programmer() {
 void MainWindow::set_prog_base(int base) {
   if (settings_.faceplate != 2) return;
   if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
+  const int old_base = settings_.prog_base;
   settings_.prog_base = base;
   if (prog_) prog_->set_base(base);
   if (prog_pad_) prog_pad_->set_input_base(base);
   sync_mode_menu();
   tape_view_.refresh();
   refresh_status();
+  if (old_base != base) rewrite_entry_base(old_base, base);
   refresh_preview();
+}
+
+void MainWindow::rewrite_entry_base(int old_base, int new_base) {
+  std::string text = trim_copy(entry_.get_text());
+  if (text.empty()) return;
+  // Only a bare integer is rewritten. An expression keeps its spelling.
+  std::size_t i = 0;
+  if (text[0] == '-' || text[0] == '+') i = 1;
+  if (i >= text.size()) return;
+  auto digit_ok = [old_base](char c) {
+    int v = -1;
+    if (c >= '0' && c <= '9') v = c - '0';
+    else if (c >= 'a' && c <= 'f') v = 10 + c - 'a';
+    else if (c >= 'A' && c <= 'F') v = 10 + c - 'A';
+    return v >= 0 && v < old_base;
+  };
+  for (; i < text.size(); ++i) {
+    if (!digit_ok(text[i])) return;
+  }
+  Options opt = current_options();
+  opt.programmer = true;
+  opt.input_base = old_base;
+  opt.bare_hex = old_base == 16;
+  Environment env;
+  EvalOutput ev = engine_.preview(text, env, opt);
+  if (!ev.value.ok() || !ev.value.is_rational()) return;
+  mpq_class q = ev.value.q();
+  if (q.get_den() != 1) return;
+  const std::string shown = format_programmer(ev.value, new_base, settings_.word_bits, settings_.word_signed, false);
+  if (shown.empty() || shown.find(' ') != std::string::npos) {
+    // Binary grouping inserts spaces. Keep the ungrouped digits in the entry.
+  }
+  std::string entry = shown;
+  entry.erase(std::remove(entry.begin(), entry.end(), ' '), entry.end());
+  if (entry.empty() || entry.find_first_not_of("0123456789ABCDEFabcdef-") != std::string::npos) return;
+  updating_ = true;
+  entry_.set_text(entry);
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  updating_ = false;
 }
 
 void MainWindow::set_prog_width(int bits) {
@@ -1059,9 +1106,10 @@ int MainWindow::tape_span() const {
     int width = get_allocated_width();
     if (width < 400) width = settings_.width;
     const int live = width - paned_.get_position();
-    if (live >= 120) pos = live;
+    // A squeezed pane is not the width to subtract when the tape closes.
+    if (live >= pos) pos = live;
   }
-  if (pos < 160) pos = 160;
+  if (pos < 240) pos = 240;
   return pos;
 }
 
@@ -1072,8 +1120,13 @@ void MainWindow::resize_for_tape(bool on) {
   if (w < 200) w = settings_.width;
   if (h < 200) h = settings_.height;
   const int span = tape_span();
-  if (on) w += span;
-  else w -= span;
+  if (on) {
+    tape_open_span_ = span;
+    w += span;
+  } else {
+    w -= tape_open_span_ > 0 ? tape_open_span_ : span;
+    tape_open_span_ = 0;
+  }
   if (w < 420) w = 420;
   if (h < 480) h = settings_.height > 0 ? settings_.height : 600;
   settings_.width = w;
@@ -1083,6 +1136,7 @@ void MainWindow::resize_for_tape(bool on) {
   if (!get_mapped() || std::getenv("LUNDUKE_CALC_NOANIM")) {
     resize(w, h);
     if (get_window()) get_window()->resize(w, h);
+    fit_paned();
     return;
   }
   int start_w = 0;
@@ -1091,6 +1145,7 @@ void MainWindow::resize_for_tape(bool on) {
   if (start_w < 200) start_w = w;
   const int target = w;
   const int height = h;
+  tape_animating_ = true;
   auto step = std::make_shared<int>(0);
   Glib::signal_timeout().connect(
       [this, start_w, target, height, step] {
@@ -1106,6 +1161,9 @@ void MainWindow::resize_for_tape(bool on) {
           resize(target, height);
           if (get_window()) get_window()->resize(target, height);
           fit_paned();
+          layout_width_ = 0;
+          tape_animating_ = false;
+          fit_paned();
           return false;
         }
         return true;
@@ -1119,7 +1177,7 @@ void MainWindow::set_show_tape(bool on) {
   settings_.show_tape = on;
   apply_tape_visibility();
   if (changed && !on && get_mapped()) resize_for_tape(false);
-  layout_width_ = 0;
+  if (!get_mapped() || std::getenv("LUNDUKE_CALC_NOANIM")) layout_width_ = 0;
   if (mi_tape_ && mi_tape_->get_active() != on) {
     const bool was = updating_;
     updating_ = true;
@@ -1320,6 +1378,11 @@ bool MainWindow::check_layout(std::string& why) {
       why = std::string(item.name) + ": paper tape is not showing";
       return false;
     }
+    const int tape_w = allocated_w - paned_.get_position();
+    if (tape_w < 240) {
+      why = std::string(item.name) + ": paper tape is " + std::to_string(tape_w) + " px wide";
+      return false;
+    }
     const bool prog_menu = item.face == 2;
     auto shown = [](Gtk::Widget* widget) { return widget && widget->get_visible(); };
     if (shown(mi_hex_) != prog_menu || shown(mi_bin_) != prog_menu || shown(mi_byte_) != prog_menu ||
@@ -1402,6 +1465,7 @@ bool MainWindow::check_layout(std::string& why) {
   }
   settings_.width = 800;
   settings_.height = 600;
+  set_face(0);
   refit();
   pump();
   set_show_tape(false);
@@ -1413,6 +1477,10 @@ bool MainWindow::check_layout(std::string& why) {
   const int tightened = get_allocated_width();
   if (tightened > 560) {
     why = "hiding the tape left the window " + std::to_string(tightened) + " wide";
+    return false;
+  }
+  if (tightened > 500) {
+    why = "hiding the tape did not restore the face width, window is " + std::to_string(tightened);
     return false;
   }
   {
@@ -1489,6 +1557,57 @@ bool MainWindow::check_layout(std::string& why) {
     }
   }
   set_theme_choice(0);
+  const int css_adds = theme_css_provider_adds();
+  set_theme_choice(1);
+  set_theme_choice(2);
+  set_theme_choice(0);
+  install_theme_css();
+  if (theme_css_provider_adds() != css_adds || css_adds != 1) {
+    why = "theme CSS provider was installed " + std::to_string(theme_css_provider_adds()) + " times";
+    return false;
+  }
+  set_face(2);
+  pump();
+  if (!prog_) {
+    why = "programmer face missing";
+    return false;
+  }
+  prog_->set_show_bits(false);
+  pump();
+  // Drive the same toggle the Show bits button uses.
+  prog_->press_show_bits();
+  pump();
+  if (!prog_->show_bits() || !prog_->bit_frame().get_visible() || !prog_->bit_frame().get_mapped()) {
+    why = "Show bits did not open the bit grid";
+    return false;
+  }
+  prog_->set_show_bits(false);
+  settings_.prog_base = 10;
+  set_prog_base(10);
+  updating_ = true;
+  entry_.set_text("255");
+  updating_ = false;
+  set_prog_base(16);
+  if (entry_.get_text() != "FF") {
+    why = "decimal 255 did not become FF, entry is " + entry_.get_text();
+    return false;
+  }
+  set_prog_base(2);
+  if (entry_.get_text() != "11111111") {
+    why = "FF did not become 11111111, entry is " + entry_.get_text();
+    return false;
+  }
+  set_prog_base(8);
+  if (entry_.get_text() != "377") {
+    why = "binary 255 did not become 377, entry is " + entry_.get_text();
+    return false;
+  }
+  set_prog_base(10);
+  if (entry_.get_text() != "255") {
+    why = "octal 377 did not become 255, entry is " + entry_.get_text();
+    return false;
+  }
+  set_face(0);
   return true;
 }
 
@@ -1756,7 +1875,12 @@ void MainWindow::save_state() {
   // while the tape was showing.
   if (settings_.show_tape && paned_.get_parent() == &root_) {
     const int tape_w = w - paned_.get_position();
-    if (tape_w >= 120) settings_.paned = tape_w;
+    if (tape_w >= 240) {
+      settings_.paned = tape_w;
+      if (settings_.faceplate == 1) settings_.paned_sci = tape_w;
+      else if (settings_.faceplate == 2) settings_.paned_prog = tape_w;
+      else settings_.paned_basic = tape_w;
+    }
   }
   settings_.save();
   save_tape();

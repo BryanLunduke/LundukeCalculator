@@ -243,6 +243,16 @@ inline int lcd_scroll(int origin, int caret_px, int right_edge) {
   return 0;
 }
 
+// A caret left at the end of a long entry should not drag the leading digits
+// off the glass. Once the caret moves into the entry, scroll it into view.
+inline int lcd_entry_scroll(int origin, int caret_px, int right_edge, bool caret_at_end) {
+  if (caret_at_end && origin <= right_edge) {
+    // lcd_place already pins an overflowing run to the left edge.
+    return 0;
+  }
+  return lcd_scroll(origin, caret_px, right_edge);
+}
+
 struct LcdFit {
   std::vector<unsigned> codes;
   int scale = 1;

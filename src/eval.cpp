@@ -2208,6 +2208,46 @@ struct Runner {
   }
 };
 
+Value negate_value(const Value& v) {
+  if (!v.ok()) return v;
+  // Unary minus used to go through mul_values, which drops is_percent.
+  // Negate the quantity and keep the percent flag, units, and calendar fields.
+  if (v.is_date) return Value::error("Can't multiply a date");
+  Value out = v;
+  if (v.is_rational()) {
+    out = Value::rational(-v.q());
+  } else if (v.is_real()) {
+    auto real = as_real(v, Options{});
+    mpfr_neg(real->x, real->x, MPFR_RNDN);
+    out = Value::real(std::move(real));
+  } else {
+    return Value::error("Nothing to evaluate");
+  }
+  out.dim = v.dim;
+  out.unit_factor = v.unit_factor;
+  out.unit_offset = v.unit_offset;
+  out.unit_symbol = v.unit_symbol;
+  out.unit_locked = v.unit_locked;
+  out.unit_inverse = v.unit_inverse;
+  out.affine = v.affine;
+  out.temp_delta = v.temp_delta;
+  out.is_percent = v.is_percent;
+  out.is_date = v.is_date;
+  out.is_day_count = v.is_day_count;
+  out.ambiguous_meter = v.ambiguous_meter;
+  out.customary = v.customary;
+  out.hourish = v.hourish;
+  out.pure_calendar = v.pure_calendar;
+  out.calendar_months = v.calendar_months;
+  out.meter_coef = v.meter_coef;
+  if (out.pure_calendar) {
+    long long months = 0;
+    if (!mul_ll(v.calendar_months, -1, months)) return Value::error(too_big());
+    out.calendar_months = months;
+  }
+  return out;
+}
+
 Value Runner::eval_node(const Node* n) {
   if (!n) return Value::error("Nothing to evaluate");
   switch (n->kind) {
@@ -2219,7 +2259,11 @@ Value Runner::eval_node(const Node* n) {
         if (n->kids.empty()) return Value::error("Incomplete expression");
         Value v = eval(n->kids[0].get());
         if (!v.ok()) return v;
-        if (n->text == "-") return mul_values(v, Value::rational(-1), opt);
+        if (n->text == "-") {
+          // Affine temperatures negate on the displayed scale, not in kelvin.
+          if (v.affine) return scale_temp(v, Value::rational(-1), opt);
+          return negate_value(v);
+        }
         if (n->text == "%") {
           if (!v.dimensionless() || v.is_date || !v.is_rational()) {
             return Value::error("Percent needs a plain number");

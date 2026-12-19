@@ -74,6 +74,7 @@ class MainWindow : public Gtk::Window {
   void ensure_tools();
   void open_tool(const std::string& name);
   void set_prog_base(int base);
+  void rewrite_entry_base(int old_base, int new_base);
   void set_prog_width(int bits);
   void sync_tools();
   Value active_result() const;
@@ -174,6 +175,8 @@ class MainWindow : public Gtk::Window {
   TapeView tape_view_;
   FacePanel right_;
   int layout_width_ = 0;
+  bool tape_animating_ = false;
+  int tape_open_span_ = 0;
   Gtk::Overlay display_;
   LcdView lcd_;
   bool entry_truncated_ = false;

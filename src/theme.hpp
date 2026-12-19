@@ -69,5 +69,6 @@ void paint_keycap(Gtk::Button& button, const Cairo::RefPtr<Cairo::Context>& cr, 
 void paint_chassis(const Cairo::RefPtr<Cairo::Context>& cr, int w, int h);
 Glib::ustring theme_css();
 void install_theme_css();
+int theme_css_provider_adds();
 
 }  // namespace lc

@@ -211,8 +211,17 @@ void ProgFace::build_width() {
   });
   show_bits_.signal_toggled().connect([this] {
     if (updating_) return;
-    bit_frame_.set_visible(show_bits_.get_active());
-    signal_show_bits.emit(show_bits_.get_active());
+    const bool on = show_bits_.get_active();
+    // set_visible alone leaves the grid children hidden. Use the same
+    // show_all / hide path as set_show_bits so the bits appear immediately.
+    bit_frame_.set_no_show_all(!on);
+    if (on) {
+      bit_frame_.show_all();
+      relayout_bits();
+    } else {
+      bit_frame_.hide();
+    }
+    signal_show_bits.emit(on);
   });
 }
 
@@ -359,6 +368,10 @@ void ProgFace::set_signed(bool on) {
   updating_ = true;
   signed_.set_active(on);
   updating_ = false;
+}
+
+void ProgFace::press_show_bits() {
+  show_bits_.set_active(!show_bits_.get_active());
 }
 
 void ProgFace::set_show_bits(bool on) {
