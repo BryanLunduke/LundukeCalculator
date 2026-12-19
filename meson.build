@@ -91,10 +91,11 @@ calculator = executable(
 )
 
 lsan = 'LSAN_OPTIONS=suppressions=' + meson.project_source_root() / 'tests/lsan.supp'
+xvfb = find_program('xvfb-run')
 test(
   'self-test',
-  calculator,
-  args: ['--self-test'],
+  xvfb,
+  args: ['-a', calculator.full_path(), '--self-test'],
   timeout: 30,
   env: [lsan],
 )
@@ -108,8 +109,10 @@ test(
 )
 test(
   'layout-adwaita',
-  find_program('sh'),
+  xvfb,
   args: [
+    '-a',
+    'sh',
     '-c',
     'rm -rf "$HOME" && mkdir -p "$HOME" && exec "$1" --layout-check',
     'layout-adwaita',
@@ -121,8 +124,10 @@ test(
 )
 test(
   'layout-clearlooks',
-  find_program('sh'),
+  xvfb,
   args: [
+    '-a',
+    'sh',
     '-c',
     'rm -rf "$HOME" && mkdir -p "$HOME" && exec "$1" --layout-check',
     'layout-clearlooks',

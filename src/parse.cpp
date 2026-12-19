@@ -705,10 +705,23 @@ struct Parser {
     }
     if (exp == 1 && at(Token::Kind::Caret)) {
       advance();
+      const bool paren = at(Token::Kind::LPar);
+      if (paren) advance();
+      bool neg = false;
+      if (at(Token::Kind::Minus)) {
+        neg = true;
+        advance();
+      }
       if (!at(Token::Kind::Num)) {
         fail("Expected a unit exponent", true);
       }
       const Token e = advance();
+      if (paren) {
+        if (!at(Token::Kind::RPar)) {
+          fail("Missing ')'", true);
+        }
+        advance();
+      }
       if (mpz_cmp_ui(e.number.get_den_mpz_t(), 1) != 0) {
         fail("Unit exponents need to be small whole numbers");
       }
@@ -716,6 +729,7 @@ struct Parser {
       // long but not in int (2^32+2) used to become 2.
       mpz_class expz;
       mpz_set(expz.get_mpz_t(), e.number.get_num_mpz_t());
+      if (neg) expz = -expz;
       if (expz == 0 || expz > 12 || expz < -12) {
         fail("That unit exponent is out of range");
       }
@@ -971,9 +985,11 @@ struct Parser {
         // One unit expression, then a chain like "5 ft 11 in". A following
         // "in" is the conversion keyword and belongs to parse_expr.
         // "cup flour in g" already carries a unit, so that "in" is not inches.
-        const bool conversion = (id_is("in") || id_is("to")) &&
-                                (e->kind == Node::Kind::Unit || e->kind == Node::Kind::Density ||
-                                 e->kind == Node::Kind::Convert);
+        // "(20 C - 10 C) in F" is the same conversion after a parenthesized value.
+        const bool next_unit = pos + 1 < static_cast<int>(tokens.size()) && is_unit_token(pos + 1);
+        // A bare number still takes "in" as inches: "1 in in px". A finished
+        // quantity, including "(20 C - 10 C)", treats the next "in" as conversion.
+        const bool conversion = (id_is("in") || id_is("to")) && next_unit && !plain_numeric(e.get());
         if (conversion) break;
         UNode unit = parse_unit_expr();
         e = wrap_unit(std::move(e), std::move(unit));

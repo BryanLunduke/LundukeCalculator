@@ -798,6 +798,103 @@ void test_irrational_trig() {
   expect_eq(fmt("sin(pi)", rad), "0", "sin pi still cancels");
 }
 
+void test_audit_fixes() {
+  // H1: unit spellings are ordinary tape variables.
+  {
+    lc::Engine engine;
+    lc::Options opt;
+    lc::Tape tape;
+    tape.add_line("b = 2");
+    tape.add_line("b + 1");
+    tape.recalculate(engine, opt);
+    expect_eq(tape.lines[1].result.format(false, 20), "3", "b+1 before edit");
+    tape.set_line(0, "b = 9");
+    tape.recalculate_from(engine, opt, 0);
+    expect_eq(tape.lines[0].result.format(false, 20), "9", "edited b");
+    expect_eq(tape.lines[1].result.format(false, 20), "10", "b+1 follows live edit");
+    expect(tape.last_eval_count == 2, "unit-named edit reevaluates the dependent line");
+
+    lc::Tape cycle;
+    cycle.add_line("b = c");
+    cycle.add_line("c = b");
+    cycle.recalculate(engine, opt);
+    expect(cycle.lines[0].in_cycle && cycle.lines[1].in_cycle, "b/c cycle detected");
+    expect(cycle.lines[0].error.find("cycle") != std::string::npos, "b/c cycle error");
+  }
+
+  // L3: a name defined only later is not a forward dependency.
+  {
+    lc::Engine engine;
+    lc::Options opt;
+    lc::Tape tape;
+    tape.add_line("y + 1");
+    tape.add_line("y = 4");
+    tape.recalculate(engine, opt);
+    expect(tape.lines[0].error.find("Unknown name") != std::string::npos, "forward name stays unknown");
+    expect_eq(tape.lines[1].result.format(false, 20), "4", "later definition still evaluates");
+  }
+
+  // M2: hex line survives serialize/deserialize, including bare FF.
+  {
+    lc::Engine engine;
+    lc::Options opt;
+    lc::Tape tape;
+    tape.add_line("FF");
+    tape.lines[0].input_base = 16;
+    tape.lines[0].programmer = true;
+    tape.add_line("FF = 1");
+    tape.lines[1].input_base = 16;
+    tape.lines[1].programmer = true;
+    const std::string saved = tape.serialize();
+    expect(saved.find("# lunduke-calculator tape 2") == 0, "mode tape uses format 2");
+    expect(saved.find("#lc-mode 16 1") != std::string::npos, "hex mode is stored");
+    expect(saved.find("FF = 1") != std::string::npos, "assignment target is not rewritten");
+    lc::Tape loaded;
+    loaded.deserialize(saved);
+    expect(loaded.lines.size() == 2, "mode lines are not tape rows");
+    expect(loaded.lines[0].input_base == 16 && loaded.lines[0].programmer, "hex mode restored");
+    loaded.recalculate(engine, opt);
+    expect(loaded.lines[0].error.empty(), "bare FF reloads in hex " + loaded.lines[0].error);
+    expect_eq(loaded.lines[0].result.format(false, 20), "255", "FF is 255 after reload");
+
+    lc::Tape legacy;
+    legacy.deserialize("# lunduke-calculator tape 1\n1+1\n");
+    legacy.recalculate(engine, opt);
+    expect_eq(legacy.lines[0].result.format(false, 20), "2", "tape 1 still loads");
+  }
+
+  // M3: temperature intervals convert by scale only.
+  expect_eq(fmt("(20 C - 10 C) in F"), "18 °F", "celsius interval in fahrenheit");
+  expect_eq(fmt("20 C - 10 C in F"), "18 °F", "unparenthesized interval conversion");
+
+  // M4: negative unit exponents.
+  expect_eq(fmt("1 m^-1"), "1 m^-1", "m^-1");
+  expect_eq(fmt("1 m^(-1)"), "1 m^-1", "m^(-1)");
+  expect(fmt("1 m^-13").find("out of range") != std::string::npos, "m^-13 rejected");
+
+  // M5: invalid UTF-8 is replaced before it can reach the tape.
+  {
+    lc::Tape tape;
+    std::string raw = "# lunduke-calculator tape 1\n1+1\n";
+    raw.push_back(static_cast<char>(0xFF));
+    raw += "\n";
+    tape.deserialize(raw);
+    expect(tape.lines.size() == 2, "invalid byte line kept");
+    expect(tape.lines[1].input.find('\xFF') == std::string::npos, "0xFF replaced");
+    expect(tape.lines[1].input.find("\xEF\xBF\xBD") != std::string::npos, "replacement character");
+  }
+
+  // L1: glued // is not a comment.
+  expect(fmt("8//2") != "8", "8//2 is not silently 8, got " + fmt("8//2"));
+  expect_eq(fmt("8/2 // half"), "4", "spaced comment still works");
+
+  // L2: invalid ISO month names the range.
+  expect(fmt("2026-13-01").find("out of range") != std::string::npos, "month 13 message " + fmt("2026-13-01"));
+  expect(fmt("2026-13-01").find("isn't a real date") == std::string::npos ||
+             fmt("2026-13-01").find("Month 13") != std::string::npos,
+         "month 13 does not start with a blank name");
+}
+
 void test_deep_percent_chain() {
   std::string chain = "1";
   chain.append(400, '%');
@@ -855,6 +952,7 @@ int main() {
   test_rational_roots();
   test_irrational_trig();
   test_cancel_nested_sin();
+  test_audit_fixes();
   test_deep_percent_chain();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;

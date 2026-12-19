@@ -359,9 +359,16 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     return used;
   };
 
-  Glib::ustring ann = angle_.empty() ? Glib::ustring("DEG") : angle_;
-  if (!base_.empty()) ann += "  " + base_;
-  if (!width_.empty()) ann += "  " + width_;
+  Glib::ustring ann = angle_;
+  if (ann.empty() && base_.empty()) ann = "DEG";
+  if (!base_.empty()) {
+    if (!ann.empty()) ann += "  ";
+    ann += base_;
+  }
+  if (!width_.empty()) {
+    if (!ann.empty()) ann += "  ";
+    ann += width_;
+  }
   const int ann_h = kRows * pitch;
   paint(codes_of(ann), 1, 1, y0 + pad, false, false, -1);
 

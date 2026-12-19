@@ -50,6 +50,21 @@ int main() {
     expect(fresh.faceplate == 0, "fresh launch is Basic");
     expect(fresh.width == 480 && fresh.height == 600, "fresh window hugs the face");
   }
+  write_ini("[general]\nwidth=480\nheight=600\n");
+  {
+    lc::Settings saved;
+    saved.load();
+    expect(saved.width == 480 && saved.height == 600, "saved 480x600 reloads at 480x600");
+  }
+  {
+    lc::Settings round;
+    round.width = 480;
+    round.height = 600;
+    round.save();
+    lc::Settings again;
+    again.load();
+    expect(again.width == 480 && again.height == 600, "save keeps the fresh face width");
+  }
   write_ini("[general]\ndigits=12\nfaceplate=1\n");
   {
     lc::Settings partial;

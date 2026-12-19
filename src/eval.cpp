@@ -382,6 +382,20 @@ Value apply_resolved(const Value& coef, const Resolved& ru, const Options& opt) 
 Value convert_resolved(const Value& v, const Resolved& ru) {
   if (!v.ok()) return v;
   const std::string symbol = ru.symbol.empty() ? ru.info.symbol : ru.symbol;
+  if (v.temp_delta && ru.info.temperature) {
+    // An interval scales with the target degree size and does not pick up
+    // the affine offset. 10 °C of difference is 18 °F, not 50 °F.
+    Value r = v;
+    r.unit_symbol = symbol;
+    r.unit_factor = ru.info.factor == 0 ? q_make(1, 1) : ru.info.factor;
+    r.unit_offset = 0;
+    r.unit_locked = true;
+    r.ambiguous_meter = false;
+    r.customary = false;
+    r.temp_delta = true;
+    r.affine = false;
+    return r;
+  }
   if (ru.info.temperature || v.affine) {
     if (!(ru.info.temperature && v.affine)) {
       const std::string from = dimension_name(v.dim, v.affine, v.temp_delta);
@@ -2336,7 +2350,12 @@ Value Runner::eval_node(const Node* n) {
           y = ty;
         }
         if (!valid_ymd(y, m, d)) {
-          return Value::error(std::string(month_name(m)) + " " + std::to_string(d) +
+          if (m < 1 || m > 12) {
+            return Value::error("Month " + std::to_string(m) + " is out of range");
+          }
+          const char* named = month_name(m);
+          const std::string label = (named && named[0]) ? std::string(named) : ("month " + std::to_string(m));
+          return Value::error(label + " " + std::to_string(d) +
                               (n->year ? ", " + std::to_string(y) : std::string()) + " isn't a real date");
         }
         Value v = Value::rational(days_from_civil(y, m, d));
