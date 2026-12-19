@@ -83,14 +83,6 @@ void draw_code(const Cairo::RefPtr<Cairo::Context>& cr, unsigned code, int x, in
   }
 }
 
-void draw_block(const Cairo::RefPtr<Cairo::Context>& cr, int x, int y, int scale, int pitch) {
-  const int cell = scale * pitch;
-  const Rgb ink = palette().ink;
-  cr->set_source_rgb(ink.r, ink.g, ink.b);
-  cr->rectangle(x, y, kCols * cell, kRows * cell);
-  cr->fill();
-}
-
 }  // namespace
 
 LcdView::LcdView() {
@@ -373,7 +365,7 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
                              : fit_lcd_glyphs(codes_in, scale, min_scale, pitch, inner_w);
     if (with_cursor) {
       while (fit.scale > min_scale) {
-        const int ink = lcd_ink_px(lcd_ink_cols(fit.codes, true, cursor_at), fit.scale, pitch);
+        const int ink = lcd_ink_px(lcd_ink_cols(fit.codes, false, -1), fit.scale, pitch);
         if (ink <= inner_w) break;
         --fit.scale;
       }
@@ -385,54 +377,43 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     // column dark; counting that column (or a trailing space) as ink pushed
     // the number left of the margin. The margin itself is one grid dot,
     // snapped, so scale 1 and scale 3 share an edge and an odd window width
-    // cannot add a partial column.
-    const LcdAlign align = lcd_place(codes, used, pitch, x0, inner_l, inner_r, right, with_cursor,
-                                     cursor_at, pitch);
+    // cannot add a partial column. The caret is a thin mark and does not
+    // reserve a block cell, so the entry stays right-aligned to its last dot.
+    const LcdAlign align = lcd_place(codes, used, pitch, x0, inner_l, inner_r, right, false, -1, pitch);
     int origin = align.origin;
     int scroll = 0;
+    const int last = static_cast<int>(codes.size());
+    const bool mid_caret = with_cursor && cursor_at >= 0 && cursor_at < last;
     if (with_cursor) {
       const int at = std::max(0, cursor_at);
-      const int caret_px = (at * kLcdAdvance + kLcdCols) * used * pitch;
+      const int caret_px = at * kLcdAdvance * used * pitch;
       scroll = lcd_scroll(origin, caret_px, align.right);
     }
     cr->save();
     cr->rectangle(inner_l, y, inner_w, kRows * used * pitch);
     cr->clip();
-    if (with_cursor && sel_hi_ > sel_lo_) {
-      const int a = std::max(0, sel_lo_);
-      const int b = std::min(static_cast<int>(codes.size()), sel_hi_);
-      const int wpx = (b - a) * step - used * pitch;
-      if (b > a && wpx > 0) {
-        const int sx = origin - scroll + a * step;
-        const Rgb ink = palette().ink;
-        cr->set_source_rgba(ink.r, ink.g, ink.b, 0.16);
-        cr->rectangle(sx, y, wpx, kRows * used * pitch);
-        cr->fill();
-      }
-    }
     int pen = origin - scroll;
-    const int last = static_cast<int>(codes.size());
     const int cell = used * pitch;
-    for (int i = 0; i <= last; ++i) {
-      if (with_cursor && i == cursor_at) {
+    for (int i = 0; i < last; ++i) {
+      if (mid_caret && i == cursor_at && (blink_on_ || !focused_ || idle_)) {
+        const Rgb ink = palette().ink;
         cursor_x_ = pen;
         cursor_y_ = y;
-        cursor_w_ = kCols * cell + 1;
-        cursor_h_ = kRows * cell + 1;
+        cursor_w_ = std::max(1, used);
+        cursor_h_ = kRows * cell;
         have_cursor_ = true;
-        if (blink_on_ || !focused_ || idle_) draw_block(cr, pen, y, used, pitch);
-        pen += step;
+        cr->set_source_rgba(ink.r, ink.g, ink.b, 0.72);
+        cr->rectangle(pen, y, std::max(1, used), kRows * cell);
+        cr->fill();
       }
-      if (i < last) {
-        const int gx = pen;
-        const int gy = y;
-        const int gw_px = kCols * cell;
-        const int gh_px = kRows * cell;
-        if (gx + gw_px >= clip_x1 && gx <= clip_x2 && gy + gh_px >= clip_y1 && gy <= clip_y2) {
-          draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch, settling_);
-        }
-        pen += step;
+      const int gx = pen;
+      const int gy = y;
+      const int gw_px = kCols * cell;
+      const int gh_px = kRows * cell;
+      if (gx + gw_px >= clip_x1 && gx <= clip_x2 && gy + gh_px >= clip_y1 && gy <= clip_y2) {
+        draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch, settling_);
       }
+      pen += step;
     }
     cr->restore();
     return used;
@@ -509,11 +490,11 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     const bool blank = entry_codes_.empty();
     std::vector<unsigned> big_codes = blank ? std::vector<unsigned>{static_cast<unsigned>('0')} : entry_codes_;
     const int cursor_at = blank ? 1 : cursor_;
-    // Height alone can leave a scale that is too wide for the glass. The
-    // block cursor counts, so a longer entry drops a scale instead of
-    // scrolling the leading digits off the left edge.
+    // Height alone can leave a scale that is too wide for the glass. A
+    // longer entry drops a scale instead of scrolling the leading digits
+    // off the left edge.
     while (big_scale > 1) {
-      const int ink = lcd_ink_px(lcd_ink_cols(big_codes, true, cursor_at), big_scale, pitch);
+      const int ink = lcd_ink_px(lcd_ink_cols(big_codes, false, -1), big_scale, pitch);
       if (ink <= inner_w) break;
       --big_scale;
     }

@@ -77,6 +77,8 @@ class TapeView : public Gtk::Frame {
   bool fonts_ready_ = false;
   bool refreshing_ = false;
   int cached_digit_w_ = 8;
+  int line_h_ = 12;
+  int rule_pitch_ = 16;
 
   Gtk::Box body_{Gtk::ORIENTATION_VERTICAL};
   Gtk::DrawingArea slot_;
