@@ -193,9 +193,12 @@ ChassisTheme current_theme() { return g_theme; }
 KeyRole role_for_label(const Glib::ustring& label) {
   if (label == "CE" || label == "BS") return KeyRole::Clear;
   if (label == "=") return KeyRole::Equals;
+  // The decimal point belongs with the number pad. Scientific "e" is a
+  // constant, like pi, and must not pick up the hex-digit number style.
+  if (label == ".") return KeyRole::Number;
   if (label.size() == 1) {
     const gunichar ch = label[0];
-    if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F') || (ch >= 'a' && ch <= 'f')) {
+    if ((ch >= '0' && ch <= '9') || (ch >= 'A' && ch <= 'F')) {
       return KeyRole::Number;
     }
   }

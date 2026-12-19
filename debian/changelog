@@ -10,6 +10,10 @@ lunduke-calculator (1.1.0-4) unstable; urgency=medium
   * Give the keys sculpted caps that sink when pressed, including a short
     flash when the same key is typed. The paper tape is receipt paper
     with a torn top edge, and it stays hidden until View > Paper Tape.
+  * Keep the LCD glass the same height on every faceplate, and drop the
+    entry scale until the digits and the block cursor fit the glass.
+    The decimal point uses the number-key color, and Scientific e matches
+    pi.
 
  -- Lunduke Journal <bryan@lunduke.com>  Sat, 19 Dec 2026 12:00:00 -0600
 

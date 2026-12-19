@@ -284,7 +284,9 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   const Palette& pal = palette();
   paint_chassis(cr, w, h);
 
-  const int silk_h = pal.show_silk ? 18 : 6;
+  // Keep the glass the same height on every faceplate. Braun Light simply
+  // leaves the header blank instead of growing the LCD into that strip.
+  const int silk_h = 18;
   if (pal.show_silk) {
     auto layout = create_pango_layout("LUNDUKE CALCULATOR");
     Pango::FontDescription silk_font("DejaVu Sans");
@@ -367,8 +369,15 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   auto paint = [&](const std::vector<unsigned>& codes_in, int scale, int min_scale, int y, bool right,
                    bool with_cursor, int cursor_at) {
     // The entry scrolls with the cursor. Results shrink, then ellipsize once.
-    const LcdFit fit = with_cursor ? LcdFit{codes_in, scale}
-                                   : fit_lcd_glyphs(codes_in, scale, min_scale, pitch, inner_w);
+    LcdFit fit = with_cursor ? LcdFit{codes_in, scale}
+                             : fit_lcd_glyphs(codes_in, scale, min_scale, pitch, inner_w);
+    if (with_cursor) {
+      while (fit.scale > min_scale) {
+        const int ink = lcd_ink_px(lcd_ink_cols(fit.codes, true, cursor_at), fit.scale, pitch);
+        if (ink <= inner_w) break;
+        --fit.scale;
+      }
+    }
     const int used = fit.scale;
     const int step = kLcdAdvance * used * pitch;
     const std::vector<unsigned>& codes = fit.codes;
@@ -486,8 +495,6 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
       --big_scale;
     }
   }
-  const int big_h = kRows * big_scale * pitch;
-  const int y_big = y0 + gh - pad - big_h;
   if (settled_) {
     // After equals the result is the large line and the expression sits above it.
     const LcdFit big = fit_lcd_glyphs(result_codes_, big_scale, 1, pitch, inner_w);
@@ -499,15 +506,25 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   } else {
     // While typing the entry is the large line. The preview, or an error such
     // as division by zero, is the smaller line above it.
-    if (show_secondary) {
-      const int small_scale = 1;
-      const int y_small = y_big - pitch * 2 - kRows * small_scale * pitch;
-      paint(result_codes_, small_scale, 1, y_small, true, false, -1);
-    }
     const bool blank = entry_codes_.empty();
     std::vector<unsigned> big_codes = blank ? std::vector<unsigned>{static_cast<unsigned>('0')} : entry_codes_;
     const int cursor_at = blank ? 1 : cursor_;
-    paint(big_codes, big_scale, 1, y_big, true, true, cursor_at);
+    // Height alone can leave a scale that is too wide for the glass. The
+    // block cursor counts, so a longer entry drops a scale instead of
+    // scrolling the leading digits off the left edge.
+    while (big_scale > 1) {
+      const int ink = lcd_ink_px(lcd_ink_cols(big_codes, true, cursor_at), big_scale, pitch);
+      if (ink <= inner_w) break;
+      --big_scale;
+    }
+    const int fit_h = kRows * big_scale * pitch;
+    const int y_fit = y0 + gh - pad - fit_h;
+    if (show_secondary) {
+      const int small_scale = 1;
+      const int y_small = y_fit - pitch * 2 - kRows * small_scale * pitch;
+      paint(result_codes_, small_scale, 1, y_small, true, false, -1);
+    }
+    paint(big_codes, big_scale, 1, y_fit, true, true, cursor_at);
   }
   return true;
 }
