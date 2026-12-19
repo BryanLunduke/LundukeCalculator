@@ -562,6 +562,12 @@ struct Parser {
     return cur().kind == Token::Kind::Id && ieq(cur().text, s);
   }
 
+  bool id_at(int index, const char* s) const {
+    if (index < 0 || index >= static_cast<int>(tokens.size())) return false;
+    const Token& t = tokens[static_cast<std::size_t>(index)];
+    return t.kind == Token::Kind::Id && ieq(t.text, s);
+  }
+
   const Token& advance() {
     const Token& t = cur();
     if (t.kind != Token::Kind::End) ++pos;
@@ -1097,6 +1103,15 @@ struct Parser {
       // 1/2 s is half a second. 1/(2 s) and (1/2) s stay explicit, and
       // 4 m / 2 s still divides two lengths because the left side is not a
       // bare numeric fraction.
+      // A finished quantity divided by a bare number leaves "in"/"to" for
+      // conversion: "5 m / 2 in cm" and "100 C / 2 in F". "2 in" stays inches,
+      // and "1 in in cm" still reads the first "in" as inches.
+      if (op == "/" && !plain_numeric(e.get()) && at(Token::Kind::Num) &&
+          (id_at(pos + 1, "in") || id_at(pos + 1, "to")) && is_unit_token(pos + 2)) {
+        auto rhs = node_from(advance(), Node::Kind::Number);
+        e = make_bin("/", std::move(e), std::move(rhs));
+        break;
+      }
       if (op == "/" && at(Token::Kind::Num) && is_unit_token(pos + 1) && plain_numeric(e.get())) {
         auto rhs = node_from(advance(), Node::Kind::Number);
         e = make_bin("/", std::move(e), std::move(rhs));
@@ -1208,9 +1223,8 @@ struct Parser {
       if (at(Token::Kind::End)) {
         fail("Expected a value after '='", true);
       }
-      const std::string low = lower_ascii(name.text);
-      if (low == "ans" || low == "_" || low == "pi" || low == "e" || low == "today" ||
-          low == "total" || low == "sum" || low == "average") {
+      if (reserved_word(name.text) || lower_ascii(name.text) == "_" || lower_ascii(name.text) == "total" ||
+          lower_ascii(name.text) == "sum" || lower_ascii(name.text) == "average") {
         fail(name.text + " is reserved");
       }
       auto rhs = parse_expr();

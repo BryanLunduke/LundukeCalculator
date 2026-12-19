@@ -119,6 +119,7 @@ class MainWindow : public Gtk::Window {
   void relayout_bits();
   void update_programmer(const Value& value);
   void insert_text(const Glib::ustring& text);
+  bool continue_from_ans();
   void commit_entry();
   void begin_edit(int index);
   void cancel_edit();
@@ -155,6 +156,7 @@ class MainWindow : public Gtk::Window {
   Value preview_;
   Value memory_ = Value::rational(0);
   bool memory_set_ = false;
+  bool continue_ans_ = false;
 
   Settings settings_;
   Engine engine_;

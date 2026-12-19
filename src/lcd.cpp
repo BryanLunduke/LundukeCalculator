@@ -477,14 +477,42 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
       --big_scale;
     }
   }
+  const int glyph_budget = std::max(4, inner_w / std::max(1, kLcdAdvance * pitch));
+  std::vector<unsigned> shown_codes = result_codes_;
+  if (!error_ && lcd_is_wide_integer(result_) && static_cast<int>(result_codes_.size()) > glyph_budget) {
+    shown_codes = codes_of(lcd_scientific_integer(result_, 12));
+  }
+  std::vector<std::string> error_lines;
+  if (error_ && !result_.empty()) {
+    error_lines = lcd_error_lines(result_, glyph_budget);
+  }
+
+  auto paint_error_lines = [&](int bottom_y, int scale) {
+    const int line_h = kRows * scale * pitch;
+    int y = bottom_y;
+    for (int i = static_cast<int>(error_lines.size()) - 1; i >= 0; --i) {
+      paint(codes_of(error_lines[static_cast<std::size_t>(i)]), scale, 1, y, true, false, -1);
+      y -= line_h + pitch * 2;
+    }
+    return y;
+  };
+
   if (settled_) {
     // After equals the result is the large line and the expression sits above it.
-    const LcdFit big = fit_lcd_glyphs(result_codes_, big_scale, 1, pitch, inner_w);
-    const int y_fit = y0 + gh - pad - kRows * big.scale * pitch;
-    const int small_scale = std::max(1, big.scale - 1);
-    const int y_small = y_fit - pitch * 2 - kRows * small_scale * pitch;
-    paint(entry_codes_, small_scale, 1, y_small, true, false, -1);
-    paint(result_codes_, big.scale, 1, y_fit, true, false, -1);
+    if (error_ && error_lines.size() > 1) {
+      const int line_h = kRows * pitch;
+      const int y_fit = y0 + gh - pad - line_h;
+      const int above = paint_error_lines(y_fit, 1);
+      const int y_small = above - kRows * pitch;
+      if (y_small >= floor) paint(entry_codes_, 1, 1, y_small, true, false, -1);
+    } else {
+      const LcdFit big = fit_lcd_glyphs(shown_codes, big_scale, 1, pitch, inner_w);
+      const int y_fit = y0 + gh - pad - kRows * big.scale * pitch;
+      const int small_scale = std::max(1, big.scale - 1);
+      const int y_small = y_fit - pitch * 2 - kRows * small_scale * pitch;
+      paint(entry_codes_, small_scale, 1, y_small, true, false, -1);
+      paint(shown_codes, big.scale, 1, y_fit, true, false, -1);
+    }
   } else {
     // While typing the entry is the large line. The preview, or an error such
     // as division by zero, is the smaller line above it.
@@ -503,8 +531,13 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     const int y_fit = y0 + gh - pad - fit_h;
     if (show_secondary) {
       const int small_scale = 1;
-      const int y_small = y_fit - pitch * 2 - kRows * small_scale * pitch;
-      paint(result_codes_, small_scale, 1, y_small, true, false, -1);
+      if (error_ && error_lines.size() > 1) {
+        const int y_small = y_fit - pitch * 2 - kRows * small_scale * pitch;
+        paint_error_lines(y_small - kRows * small_scale * pitch - pitch * 2, small_scale);
+      } else {
+        const int y_small = y_fit - pitch * 2 - kRows * small_scale * pitch;
+        paint(shown_codes, small_scale, 1, y_small, true, false, -1);
+      }
     }
     paint(big_codes, big_scale, 1, y_fit, true, true, cursor_at);
   }

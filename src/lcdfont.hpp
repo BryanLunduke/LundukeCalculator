@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace lc {
@@ -251,6 +252,81 @@ inline int lcd_entry_scroll(int origin, int caret_px, int right_edge, bool caret
     return 0;
   }
   return lcd_scroll(origin, caret_px, right_edge);
+}
+
+// Huge exact integers stay exact on the tape. The LCD shows scientific
+// notation once the digit run is wider than the glass.
+inline std::string lcd_scientific_integer(const std::string& shown, int digits) {
+  if (digits < 1) digits = 1;
+  if (digits > 16) digits = 16;
+  std::string body = shown;
+  std::string unit;
+  const auto space = body.find(' ');
+  if (space != std::string::npos) {
+    unit = body.substr(space);
+    body = body.substr(0, space);
+  }
+  bool neg = false;
+  if (!body.empty() && body[0] == '-') {
+    neg = true;
+    body.erase(body.begin());
+  }
+  if (body.empty()) return shown;
+  for (char c : body) {
+    if (c < '0' || c > '9') return shown;
+  }
+  std::size_t first = body.find_first_not_of('0');
+  if (first == std::string::npos) return shown;
+  body = body.substr(first);
+  const int exp = static_cast<int>(body.size()) - 1;
+  std::string mant;
+  mant.push_back(body[0]);
+  if (digits > 1 && body.size() > 1) {
+    mant.push_back('.');
+    const int take = std::min(digits - 1, static_cast<int>(body.size()) - 1);
+    mant.append(body, 1, static_cast<std::size_t>(take));
+    while (!mant.empty() && mant.back() == '0') mant.pop_back();
+    if (!mant.empty() && mant.back() == '.') mant.pop_back();
+  }
+  std::string out = (neg ? "-" : "") + mant + "e" + std::to_string(exp);
+  return out + unit;
+}
+
+inline bool lcd_is_wide_integer(const std::string& shown) {
+  std::string body = shown;
+  const auto space = body.find(' ');
+  if (space != std::string::npos) body = body.substr(0, space);
+  if (!body.empty() && body[0] == '-') body.erase(body.begin());
+  if (body.size() < 2) return false;
+  for (char c : body) {
+    if (c < '0' || c > '9') return false;
+  }
+  return true;
+}
+
+// Split a long LCD error onto at most two lines. The tape keeps the full text.
+inline std::vector<std::string> lcd_error_lines(const std::string& error, int max_glyphs) {
+  std::vector<std::string> lines;
+  if (max_glyphs < 4) max_glyphs = 4;
+  if (static_cast<int>(error.size()) <= max_glyphs) {
+    lines.push_back(error);
+    return lines;
+  }
+  int cut = max_glyphs;
+  for (int i = max_glyphs; i > max_glyphs / 2; --i) {
+    if (error[static_cast<std::size_t>(i)] == ' ') {
+      cut = i;
+      break;
+    }
+  }
+  lines.push_back(error.substr(0, static_cast<std::size_t>(cut)));
+  std::string rest = error.substr(static_cast<std::size_t>(cut));
+  while (!rest.empty() && rest.front() == ' ') rest.erase(rest.begin());
+  if (static_cast<int>(rest.size()) > max_glyphs) {
+    rest = rest.substr(0, static_cast<std::size_t>(max_glyphs));
+  }
+  if (!rest.empty()) lines.push_back(rest);
+  return lines;
 }
 
 struct LcdFit {
