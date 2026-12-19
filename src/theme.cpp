@@ -332,16 +332,24 @@ Glib::ustring theme_css() {
   return css;
 }
 
+bool g_css_installed = false;
+int g_css_provider_adds = 0;
+
 void install_theme_css() {
   if (!g_css) g_css = Gtk::CssProvider::create();
   try {
     g_css->load_from_data(theme_css());
-    if (Gdk::Screen::get_default()) {
+    // One screen provider is enough. Later faceplate changes only reload the CSS.
+    if (!g_css_installed && Gdk::Screen::get_default()) {
       Gtk::StyleContext::add_provider_for_screen(Gdk::Screen::get_default(), g_css,
                                                  GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+      g_css_installed = true;
+      ++g_css_provider_adds;
     }
   } catch (const Glib::Error&) {
   }
 }
+
+int theme_css_provider_adds() { return g_css_provider_adds; }
 
 }  // namespace lc

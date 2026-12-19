@@ -387,7 +387,8 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     if (with_cursor) {
       const int at = std::max(0, cursor_at);
       const int caret_px = at * kLcdAdvance * used * pitch;
-      scroll = lcd_scroll(origin, caret_px, align.right);
+      const bool caret_at_end = at >= last;
+      scroll = lcd_entry_scroll(origin, caret_px, align.right, caret_at_end);
     }
     cr->save();
     cr->rectangle(inner_l, y, inner_w, kRows * used * pitch);

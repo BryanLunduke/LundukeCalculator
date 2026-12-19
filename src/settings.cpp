@@ -97,10 +97,10 @@ void Settings::load() {
   if (theme != 1 && theme != 2) theme = 0;
   width = clamp_int(geti("width", width), 420, 4000);
   height = clamp_int(geti("height", height), 480, 3000);
-  paned = clamp_int(geti("paned", paned), 160, 2000);
-  paned_basic = clamp_int(geti("paned_basic", paned), 160, 2000);
-  paned_sci = clamp_int(geti("paned_sci", paned_sci), 160, 2000);
-  paned_prog = clamp_int(geti("paned_prog", paned_prog), 160, 2000);
+  paned = clamp_int(geti("paned", paned), 240, 2000);
+  paned_basic = clamp_int(geti("paned_basic", paned), 240, 2000);
+  paned_sci = clamp_int(geti("paned_sci", paned_sci), 240, 2000);
+  paned_prog = clamp_int(geti("paned_prog", paned_prog), 240, 2000);
   show_bits = getb("show_bits", show_bits);
   word_bits = geti("word_bits", word_bits);
   if (word_bits != 8 && word_bits != 16 && word_bits != 32 && word_bits != 64) {

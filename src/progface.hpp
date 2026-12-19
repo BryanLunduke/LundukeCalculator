@@ -28,6 +28,7 @@ class ProgFace : public Gtk::Box {
   void set_width(int bits);
   void set_signed(bool on);
   void set_show_bits(bool on);
+  void press_show_bits();
   void show_word(const WordView& view);
   Gtk::Frame& bit_frame() { return bit_frame_; }
   bool show_bits() const { return show_bits_.get_active(); }

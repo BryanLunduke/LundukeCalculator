@@ -110,6 +110,14 @@ int main() {
     expect(again.theme == 2, "save writes the faceplate theme");
     expect(!again.show_tape, "save keeps the paper tape hidden");
   }
+  write_ini("[general]\npaned_basic=210\npaned_sci=180\npaned_prog=200\n");
+  {
+    lc::Settings narrow;
+    narrow.load();
+    expect(narrow.paned_basic >= 240, "a saved tape width below 240 is raised to 240");
+    expect(narrow.paned_sci >= 240, "a saved scientific tape width below 240 is raised to 240");
+    expect(narrow.paned_prog >= 240, "a saved programmer tape width below 240 is raised to 240");
+  }
   write_ini("[general]\nshow_tape=true\n");
   {
     lc::Settings on;
