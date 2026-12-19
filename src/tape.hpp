@@ -57,6 +57,7 @@ class Tape {
   void eval_dirty(const Engine& engine, const Options& opt, const std::vector<char>& dirty);
 
   std::vector<std::vector<int>> deps_;
+  std::vector<std::vector<int>> cycle_deps_;
   std::vector<std::vector<int>> rev_;
 };
 

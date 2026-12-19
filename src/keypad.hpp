@@ -6,6 +6,8 @@
 #include <gtkmm/button.h>
 #include <gtkmm/grid.h>
 
+#include <sigc++/connection.h>
+
 #include <map>
 #include <string>
 #include <vector>
@@ -17,6 +19,7 @@ class Keypad : public Gtk::Grid {
   enum class Face { Basic, Scientific, Programmer };
 
   explicit Keypad(Face face);
+  ~Keypad() override;
   void flash_key(guint keyval);
   void set_input_base(int base);
 
@@ -24,9 +27,12 @@ class Keypad : public Gtk::Grid {
   sigc::signal<void, Glib::ustring> signal_action;
 
  private:
+  void arm_flash(Gtk::Button* button);
+
   Face face_;
   std::map<guint, Gtk::Button*> keys_;
   std::vector<Gtk::Button*> digit_keys_;
+  std::vector<sigc::connection> flash_conns_;
 };
 
 }  // namespace lc

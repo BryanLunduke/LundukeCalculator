@@ -813,7 +813,8 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
     else base = "DEC";
     width = std::to_string(settings_.word_bits);
   }
-  const Glib::ustring angle = settings_.degrees ? "DEG" : "RAD";
+  const Glib::ustring angle = settings_.faceplate == 2 ? Glib::ustring()
+                                                       : (settings_.degrees ? "DEG" : "RAD");
   const Glib::ustring typed = entry_.get_text();
   int sel_lo = 0;
   int sel_hi = 0;

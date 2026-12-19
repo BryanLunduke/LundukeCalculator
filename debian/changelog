@@ -1,3 +1,18 @@
+lunduke-calculator (1.1.0-3) unstable; urgency=medium
+
+  * Keep unit-named tape variables such as b in the dependency graph,
+    so editing them updates later lines and cycles are detected.
+  * Restore a saved 480-wide window at 480 instead of clamping it to 640.
+  * Save programmer base with each tape line so bare hex such as FF still
+    evaluates after reload. Existing tape 1 files still load.
+  * Convert temperature differences by scale, accept negative unit
+    exponents, and replace invalid UTF-8 when a tape is loaded.
+  * Treat // as a comment only at the start of a line or after whitespace.
+    Hide the degree annunciator in Programmer mode, and run the layout
+    checks under Xvfb.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Sat, 19 Dec 2026 08:00:00 -0600
+
 lunduke-calculator (1.1.0-2) unstable; urgency=medium
 
   * Right-align the dot-matrix LCD to the last lit column and the dot

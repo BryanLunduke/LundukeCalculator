@@ -6,7 +6,6 @@
 #include "date.hpp"
 #include "suggest.hpp"
 #include "text.hpp"
-#include "units.hpp"
 
 #include <functional>
 #include <map>
@@ -16,26 +15,14 @@ namespace lc {
 
 namespace {
 
-bool builtin_name(const std::string& name) {
-  if (known_unit(name) || known_ingredient(name) || month_from_name(name) != 0) return true;
-  const std::string s = lower_ascii(name);
-  static const char* kWords[] = {
-      "ans", "pi", "e", "phi", "today", "tomorrow", "yesterday",
-      "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
-      "ln", "log", "log10", "log2", "exp", "sqrt", "cbrt", "abs", "floor", "ceil", "round",
-      "fact", "factorial", "gcd", "lcm", "min", "max", "pow", "mod", "not", "and", "or",
-      "xor", "shl", "shr", "of", "in", "to", "sum", "average", "total", "above", nullptr};
-  for (int i = 0; kWords[i]; ++i) {
-    if (s == kWords[i]) return true;
-  }
-  return false;
-}
-
+// Names are resolved from the tape environment first, so a unit spelling
+// such as "b" or "in" is still a variable when a line assigns it. Only
+// "ans" and "_" are special while walking references.
 void walk_refs(const Node* node, TapeLine& line) {
   if (!node) return;
   if (node->kind == Node::Kind::Ident) {
     if (ieq(node->text, "ans") || node->text == "_") line.uses_ans = true;
-    else if (!builtin_name(node->text)) line.refs.push_back(node->text);
+    else line.refs.push_back(node->text);
   } else if (node->kind == Node::Kind::Assign) {
     line.defined = node->text;
   } else if (node->kind == Node::Kind::Aggregate) {
@@ -122,10 +109,23 @@ bool magic_tape_line(const std::string& trimmed) {
   return trimmed == "# lunduke-calculator tape 1" || trimmed == "# lunduke-calculator tape 2";
 }
 
+bool parse_mode_line(const std::string& trimmed, int& base, bool& programmer) {
+  // "#lc-mode <base> <0|1>" applies to the following tape line.
+  const std::string prefix = "#lc-mode ";
+  if (trimmed.compare(0, prefix.size(), prefix) != 0) return false;
+  std::istringstream in(trimmed.substr(prefix.size()));
+  int flag = 0;
+  if (!(in >> base >> flag)) return false;
+  if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
+  programmer = flag != 0;
+  return true;
+}
+
 void Tape::clear() {
   lines.clear();
   env = Environment{};
   deps_.clear();
+  cycle_deps_.clear();
   rev_.clear();
   last_eval_count = 0;
 }
@@ -167,6 +167,7 @@ void Tape::analyze_line(int index, const Options& opt) {
 void Tape::rebuild_graph() {
   const int n = static_cast<int>(lines.size());
   deps_.assign(static_cast<std::size_t>(n), {});
+  cycle_deps_.assign(static_cast<std::size_t>(n), {});
   std::map<std::string, std::vector<int>> defs;
   for (int i = 0; i < n; ++i) {
     const std::string& name = lines[static_cast<std::size_t>(i)].defined;
@@ -190,21 +191,19 @@ void Tape::rebuild_graph() {
       const auto it = defs.find(ref);
       if (it == defs.end()) continue;
       int chosen = -1;
+      int later = -1;
       bool mentions_self = false;
       for (int d : it->second) {
         if (d < i) chosen = d;
         if (d == i) mentions_self = true;
+        if (d > i && later < 0) later = d;
       }
-      if (chosen < 0) {
-        for (int d : it->second) {
-          if (d > i) {
-            chosen = d;
-            break;
-          }
-        }
-      }
+      // Recalculation follows top-to-bottom evaluation, so only an earlier
+      // definition is a dependency. A later definition still counts for
+      // cycle detection: "b = c" above "c = b" is a cycle, not a value.
       if (chosen < 0 && mentions_self) line.in_cycle = true;
       else if (chosen >= 0) deps_[static_cast<std::size_t>(i)].push_back(chosen);
+      else if (later >= 0) cycle_deps_[static_cast<std::size_t>(i)].push_back(later);
     }
     if (!line.uses_section) section.push_back(i);
     prev = i;
@@ -215,8 +214,8 @@ void Tape::rebuild_graph() {
   std::function<void(int)> dfs = [&](int u) {
     color[static_cast<std::size_t>(u)] = 1;
     stack.push_back(u);
-    for (int v : deps_[static_cast<std::size_t>(u)]) {
-      if (v < 0 || v >= n) continue;
+    auto visit = [&](int v) {
+      if (v < 0 || v >= n) return;
       if (color[static_cast<std::size_t>(v)] == 1) {
         bool on = false;
         for (int x : stack) {
@@ -227,7 +226,9 @@ void Tape::rebuild_graph() {
       } else if (color[static_cast<std::size_t>(v)] == 0) {
         dfs(v);
       }
-    }
+    };
+    for (int v : deps_[static_cast<std::size_t>(u)]) visit(v);
+    for (int v : cycle_deps_[static_cast<std::size_t>(u)]) visit(v);
     stack.pop_back();
     color[static_cast<std::size_t>(u)] = 2;
   };
@@ -380,9 +381,18 @@ Environment Tape::environment_before(int index) const {
 
 std::string Tape::serialize() const {
   std::ostringstream os;
-  os << "# lunduke-calculator tape 1\n";
+  bool modes = false;
   for (const TapeLine& line : lines) {
-    os << line.input << "\n";
+    if (line.programmer || line.input_base != 10) modes = true;
+  }
+  os << (modes ? "# lunduke-calculator tape 2\n" : "# lunduke-calculator tape 1\n");
+  for (const TapeLine& line : lines) {
+    if (modes && (line.programmer || line.input_base != 10)) {
+      int base = line.input_base;
+      if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
+      os << "#lc-mode " << base << " " << (line.programmer ? 1 : 0) << "\n";
+    }
+    os << sanitize_utf8(line.input) << "\n";
   }
   return os.str();
 }
@@ -390,16 +400,39 @@ std::string Tape::serialize() const {
 void Tape::deserialize(const std::string& text) {
   lines.clear();
   env = Environment{};
-  std::istringstream in(text);
+  std::istringstream in(sanitize_utf8(text));
   std::string line;
   bool first = true;
+  bool tape2 = false;
+  int pending_base = 10;
+  bool pending_programmer = false;
+  bool have_mode = false;
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
+    const std::string trimmed = trim_copy(line);
     if (first) {
       first = false;
-      if (magic_tape_line(trim_copy(line))) continue;
+      if (magic_tape_line(trimmed)) {
+        tape2 = trimmed == "# lunduke-calculator tape 2";
+        continue;
+      }
+    }
+    int base = 10;
+    bool programmer = false;
+    if (tape2 && parse_mode_line(trimmed, base, programmer)) {
+      pending_base = base;
+      pending_programmer = programmer;
+      have_mode = true;
+      continue;
     }
     add_line(line);
+    if (have_mode) {
+      lines.back().input_base = pending_base;
+      lines.back().programmer = pending_programmer;
+      have_mode = false;
+      pending_base = 10;
+      pending_programmer = false;
+    }
   }
 }
 

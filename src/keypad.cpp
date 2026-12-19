@@ -8,20 +8,24 @@
 
 namespace lc {
 
-namespace {
+Keypad::~Keypad() {
+  for (sigc::connection& conn : flash_conns_) conn.disconnect();
+  flash_conns_.clear();
+}
 
-void arm_flash(Gtk::Button* button) {
+void Keypad::arm_flash(Gtk::Button* button) {
   button->set_state_flags(Gtk::STATE_FLAG_ACTIVE);
-  Glib::signal_timeout().connect_once(
+  // The timeout is owned by this keypad and disconnected in the destructor,
+  // so it cannot run against a button that has already been destroyed.
+  flash_conns_.push_back(Glib::signal_timeout().connect(
       [button] {
         if (button->get_parent()) {
           button->unset_state_flags(Gtk::STATE_FLAG_ACTIVE);
         }
+        return false;
       },
-      90);
+      90));
 }
-
-}  // namespace
 
 Keypad::Keypad(Face face) : face_(face) {
   const int gap = face == Face::Programmer ? 1 : 4;
