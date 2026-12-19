@@ -4,6 +4,7 @@
 #include "lcd.hpp"
 
 #include "lcdfont.hpp"
+#include "theme.hpp"
 
 #include <gdkmm/rgba.h>
 #include <glibmm/main.h>
@@ -24,16 +25,6 @@ constexpr int kRows = kLcdRows;
 static_assert(kCols == 5, "LCD glyphs are 5 columns");
 static_assert(kRows == 7, "LCD glyphs are 7 rows");
 
-struct Rgb {
-  double r;
-  double g;
-  double b;
-};
-
-constexpr Rgb kGlass{0xC3 / 255.0, 0xCE / 255.0, 0xB2 / 255.0};
-constexpr Rgb kInk{0x1E / 255.0, 0x24 / 255.0, 0x18 / 255.0};
-constexpr Rgb kGrid{0xAE / 255.0, 0xB9 / 255.0, 0x9E / 255.0};
-constexpr Rgb kShade{0x8E / 255.0, 0x99 / 255.0, 0x82 / 255.0};
 
 unsigned map_char(gunichar ch) {
   if (ch == 0x2212 || ch == 0x2013 || ch == 0x2014) return 0x2212;
@@ -63,17 +54,27 @@ void fill_px(const Cairo::RefPtr<Cairo::Context>& cr, int x, int y, int n) {
 }
 
 void draw_code(const Cairo::RefPtr<Cairo::Context>& cr, unsigned code, int x, int y, int scale,
-               int pitch) {
+               int pitch, bool settling) {
   std::uint8_t rows[7];
   const bool known = lcd_glyph(code, rows);
   const int cell = scale * pitch;
-  cr->set_source_rgb(kInk.r, kInk.g, kInk.b);
+  const Rgb ink = palette().ink;
+  const Rgb shadow = palette().ink_shadow;
   if (!known) {
+    cr->set_source_rgb(ink.r, ink.g, ink.b);
     cr->rectangle(x, y, kCols * cell, kRows * cell);
     cr->set_line_width(std::max(1, cell / 2));
     cr->stroke();
     return;
   }
+  cr->set_source_rgba(shadow.r, shadow.g, shadow.b, settling ? 0.18 : 0.32);
+  for (int row = 0; row < kRows; ++row) {
+    for (int col = 0; col < kCols; ++col) {
+      if ((rows[row] & (1 << (4 - col))) == 0) continue;
+      fill_px(cr, x + col * cell + 1, y + row * cell + 1, cell);
+    }
+  }
+  cr->set_source_rgba(ink.r, ink.g, ink.b, settling ? 0.82 : 1.0);
   for (int row = 0; row < kRows; ++row) {
     for (int col = 0; col < kCols; ++col) {
       if ((rows[row] & (1 << (4 - col))) == 0) continue;
@@ -84,7 +85,8 @@ void draw_code(const Cairo::RefPtr<Cairo::Context>& cr, unsigned code, int x, in
 
 void draw_block(const Cairo::RefPtr<Cairo::Context>& cr, int x, int y, int scale, int pitch) {
   const int cell = scale * pitch;
-  cr->set_source_rgb(kInk.r, kInk.g, kInk.b);
+  const Rgb ink = palette().ink;
+  cr->set_source_rgb(ink.r, ink.g, ink.b);
   cr->rectangle(x, y, kCols * cell, kRows * cell);
   cr->fill();
 }
@@ -92,8 +94,8 @@ void draw_block(const Cairo::RefPtr<Cairo::Context>& cr, int x, int y, int scale
 }  // namespace
 
 LcdView::LcdView() {
-  // Annunciator, expression, and result, plus a slim bezel. Fixed in every mode.
-  set_size_request(-1, 106);
+  // Silk strip, annunciator, expression, and result. Fixed in every mode.
+  set_size_request(-1, 122);
   set_hexpand(true);
   set_vexpand(false);
   set_can_focus(false);
@@ -102,7 +104,37 @@ LcdView::LcdView() {
 
 LcdView::~LcdView() {
   blink_.disconnect();
+  settle_.disconnect();
 }
+
+void LcdView::begin_settle() {
+  const std::int64_t now = g_get_monotonic_time();
+  const bool rapid = last_change_us_ != 0 && (now - last_change_us_) < 45000;
+  last_change_us_ = now;
+  if (settle_.connected()) settle_.disconnect();
+  if (rapid || g_getenv("LUNDUKE_CALC_NOBLINK")) {
+    settling_ = false;
+    return;
+  }
+  settling_ = true;
+  settle_ = Glib::signal_timeout().connect(
+      [this] {
+        settling_ = false;
+        queue_draw();
+        return false;
+      },
+      45);
+}
+
+void LcdView::set_flags(bool memory, bool busy, bool tape) {
+  if (memory_ == memory && busy_ == busy && tape_ == tape) return;
+  memory_ = memory;
+  busy_ = busy;
+  tape_ = tape;
+  queue_draw();
+}
+
+void LcdView::restyle() { queue_draw(); }
 
 void LcdView::cache_codes() {
   entry_codes_ = codes_of(entry_);
@@ -188,7 +220,10 @@ void LcdView::show_state(const Glib::ustring& entry, int cursor, const Glib::ust
   note_activity(entry, cursor);
   entry_ = entry;
   result_ = result;
-  if (entry_changed || result_changed) cache_codes();
+  if (entry_changed || result_changed) {
+    cache_codes();
+    begin_settle();
+  }
   cursor_ = std::max(0, cursor);
   if (cursor_ > static_cast<int>(entry_codes_.size())) cursor_ = static_cast<int>(entry_codes_.size());
   if (sel_lo > sel_hi) std::swap(sel_lo, sel_hi);
@@ -246,28 +281,61 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   double clip_y2 = h;
   cr->get_clip_extents(clip_x1, clip_y1, clip_x2, clip_y2);
 
-  get_style_context()->render_background(cr, 0, 0, w, h);
+  const Palette& pal = palette();
+  paint_chassis(cr, w, h);
 
-  constexpr double kRadius = 6;
-  round_rect(cr, 0.5, 0.5, w - 1, h - 1, kRadius);
-  cr->set_source_rgb(0x3A / 255.0, 0x44 / 255.0, 0x50 / 255.0);
+  const int silk_h = pal.show_silk ? 18 : 6;
+  if (pal.show_silk) {
+    auto layout = create_pango_layout("LUNDUKE CALCULATOR");
+    Pango::FontDescription silk_font("DejaVu Sans");
+    silk_font.set_size(7 * PANGO_SCALE);
+    silk_font.set_weight(Pango::WEIGHT_BOLD);
+    layout->set_font_description(silk_font);
+    cr->set_source_rgb(pal.silk.r, pal.silk.g, pal.silk.b);
+    cr->move_to(8, 3);
+    layout->show_in_cairo_context(cr);
+    if (pal.solar_cells > 0) {
+      const int cell_w = 14;
+      const int gap = 3;
+      const int total = pal.solar_cells * cell_w + (pal.solar_cells - 1) * gap;
+      int sx = w - 10 - total;
+      const int sy = 4;
+      for (int i = 0; i < pal.solar_cells; ++i) {
+        cr->set_source_rgb(pal.solar.r, pal.solar.g, pal.solar.b);
+        cr->rectangle(sx, sy, cell_w, 9);
+        cr->fill();
+        cr->set_source_rgba(pal.solar_hi.r, pal.solar_hi.g, pal.solar_hi.b, 0.85);
+        cr->rectangle(sx, sy, cell_w, 2);
+        cr->fill();
+        cr->set_source_rgba(0, 0, 0, 0.35);
+        cr->rectangle(sx, sy + 7, cell_w, 2);
+        cr->fill();
+        sx += cell_w + gap;
+      }
+    }
+  }
+
+  constexpr double kRadius = 5;
+  round_rect(cr, 0.5, silk_h + 0.5, w - 1, h - silk_h - 1, kRadius);
+  cr->set_source_rgb(pal.lcd_bezel.r, pal.lcd_bezel.g, pal.lcd_bezel.b);
   cr->fill();
 
   const double inset = 2.5;
   const int x0 = static_cast<int>(inset + 1);
-  const int y0 = static_cast<int>(inset + 1);
+  const int y0 = silk_h + static_cast<int>(inset + 1);
   const int gw = std::max(1, w - x0 * 2);
-  const int gh = std::max(1, h - y0 * 2);
+  const int gh = std::max(1, h - y0 - static_cast<int>(inset + 1));
   round_rect(cr, x0, y0, gw, gh, kRadius - 2);
-  cr->set_source_rgb(kGlass.r, kGlass.g, kGlass.b);
+  const Rgb glass = pal.glass;
+  cr->set_source_rgb(glass.r, glass.g, glass.b);
   cr->fill_preserve();
   cr->clip();
 
-  cr->set_source_rgba(kShade.r, kShade.g, kShade.b, 0.85);
+  cr->set_source_rgba(pal.glass_shade.r, pal.glass_shade.g, pal.glass_shade.b, 0.85);
   cr->rectangle(x0, y0, gw, 2);
   cr->rectangle(x0, y0, 2, gh);
   cr->fill();
-  cr->set_source_rgba(0xE4 / 255.0, 0xEB / 255.0, 0xD4 / 255.0, 0.55);
+  cr->set_source_rgba(pal.glass_lip.r, pal.glass_lip.g, pal.glass_lip.b, 0.55);
   cr->rectangle(x0, y0 + gh - 2, gw, 2);
   cr->rectangle(x0 + gw - 2, y0, 2, gh);
   cr->fill();
@@ -275,7 +343,8 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   constexpr int pitch = 2;
   // Pixel font. Antialiasing would blur a 1-dot grid and the integer scale.
   cr->set_antialias(Cairo::ANTIALIAS_NONE);
-  cr->set_source_rgb(kGrid.r, kGrid.g, kGrid.b);
+  const Rgb ghost = pal.ghost;
+  cr->set_source_rgb(ghost.r, ghost.g, ghost.b);
   const int grid_x0 = std::max(x0, static_cast<int>(clip_x1) - 1);
   const int grid_x1 = std::min(x0 + gw, static_cast<int>(clip_x2) + 1);
   const int grid_y0 = std::max(y0, static_cast<int>(clip_y1) - 1);
@@ -326,7 +395,8 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
       const int wpx = (b - a) * step - used * pitch;
       if (b > a && wpx > 0) {
         const int sx = origin - scroll + a * step;
-        cr->set_source_rgba(kInk.r, kInk.g, kInk.b, 0.16);
+        const Rgb ink = palette().ink;
+        cr->set_source_rgba(ink.r, ink.g, ink.b, 0.16);
         cr->rectangle(sx, y, wpx, kRows * used * pitch);
         cr->fill();
       }
@@ -350,7 +420,7 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
         const int gw_px = kCols * cell;
         const int gh_px = kRows * cell;
         if (gx + gw_px >= clip_x1 && gx <= clip_x2 && gy + gh_px >= clip_y1 && gy <= clip_y2) {
-          draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch);
+          draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch, settling_);
         }
         pen += step;
       }
@@ -359,18 +429,51 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     return used;
   };
 
-  Glib::ustring ann = angle_;
-  if (ann.empty() && base_.empty()) ann = "DEG";
-  if (!base_.empty()) {
-    if (!ann.empty()) ann += "  ";
-    ann += base_;
-  }
-  if (!width_.empty()) {
-    if (!ann.empty()) ann += "  ";
-    ann += width_;
-  }
   const int ann_h = kRows * pitch;
-  paint(codes_of(ann), 1, 1, y0 + pad, false, false, -1);
+  const int ann_y = y0 + pad;
+  auto lamp = [&](const Glib::ustring& text, bool on, int& x) {
+    const std::vector<unsigned> codes = codes_of(text);
+    const Rgb ink = palette().ink;
+    if (on) {
+      cr->set_source_rgb(ink.r, ink.g, ink.b);
+    } else {
+      cr->set_source_rgba(ink.r, ink.g, ink.b, 0.22);
+    }
+    int pen = x;
+    const int cell = pitch;
+    for (unsigned code : codes) {
+      std::uint8_t rows[7];
+      if (lcd_glyph(code, rows)) {
+        for (int row = 0; row < kRows; ++row) {
+          for (int col = 0; col < kCols; ++col) {
+            if ((rows[row] & (1 << (4 - col))) == 0) continue;
+            fill_px(cr, pen + col * cell, ann_y + row * cell, cell);
+          }
+        }
+      }
+      pen += kLcdAdvance * cell;
+    }
+    x = pen + pitch * 2;
+  };
+  int lamp_x = inner_l;
+  if (!base_.empty()) {
+    lamp(base_, true, lamp_x);
+    if (!width_.empty()) lamp(width_, true, lamp_x);
+  } else {
+    lamp("DEG", angle_ == "DEG", lamp_x);
+    lamp("RAD", angle_ == "RAD", lamp_x);
+  }
+  int right_x = inner_r;
+  auto lamp_right = [&](const Glib::ustring& text, bool on) {
+    const int width_px = static_cast<int>(text.size()) * kLcdAdvance * pitch;
+    right_x -= width_px;
+    int x = right_x;
+    lamp(text, on, x);
+    right_x -= pitch * 2;
+  };
+  lamp_right("TAPE", tape_);
+  lamp_right("BUSY", busy_);
+  lamp_right("MEM", memory_);
 
   int big_scale = 3;
   const int floor = y0 + pad + ann_h + pitch * 2;

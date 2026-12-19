@@ -48,6 +48,7 @@ int main() {
     fresh.load();
     expect(!fresh.show_tape, "missing settings file hides the paper tape");
     expect(fresh.faceplate == 0, "fresh launch is Basic");
+    expect(fresh.theme == 0, "fresh launch is Classic Dark");
     expect(fresh.width == 480 && fresh.height == 600, "fresh window hugs the face");
   }
   write_ini("[general]\nwidth=480\nheight=600\n");
@@ -72,6 +73,42 @@ int main() {
     expect(partial.digits == 12, "other keys still load");
     expect(partial.faceplate == 1, "faceplate loads");
     expect(!partial.show_tape, "a file with no tape key hides the paper tape");
+    expect(partial.theme == 0, "a file with no theme key stays Classic Dark");
+  }
+  write_ini("[general]\ntheme=1\n");
+  {
+    lc::Settings braun;
+    braun.load();
+    expect(braun.theme == 1, "saved Braun Light reloads");
+    expect(!braun.show_tape, "Braun Light still hides the paper tape by default");
+  }
+  write_ini("[general]\ntheme=2\n");
+  {
+    lc::Settings amber;
+    amber.load();
+    expect(amber.theme == 2, "saved Backlit Amber reloads");
+  }
+  write_ini("[general]\ntheme=9\n");
+  {
+    lc::Settings bad;
+    bad.load();
+    expect(bad.theme == 0, "an invalid theme falls back to Classic Dark");
+  }
+  write_ini("[general]\ntheme=-3\n");
+  {
+    lc::Settings neg;
+    neg.load();
+    expect(neg.theme == 0, "a negative theme falls back to Classic Dark");
+  }
+  {
+    lc::Settings round;
+    round.theme = 2;
+    round.show_tape = false;
+    round.save();
+    lc::Settings again;
+    again.load();
+    expect(again.theme == 2, "save writes the faceplate theme");
+    expect(!again.show_tape, "save keeps the paper tape hidden");
   }
   write_ini("[general]\nshow_tape=true\n");
   {

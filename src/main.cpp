@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 LCOS <lcos@lunduke.com>
 
+#include "settings.hpp"
+#include "theme.hpp"
 #include "version.hpp"
 #include "window.hpp"
 
@@ -19,61 +21,6 @@
 
 namespace {
 
-const char kCss[] =
-    "button.key { font-weight: bold; padding: 1px 2px; min-width: 0; }\n"
-    "button.key:hover { box-shadow: inset 0 0 0 1px alpha(@theme_fg_color, 0.35); }\n"
-    "button.key:active { box-shadow: inset 0 0 0 1px alpha(@theme_fg_color, 0.55); }\n"
-    "button.key-basic { font-size: 13pt; min-height: 32px; min-width: 0; }\n"
-    "button.key-sci { font-size: 9pt; min-height: 22px; min-width: 0; }\n"
-    "button.key-prog {\n"
-    "  font-size: 10pt;\n"
-    "  min-height: 32px;\n"
-    "  min-width: 0;\n"
-    "  padding: 0 1px;\n"
-    "  margin: 0;\n"
-    "  border-width: 1px;\n"
-    "}\n"
-    "button.bitcell {\n"
-    "  font-family: \"DejaVu Sans Mono\", monospace;\n"
-    "  font-size: 9pt;\n"
-    "  min-width: 0;\n"
-    "  min-height: 18px;\n"
-    "  padding: 0;\n"
-    "  margin: 0;\n"
-    "  border-width: 1px;\n"
-    "}\n"
-    "button.ascii-cell {\n"
-    "  font-size: 11pt;\n"
-    "  min-width: 22px;\n"
-    "  min-height: 24px;\n"
-    "  padding: 0;\n"
-    "}\n"
-    "label.bit-index {\n"
-    "  font-family: \"DejaVu Sans Mono\", monospace;\n"
-    "  font-size: 7pt;\n"
-    "}\n"
-    "label.base-name { font-weight: bold; }\n"
-    "button.word-size { min-width: 0; padding: 1px 6px; font-size: 9pt; }\n"
-    ".base-selected,\n"
-    ".base-selected label {\n"
-    "  background-color: @theme_selected_bg_color;\n"
-    "  color: @theme_selected_fg_color;\n"
-    "}\n"
-    "entry.lcd-input {\n"
-    "  opacity: 0;\n"
-    "  min-height: 1px;\n"
-    "  padding: 0;\n"
-    "  margin: 0;\n"
-    "  border: none;\n"
-    "  background: none;\n"
-    "  color: transparent;\n"
-    "  caret-color: transparent;\n"
-    "  box-shadow: none;\n"
-    "}\n"
-    "label.mono {\n"
-    "  font-family: \"DejaVu Sans Mono\", monospace;\n"
-    "  font-size: 9pt;\n"
-    "}\n";
 
 void load_icon() {
   const char* paths[] = {
@@ -144,16 +91,7 @@ int main(int argc, char** argv) {
 
   lc::MainWindow window(started, self_test);
   window.show_all();
-  try {
-    auto css = Gtk::CssProvider::create();
-    css->load_from_data(kCss);
-    if (Gdk::Screen::get_default()) {
-      Gtk::StyleContext::add_provider_for_screen(
-          Gdk::Screen::get_default(), css, GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    }
-  } catch (const Glib::Error& err) {
-    std::cerr << err.what() << "\n";
-  }
+  lc::install_theme_css();
   window.refit();
   // The first map happens before this stylesheet is installed, so the window
   // can open taller than 600. Apply the saved size again once styles are in.

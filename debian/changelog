@@ -1,3 +1,18 @@
+lunduke-calculator (1.1.0-4) unstable; urgency=medium
+
+  * Restyle the calculator as retro hardware. Classic Dark is the default
+    faceplate, with Braun Light and Backlit Amber on View > Faceplate.
+    The choice is saved in settings.ini. A missing or invalid value stays
+    Classic Dark.
+  * Draw a sunken dot-matrix LCD with a faint unlit grid, a 1 px ink
+    shadow, and DEG, RAD, MEM, BUSY, and TAPE lamps. Programmer mode
+    keeps the base and word size in place of DEG and RAD.
+  * Give the keys sculpted caps that sink when pressed, including a short
+    flash when the same key is typed. The paper tape is receipt paper
+    with a torn top edge, and it stays hidden until View > Paper Tape.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Sat, 19 Dec 2026 12:00:00 -0600
+
 lunduke-calculator (1.1.0-3) unstable; urgency=medium
 
   * Keep unit-named tape variables such as b in the dependency graph,

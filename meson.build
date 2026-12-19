@@ -77,6 +77,8 @@ app_src = files(
   'src/keypad.cpp',
   'src/progface.cpp',
   'src/settings.cpp',
+  'src/theme.cpp',
+  'src/facepanel.cpp',
   'src/worker.cpp',
   'src/tools.cpp',
 )
@@ -120,7 +122,7 @@ test(
   ],
   timeout: 60,
   is_parallel: false,
-  env: [lsan, 'GTK_THEME=Adwaita', 'HOME=/tmp/lc-layout-adwaita'],
+  env: [lsan, 'GTK_THEME=Adwaita', 'HOME=/tmp/lc-layout-adwaita', 'LUNDUKE_CALC_NOANIM=1'],
 )
 test(
   'layout-clearlooks',
@@ -135,7 +137,7 @@ test(
   ],
   timeout: 60,
   is_parallel: false,
-  env: [lsan, 'GTK_THEME=Clearlooks-Phenix', 'HOME=/tmp/lc-layout-clearlooks'],
+  env: [lsan, 'GTK_THEME=Clearlooks-Phenix', 'HOME=/tmp/lc-layout-clearlooks', 'LUNDUKE_CALC_NOANIM=1'],
 )
 
 install_data(

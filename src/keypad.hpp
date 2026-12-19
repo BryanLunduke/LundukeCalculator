@@ -22,6 +22,7 @@ class Keypad : public Gtk::Grid {
   ~Keypad() override;
   void flash_key(guint keyval);
   void set_input_base(int base);
+  void restyle();
 
   sigc::signal<void, Glib::ustring> signal_insert;
   sigc::signal<void, Glib::ustring> signal_action;

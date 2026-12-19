@@ -84,6 +84,13 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   worker_.dispatcher().connect([this] { on_calc_done(); });
 
   load_session();
+  if (const char* theme = std::getenv("LUNDUKE_CALC_THEME")) {
+    const std::string name(theme);
+    if (name == "1" || name == "braun" || name == "Braun") settings_.theme = 1;
+    else if (name == "2" || name == "amber" || name == "Amber") settings_.theme = 2;
+    else settings_.theme = 0;
+  }
+  apply_theme();
   if (std::getenv("LUNDUKE_CALC_TIMING")) {
     std::cerr << "after_session_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
   }
@@ -145,19 +152,23 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     if (updating_) return;
     switch_doc(static_cast<int>(page));
   });
-  paned_.pack1(notebook_, true, true);
-  paned_.pack2(right_, true, true);
+  paned_.pack1(right_, true, true);
+  paned_.pack2(notebook_, true, true);
   paned_.set_position(settings_.paned_basic);
   paned_.set_wide_handle(false);
   paned_.property_position().signal_changed().connect([this] {
     if (updating_) return;
     const int pos = paned_.get_position();
     if (pos < 120) return;
-    if (settings_.faceplate == 1) settings_.paned_sci = pos;
-    else if (settings_.faceplate == 2) settings_.paned_prog = pos;
+    int width = get_allocated_width();
+    if (width < 400) width = settings_.width;
+    int tape_w = width - pos;
+    if (tape_w < 120) return;
+    if (settings_.faceplate == 1) settings_.paned_sci = tape_w;
+    else if (settings_.faceplate == 2) settings_.paned_prog = tape_w;
     else {
-      settings_.paned_basic = pos;
-      settings_.paned = pos;
+      settings_.paned_basic = tape_w;
+      settings_.paned = tape_w;
     }
   });
 
@@ -395,6 +406,23 @@ void MainWindow::build_menu() {
   });
   mi_tape_->add_accelerator("activate", accel_, GDK_KEY_t, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
   view_menu_->append(*mi_tape_);
+  view_menu_->append(*Gtk::manage(new Gtk::SeparatorMenuItem()));
+  auto* face_menu = Gtk::manage(new Gtk::Menu());
+  Gtk::RadioMenuItem::Group theme_group;
+  auto theme_item = [&](const char* label, int theme) {
+    auto* menu_item = Gtk::manage(new Gtk::RadioMenuItem(theme_group, label, true));
+    menu_item->signal_toggled().connect([this, menu_item, theme] {
+      if (!updating_ && menu_item->get_active()) set_theme_choice(theme);
+    });
+    face_menu->append(*menu_item);
+    return menu_item;
+  };
+  mi_theme_classic_ = theme_item("Classic Dark (HP-48GX)", 0);
+  mi_theme_braun_ = theme_item("Braun Light", 1);
+  mi_theme_amber_ = theme_item("Backlit Amber", 2);
+  auto* face_item_menu = Gtk::manage(new Gtk::MenuItem("_Faceplate", true));
+  face_item_menu->set_submenu(*face_menu);
+  view_menu_->append(*face_item_menu);
   view_item_ = Gtk::manage(new Gtk::MenuItem("_View", true));
   view_item_->set_submenu(*view_menu_);
 
@@ -699,6 +727,7 @@ void MainWindow::show_busy(bool on) {
     spinner_.stop();
     spinner_.hide();
   }
+  lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
 }
 
 void MainWindow::on_calc_done() {
@@ -829,6 +858,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
     const bool show = show_result && !result.empty();
     lcd_.show_state(typed, entry_.get_position(), show ? result : std::string(), show && error, angle, base,
                     width, entry_.has_focus(), false, sel_lo, sel_hi);
+    lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
     return;
   }
   if (editing_ < 0 && !tape().lines.empty()) {
@@ -844,6 +874,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
     }
     if (bad || !shown.empty()) {
       lcd_.show_state(line.input, 0, shown, bad, angle, base, width, false, true);
+      lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
       return;
     }
   }
@@ -851,6 +882,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
   (void)error;
   (void)show_result;
   lcd_.show_state("", 0, "", false, angle, base, width, entry_.has_focus(), false);
+  lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
 }
 
 void MainWindow::refresh_status() {
@@ -881,6 +913,7 @@ void MainWindow::refresh_status() {
     text += "    " + docs_[static_cast<std::size_t>(active_doc_)].title;
   }
   status_.set_text(text);
+  lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
 }
 
 void MainWindow::set_status(const Glib::ustring& text) {
@@ -1023,7 +1056,9 @@ int MainWindow::tape_span() const {
   if (settings_.faceplate == 1) pos = settings_.paned_sci;
   else if (settings_.faceplate == 2) pos = settings_.paned_prog;
   if (settings_.show_tape && paned_.get_parent() == &root_) {
-    const int live = paned_.get_position();
+    int width = get_allocated_width();
+    if (width < 400) width = settings_.width;
+    const int live = width - paned_.get_position();
     if (live >= 120) pos = live;
   }
   if (pos < 160) pos = 160;
@@ -1045,8 +1080,37 @@ void MainWindow::resize_for_tape(bool on) {
   settings_.height = h;
   layout_width_ = w;
   set_default_size(w, h);
-  resize(w, h);
-  if (get_window()) get_window()->resize(w, h);
+  if (!get_mapped() || std::getenv("LUNDUKE_CALC_NOANIM")) {
+    resize(w, h);
+    if (get_window()) get_window()->resize(w, h);
+    return;
+  }
+  int start_w = 0;
+  int start_h = 0;
+  get_size(start_w, start_h);
+  if (start_w < 200) start_w = w;
+  const int target = w;
+  const int height = h;
+  auto step = std::make_shared<int>(0);
+  Glib::signal_timeout().connect(
+      [this, start_w, target, height, step] {
+        ++*step;
+        const double t = std::min(1.0, *step / 8.0);
+        const int now = start_w + static_cast<int>((target - start_w) * t);
+        layout_width_ = now;
+        resize(now, height);
+        if (get_window()) get_window()->resize(now, height);
+        fit_paned();
+        if (*step >= 8) {
+          layout_width_ = target;
+          resize(target, height);
+          if (get_window()) get_window()->resize(target, height);
+          fit_paned();
+          return false;
+        }
+        return true;
+      },
+      16);
 }
 
 void MainWindow::set_show_tape(bool on) {
@@ -1072,7 +1136,11 @@ void MainWindow::apply_tape_visibility() {
   if (settings_.show_tape) {
     if (right_.get_parent() != &paned_) {
       detach(right_);
-      paned_.pack2(right_, true, true);
+      paned_.pack1(right_, true, true);
+    }
+    if (notebook_.get_parent() != &paned_) {
+      detach(notebook_);
+      paned_.pack2(notebook_, true, true);
     }
     if (paned_.get_parent() != &root_) {
       detach(paned_);
@@ -1099,6 +1167,7 @@ void MainWindow::apply_tape_visibility() {
     notebook_.hide();
     right_.show();
   }
+  lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
   queue_resize();
 }
 
@@ -1107,15 +1176,17 @@ void MainWindow::fit_paned() {
   int width = get_allocated_width();
   // A resize requested in the same turn has not landed in the allocation yet.
   if (layout_width_ > width) width = layout_width_;
+  if (settings_.width > width) width = settings_.width;
   if (width < 400) width = settings_.width > 0 ? settings_.width : 800;
-  int pos = settings_.paned_basic;
-  if (settings_.faceplate == 1) pos = settings_.paned_sci;
-  else if (settings_.faceplate == 2) pos = settings_.paned_prog;
+  int tape_w = settings_.paned_basic;
+  if (settings_.faceplate == 1) tape_w = settings_.paned_sci;
+  else if (settings_.faceplate == 2) tape_w = settings_.paned_prog;
   const int min_tape = 240;
-  const int min_right = settings_.faceplate == 2 ? 500 : 400;
-  if (pos < min_tape) pos = min_tape;
-  if (width - pos < min_right) pos = std::max(min_tape, width - min_right);
-  if (pos > width - 160) pos = std::max(min_tape, width - 160);
+  const int min_calc = settings_.faceplate == 2 ? 500 : 400;
+  if (tape_w < min_tape) tape_w = min_tape;
+  if (width - tape_w < min_calc) tape_w = std::max(min_tape, width - min_calc);
+  if (tape_w > width - 160) tape_w = std::max(min_tape, width - 160);
+  const int pos = std::max(160, width - tape_w);
   updating_ = true;
   paned_.set_position(pos);
   updating_ = false;
@@ -1176,6 +1247,10 @@ bool MainWindow::check_layout(std::string& why) {
   }
   if (mi_tape_ && mi_tape_->get_active()) {
     why = "Paper Tape is checked without a saved preference";
+    return false;
+  }
+  if (settings_.theme != 0) {
+    why = "fresh launch is not Classic Dark";
     return false;
   }
   struct Case {
@@ -1390,6 +1465,30 @@ bool MainWindow::check_layout(std::string& why) {
       return false;
     }
   }
+  set_face(0);
+  for (int theme = 0; theme <= 2; ++theme) {
+    set_theme_choice(theme);
+    refit();
+    pump();
+    Gtk::Requisition minimum;
+    Gtk::Requisition natural;
+    root_.get_preferred_size(minimum, natural);
+    const int allocated_w = get_allocated_width();
+    const int allocated_h = get_allocated_height();
+    std::cerr << "theme " << theme << " min=" << minimum.width << "x" << minimum.height
+              << " natural=" << natural.width << "x" << natural.height << " allocated=" << allocated_w << "x"
+              << allocated_h << "\n";
+    if (natural.width > 800 || natural.height > 600 || allocated_w > 800 || allocated_h > 600 ||
+        minimum.width > 800 || minimum.height > 600) {
+      why = "theme " + std::to_string(theme) + " does not fit 800x600";
+      return false;
+    }
+    if (!widget_inside(*this, stack_, "keypad", why) || !widget_inside(*this, lcd_, "display", why)) {
+      why = "theme " + std::to_string(theme) + ": " + why;
+      return false;
+    }
+  }
+  set_theme_choice(0);
   return true;
 }
 
@@ -1410,6 +1509,9 @@ void MainWindow::sync_mode_menu() {
   if (mi_fraction_) mi_fraction_->set_active(settings_.fraction);
   if (mi_degrees_) mi_degrees_->set_active(settings_.degrees);
   if (mi_tape_) mi_tape_->set_active(settings_.show_tape);
+  if (mi_theme_classic_) mi_theme_classic_->set_active(settings_.theme == 0);
+  if (mi_theme_braun_) mi_theme_braun_->set_active(settings_.theme == 1);
+  if (mi_theme_amber_) mi_theme_amber_->set_active(settings_.theme == 2);
   updating_ = was;
   const bool prog = settings_.faceplate == 2;
   auto reveal = [prog](Gtk::Widget* widget) {
@@ -1432,6 +1534,32 @@ void MainWindow::sync_mode_menu() {
   if (mi_float_) mi_float_->set_sensitive(prog);
   if (mi_ascii_) mi_ascii_->set_sensitive(prog);
   if (mi_fields_) mi_fields_->set_sensitive(prog);
+}
+
+void MainWindow::apply_theme() {
+  settings_.theme = clamp_theme(settings_.theme);
+  set_theme(theme_from_int(settings_.theme));
+  install_theme_css();
+  right_.restyle();
+  lcd_.restyle();
+  tape_view_.restyle();
+  if (basic_pad_) basic_pad_->restyle();
+  if (sci_pad_) sci_pad_->restyle();
+  if (prog_pad_) prog_pad_->restyle();
+  if (prog_) prog_->queue_draw();
+  queue_draw();
+}
+
+void MainWindow::set_theme_choice(int theme) {
+  theme = clamp_theme(theme);
+  if (settings_.theme == theme && current_theme() == theme_from_int(theme)) {
+    sync_mode_menu();
+    return;
+  }
+  settings_.theme = theme;
+  apply_theme();
+  sync_mode_menu();
+  settings_.save();
 }
 
 void MainWindow::set_face(int face) {
@@ -1627,8 +1755,8 @@ void MainWindow::save_state() {
   // A hidden tape reports a zero split. Keep the position the user set
   // while the tape was showing.
   if (settings_.show_tape && paned_.get_parent() == &root_) {
-    const int pos = paned_.get_position();
-    if (pos >= 120) settings_.paned = pos;
+    const int tape_w = w - paned_.get_position();
+    if (tape_w >= 120) settings_.paned = tape_w;
   }
   settings_.save();
   save_tape();
@@ -2150,7 +2278,8 @@ void MainWindow::show_whats_new() {
       "File > New Tape opens another tape. File > Tapes switches among them.\n"
       "Choose Basic, Scientific, or Programmer from the Mode menu.\n"
       "Hex, word size, and the tool windows appear only in Programmer mode.\n"
-      "View sets fractions, degrees, and the paper tape. A fresh launch hides the tape.\n"
+      "View sets fractions, degrees, the paper tape, and the hardware faceplate.\n"
+      "A fresh launch uses Classic Dark and hides the tape.\n"
       "The LCD keeps the last lit pixel against the right edge.\n"
       "Drag a number and every dependent line follows.\n"
       "Results line up on the decimal, negatives are carbon red, and units are muted.\n"
