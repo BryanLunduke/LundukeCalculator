@@ -301,6 +301,8 @@ Resolved resolve_unit(const UNode& n, const Options& opt) {
   return r;
 }
 
+Value reject_below_absolute_zero(Value v);
+
 Value apply_resolved(const Value& coef, const Resolved& ru, const Options& opt) {
   if (!coef.ok()) return coef;
   if (coef.is_date || coef.is_day_count || coef.is_percent || coef.affine || coef.temp_delta ||
@@ -376,7 +378,22 @@ Value apply_resolved(const Value& coef, const Resolved& ru, const Options& opt) 
       }
     }
   }
+  return reject_below_absolute_zero(v);
+}
+
+Value reject_below_absolute_zero(Value v) {
+  if (!v.ok() || !v.affine) return v;
+  if (v.is_rational() && v.q() < 0) {
+    return Value::error("Temperature is below absolute zero");
+  }
+  if (v.is_real() && v.real_ptr() && mpfr_sgn(v.real_ptr()) < 0) {
+    return Value::error("Temperature is below absolute zero");
+  }
   return v;
+}
+
+bool scales_on_kelvin(const Value& v) {
+  return v.affine && v.unit_offset == 0;
 }
 
 Value convert_resolved(const Value& v, const Resolved& ru) {
@@ -409,7 +426,7 @@ Value convert_resolved(const Value& v, const Resolved& ru) {
     r.ambiguous_meter = false;
     r.customary = false;
     r.temp_delta = false;
-    return r;
+    return reject_below_absolute_zero(r);
   }
   if (v.temp_delta) {
     return Value::error("Can't convert a temperature difference that way");
@@ -494,6 +511,8 @@ bool whole_shift(const Value& v, mpq_class& days, bool& whole) {
 }
 
 Value scale_temp(const Value& temp, const Value& scalar, const Options& opt) {
+  // Checked by the caller for multiply and divide. Negation still uses this
+  // path, and a negative Celsius reading can stay above absolute zero.
   if (temp.is_rational() && scalar.is_rational()) {
     if (is_zero_q(temp.unit_factor)) return Value::error("That temperature scale is broken");
     const mpq_class display = (temp.q() - temp.unit_offset) / temp.unit_factor;
@@ -505,7 +524,7 @@ Value scale_temp(const Value& temp, const Value& scalar, const Options& opt) {
     r.unit_offset = temp.unit_offset;
     r.unit_symbol = temp.unit_symbol;
     r.unit_locked = temp.unit_locked;
-    return r;
+    return reject_below_absolute_zero(r);
   }
   auto tr = as_real(temp, opt);
   auto sc = as_real(scalar, opt);
@@ -521,7 +540,7 @@ Value scale_temp(const Value& temp, const Value& scalar, const Options& opt) {
   r.unit_offset = temp.unit_offset;
   r.unit_symbol = temp.unit_symbol;
   r.unit_locked = temp.unit_locked;
-  return r;
+  return reject_below_absolute_zero(r);
 }
 
 Value add_temp(const Value& a, const Value& b, bool subtract, const Options& opt) {
@@ -538,7 +557,7 @@ Value add_temp(const Value& a, const Value& b, bool subtract, const Options& opt
     r.unit_offset = a.unit_offset;
     r.unit_symbol = a.unit_symbol;
     r.unit_locked = a.unit_locked;
-    return r;
+    return reject_below_absolute_zero(r);
   }
   if (a.affine && b.affine) {
     if (!subtract) {
@@ -561,7 +580,7 @@ Value add_temp(const Value& a, const Value& b, bool subtract, const Options& opt
     r.unit_factor = a.unit_factor;
     r.unit_offset = a.unit_offset;
     r.unit_symbol = a.unit_symbol;
-    return r;
+    return reject_below_absolute_zero(r);
   }
   (void)opt;
   return Value::error(subtract ? "Can't subtract those temperatures" : "Can't add those temperatures");
@@ -1208,8 +1227,18 @@ Value mul_values(const Value& aa, const Value& bb, const Options& opt) {
   if ((a.affine && !b.dimensionless()) || (b.affine && !a.dimensionless())) {
     return Value::error("Can't multiply temperatures");
   }
-  if (a.affine && b.dimensionless()) return scale_temp(a, b, opt);
-  if (b.affine && a.dimensionless()) return scale_temp(b, a, opt);
+  if (a.affine && b.dimensionless()) {
+    if (!scales_on_kelvin(a)) {
+      return Value::error("Can't multiply a Celsius or Fahrenheit temperature");
+    }
+    return scale_temp(a, b, opt);
+  }
+  if (b.affine && a.dimensionless()) {
+    if (!scales_on_kelvin(b)) {
+      return Value::error("Can't multiply a Celsius or Fahrenheit temperature");
+    }
+    return scale_temp(b, a, opt);
+  }
   if (a.unit_inverse || b.unit_inverse) {
     mpq_class shown;
     if (a.unit_inverse && b.dimensionless() && !b.is_date && shown_of(a, shown) && b.is_rational()) {
@@ -1288,6 +1317,9 @@ Value div_values(const Value& a, const Value& b, const Options& opt) {
   if (a.is_date || b.is_date) return Value::error("Can't divide a date");
   if (a.affine || b.affine) {
     if (a.affine && b.dimensionless() && !b.is_percent && b.is_rational() && !is_zero_q(b.q())) {
+      if (!scales_on_kelvin(a)) {
+        return Value::error("Can't divide a Celsius or Fahrenheit temperature");
+      }
       Value inv = Value::rational(q_make(1, 1) / b.q());
       return scale_temp(a, inv, opt);
     }
@@ -2261,7 +2293,7 @@ Value Runner::eval_node(const Node* n) {
         if (!v.ok()) return v;
         if (n->text == "-") {
           // Affine temperatures negate on the displayed scale, not in kelvin.
-          if (v.affine) return scale_temp(v, Value::rational(-1), opt);
+          if (v.affine) return reject_below_absolute_zero(scale_temp(v, Value::rational(-1), opt));
           return negate_value(v);
         }
         if (n->text == "%") {

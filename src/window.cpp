@@ -595,6 +595,7 @@ void MainWindow::wire() {
       }
       if (editing_ >= 0) cancel_edit();
       else entry_.set_text("");
+      continue_ans_ = false;
       return true;
     }
     if (event->keyval == GDK_KEY_Tab && editing_ >= 0 &&
@@ -622,6 +623,24 @@ void MainWindow::wire() {
     if (event->keyval == GDK_KEY_Home && (event->state & GDK_CONTROL_MASK) && !tape().lines.empty()) {
       begin_edit(0);
       return true;
+    }
+    const bool typed_op = event->keyval == GDK_KEY_plus || event->keyval == GDK_KEY_minus ||
+                          event->keyval == GDK_KEY_asterisk || event->keyval == GDK_KEY_slash ||
+                          event->keyval == GDK_KEY_KP_Add || event->keyval == GDK_KEY_KP_Subtract ||
+                          event->keyval == GDK_KEY_KP_Multiply || event->keyval == GDK_KEY_KP_Divide;
+    if (typed_op && continue_from_ans()) {
+      const char* op = "+";
+      if (event->keyval == GDK_KEY_minus || event->keyval == GDK_KEY_KP_Subtract) op = "-";
+      else if (event->keyval == GDK_KEY_asterisk || event->keyval == GDK_KEY_KP_Multiply) op = "*";
+      else if (event->keyval == GDK_KEY_slash || event->keyval == GDK_KEY_KP_Divide) op = "/";
+      entry_.set_text(std::string("ans ") + op);
+      entry_.set_position(static_cast<int>(entry_.get_text().size()));
+      continue_ans_ = false;
+      return true;
+    }
+    if (continue_ans_ && event->keyval != GDK_KEY_Shift_L && event->keyval != GDK_KEY_Shift_R &&
+        event->keyval != GDK_KEY_Control_L && event->keyval != GDK_KEY_Control_R) {
+      continue_ans_ = false;
     }
     return false;
   });
@@ -781,7 +800,11 @@ void MainWindow::on_calc_done() {
     tape_view_.refresh();
     // A heavy entry such as 5! was painted from the worker preview above.
     // Clearing it here wiped that result before the next frame.
-    if (trim_copy(entry_.get_text()).empty()) push_lcd("", false, false);
+    if (trim_copy(entry_.get_text()).empty()) {
+      push_lcd("", false, false);
+      continue_ans_ = editing_ < 0 && !tape().lines.empty() && tape().lines.back().error.empty() &&
+                      tape().lines.back().result.ok();
+    }
     sync_tools();
     refresh_status();
     if (std::getenv("LUNDUKE_CALC_SHOW") && !tape().lines.empty()) {
@@ -1608,6 +1631,41 @@ bool MainWindow::check_layout(std::string& why) {
     return false;
   }
   set_face(0);
+  tape().clear();
+  editing_ = -1;
+  entry_.set_text("2+2");
+  commit_entry();
+  for (int i = 0; i < 40 && (calc_pending_ || tape().lines.empty() || !tape().lines.back().result.ok()); ++i) {
+    pump();
+  }
+  insert_text("+");
+  if (entry_.get_text() != "ans +") {
+    why = "operator after equals did not continue from ans, entry is " + entry_.get_text();
+    return false;
+  }
+  insert_text("3");
+  commit_entry();
+  for (int i = 0; i < 40 && (calc_pending_ || tape().lines.size() < 2 || !tape().lines.back().result.ok()); ++i) {
+    pump();
+  }
+  if (tape().lines.size() < 2 || tape().lines.back().result.format(false, 20) != "7") {
+    why = "ans + 3 did not make 7";
+    return false;
+  }
+  entry_.set_text("2+2");
+  commit_entry();
+  for (int i = 0; i < 40 && calc_pending_; ++i) pump();
+  insert_text("9");
+  if (entry_.get_text() != "9") {
+    why = "digit after equals did not start fresh, entry is " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("");
+  commit_entry();
+  if (!entry_.get_text().empty()) {
+    why = "repeating equals changed the entry";
+    return false;
+  }
   return true;
 }
 
@@ -1721,9 +1779,24 @@ void MainWindow::toggle_bit(int bit) {
   entry_.grab_focus();
 }
 
+bool MainWindow::continue_from_ans() {
+  if (!continue_ans_ || editing_ >= 0) return false;
+  if (!trim_copy(entry_.get_text()).empty()) return false;
+  if (tape().lines.empty()) return false;
+  const TapeLine& line = tape().lines.back();
+  return line.error.empty() && line.result.ok();
+}
+
 void MainWindow::insert_text(const Glib::ustring& text) {
+  Glib::ustring insert = text;
+  if ((text == "+" || text == "-" || text == "*" || text == "/") && continue_from_ans()) {
+    insert = "ans " + text;
+    continue_ans_ = false;
+  } else if (continue_ans_) {
+    continue_ans_ = false;
+  }
   int pos = entry_.get_position();
-  entry_.insert_text(text, static_cast<int>(text.bytes()), pos);
+  entry_.insert_text(insert, static_cast<int>(insert.bytes()), pos);
   entry_.set_position(pos);
   entry_.grab_focus();
 }
@@ -1734,6 +1807,7 @@ void MainWindow::on_action(const Glib::ustring& action) {
   } else if (action == "clear") {
     if (editing_ >= 0) cancel_edit();
     entry_.set_text("");
+    continue_ans_ = false;
     entry_.grab_focus();
   } else if (action == "backspace") {
     const int pos = entry_.get_position();
@@ -1805,6 +1879,7 @@ void MainWindow::commit_entry() {
   updating_ = true;
   entry_.set_text("");
   updating_ = false;
+  continue_ans_ = false;
   recalc();
   save_tape();
   tape_view_.scroll_to_bottom();

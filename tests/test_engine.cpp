@@ -447,7 +447,8 @@ void test_round3() {
 
   expect_eq(fmt("abs(-5 C)"), "5 °C", "abs celsius");
   expect_eq(fmt("abs(-40 F)"), "40 °F", "abs fahrenheit");
-  expect_eq(fmt("abs(-300 C)"), "300 °C", "abs deep cold");
+  expect(fmt("abs(-300 C)").find("absolute zero") != std::string::npos, "abs of a temperature below zero is rejected");
+  expect_eq(fmt("abs(-40 C)"), "40 °C", "abs of a valid cold temperature");
 
   expect_eq(fmt("5 ft mod 2 ft"), "1 ft", "mod feet");
   expect_eq(fmt("5 m mod 2 m"), "1 m", "mod meters");
@@ -813,22 +814,22 @@ void test_audit_fixes() {
     lc::Engine engine;
     lc::Options opt;
     lc::Tape tape;
-    tape.add_line("b = 2");
-    tape.add_line("b + 1");
+    tape.add_line("bb = 2");
+    tape.add_line("bb + 1");
     tape.recalculate(engine, opt);
-    expect_eq(tape.lines[1].result.format(false, 20), "3", "b+1 before edit");
-    tape.set_line(0, "b = 9");
+    expect_eq(tape.lines[1].result.format(false, 20), "3", "bb+1 before edit");
+    tape.set_line(0, "bb = 9");
     tape.recalculate_from(engine, opt, 0);
-    expect_eq(tape.lines[0].result.format(false, 20), "9", "edited b");
-    expect_eq(tape.lines[1].result.format(false, 20), "10", "b+1 follows live edit");
-    expect(tape.last_eval_count == 2, "unit-named edit reevaluates the dependent line");
+    expect_eq(tape.lines[0].result.format(false, 20), "9", "edited bb");
+    expect_eq(tape.lines[1].result.format(false, 20), "10", "bb+1 follows live edit");
+    expect(tape.last_eval_count == 2, "named edit reevaluates the dependent line");
 
     lc::Tape cycle;
-    cycle.add_line("b = c");
-    cycle.add_line("c = b");
+    cycle.add_line("bb = cc");
+    cycle.add_line("cc = bb");
     cycle.recalculate(engine, opt);
-    expect(cycle.lines[0].in_cycle && cycle.lines[1].in_cycle, "b/c cycle detected");
-    expect(cycle.lines[0].error.find("cycle") != std::string::npos, "b/c cycle error");
+    expect(cycle.lines[0].in_cycle && cycle.lines[1].in_cycle, "bb/cc cycle detected");
+    expect(cycle.lines[0].error.find("cycle") != std::string::npos, "bb/cc cycle error");
   }
 
   // L3: a name defined only later is not a forward dependency.
@@ -904,6 +905,57 @@ void test_audit_fixes() {
          "month 13 does not start with a blank name");
 }
 
+void test_release_1106() {
+  expect_eq(fmt("5 m / 2 in cm"), "250 cm", "divide then convert length");
+  expect_eq(fmt("1 m / 2 in cm"), "50 cm", "metre quotient in centimetres");
+  expect_eq(fmt("1 in in cm"), "2.54 cm", "inch conversion still uses inches");
+  expect_eq(fmt("2 in"), "2 in", "bare inches stay inches");
+  expect_eq(fmt("5 ft 11 in in cm"), "180.34 cm", "mixed feet still convert");
+  expect(fmt("100 C / 2 in F").find("Can't divide a Celsius or Fahrenheit") != std::string::npos,
+         "celsius divide is rejected after the conversion parse, got " + fmt("100 C / 2 in F"));
+
+  expect(fmt("20 C * 2").find("Can't multiply a Celsius or Fahrenheit") != std::string::npos,
+         "celsius multiply rejected");
+  expect(fmt("100 C / 2").find("Can't divide a Celsius or Fahrenheit") != std::string::npos,
+         "celsius divide rejected");
+  expect(fmt("68 F * 2").find("Can't multiply a Celsius or Fahrenheit") != std::string::npos,
+         "fahrenheit multiply rejected");
+  expect_eq(fmt("100 K * 2"), "200 K", "kelvin scales");
+  expect_eq(fmt("100 K / 2"), "50 K", "kelvin divides");
+  expect_eq(fmt("(100 C - 20 C) * 2"), "160 °C", "celsius interval scales");
+  expect_eq(fmt("(100 C - 20 C) / 2"), "40 °C", "celsius interval divides");
+
+  expect(fmt("-300 C").find("absolute zero") != std::string::npos, "minus 300 C rejected");
+  expect(fmt("-300 C in K").find("absolute zero") != std::string::npos, "minus 300 C in K rejected");
+  expect(fmt("-1 K").find("absolute zero") != std::string::npos, "minus 1 K rejected");
+  expect(fmt("-0.01 K").find("absolute zero") != std::string::npos, "minus 0.01 K rejected");
+  expect_eq(fmt("20 C - 100 C"), "-80 °C", "negative celsius interval stays");
+  expect_eq(fmt("-40 C in F"), "-40 °F", "minus 40 C stays valid");
+  expect_eq(fmt("0 K"), "0 K", "absolute zero stays valid");
+
+  expect(fmt("sin = 2").find("reserved") != std::string::npos, "sin assignment reserved");
+  expect(fmt("phi = 2").find("reserved") != std::string::npos, "phi assignment reserved");
+  expect(fmt("m = 10").find("reserved") != std::string::npos, "metre assignment reserved");
+  expect(fmt("kg = 4").find("reserved") != std::string::npos, "kilogram assignment reserved");
+  expect(fmt("pi = 3").find("reserved") != std::string::npos, "pi assignment still reserved");
+  expect_eq(fmt("qty = 4"), "4", "ordinary name still assigns");
+
+  const std::string huge = fmt("1e300");
+  expect(huge.size() > 300 && huge.find('e') == std::string::npos, "tape keeps the exact 1e300 integer");
+  expect_eq(lc::lcd_scientific_integer(huge, 12), "1e300", "lcd shows 1e300 in scientific form");
+  const std::string pow400 = fmt("10^400");
+  expect(pow400.size() > 400, "tape keeps the exact 10^400 integer");
+  expect_eq(lc::lcd_scientific_integer(pow400, 12), "1e400", "lcd shows 10^400 in scientific form");
+  expect(lc::lcd_is_wide_integer(huge), "1e300 is a wide integer");
+  expect(!lc::lcd_is_wide_integer("1e300"), "scientific text is not a wide integer");
+
+  const auto wrapped = lc::lcd_error_lines(
+      "Unknown function 'CanThisBeAVeryLongUnknownFunctionNameThatMightClipOnTheLcd'", 24);
+  expect(wrapped.size() == 2, "long lcd error uses two lines");
+  expect(wrapped[0].size() <= 24 && wrapped[1].size() <= 24, "each lcd error line fits the glass");
+  expect(lc::lcd_error_lines("Division by zero", 24).size() == 1, "short lcd error stays one line");
+}
+
 void test_deep_percent_chain() {
   std::string chain = "1";
   chain.append(400, '%');
@@ -962,6 +1014,7 @@ int main() {
   test_irrational_trig();
   test_cancel_nested_sin();
   test_audit_fixes();
+  test_release_1106();
   test_deep_percent_chain();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;

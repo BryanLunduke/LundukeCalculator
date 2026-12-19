@@ -1,3 +1,19 @@
+lunduke-calculator (1.1.0-6) unstable; urgency=medium
+
+  * Convert a finished quantity after a bare divisor, so "5 m / 2 in cm"
+    is 250 cm. An inch conversion such as "1 in to cm" still works.
+  * Reject multiplying or dividing a Celsius or Fahrenheit temperature.
+    Kelvin and temperature intervals still scale. Absolute temperatures
+    below 0 K are rejected, and a negative interval stays valid.
+  * Reserve function names, phi, and units as assignment targets.
+  * After a successful equals, an operator continues from ans. A digit
+    still starts a fresh entry, and a repeated equals stays a no-op.
+  * Show a huge exact integer in scientific notation on the LCD, and wrap
+    a long LCD error onto two lines. The tape keeps the exact integer and
+    the full error.
+
+ -- LCOS <lcos@lunduke.com>  Sat, 19 Dec 2026 19:20:00 +0000
+
 lunduke-calculator (1.1.0-5) unstable; urgency=medium
 
   * Keep a leading minus on a percent, so -5% stays -5% and 100 + -5% is 95.
