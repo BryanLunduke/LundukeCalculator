@@ -15,6 +15,9 @@ struct Settings {
   bool fraction = false;
   bool degrees = true;
   int faceplate = 0;
+  // Hardware look: 0 Classic Dark, 1 Braun Light, 2 Backlit Amber.
+  // Missing or invalid values stay on Classic Dark.
+  int theme = 0;
   // Width of the calculator face. The paper tape is extra, added when shown.
   int width = 480;
   int height = 600;

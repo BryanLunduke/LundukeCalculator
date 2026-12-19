@@ -16,7 +16,6 @@
 
 #include <algorithm>
 #include <cmath>
-
 namespace lc {
 
 namespace {
@@ -35,70 +34,39 @@ struct Ink {
   double rule_r = 0.55, rule_g = 0.42, rule_b = 0.28;
 };
 
-double lum(double r, double g, double b) {
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
-}
-
-Ink ink_from(const Glib::RefPtr<Gtk::StyleContext>& ctx) {
+Ink ink_from(const Glib::RefPtr<Gtk::StyleContext>&) {
   Ink ink;
-  Gdk::RGBA bg;
-  Gdk::RGBA fg;
-  const bool got_bg = ctx && ctx->lookup_color("theme_bg_color", bg);
-  const bool got_fg = ctx && ctx->lookup_color("theme_fg_color", fg);
-  if (!got_bg) bg.set_rgba(0.94, 0.94, 0.92, 1);
-  if (!got_fg) fg.set_rgba(0.12, 0.12, 0.12, 1);
-  ink.dark = lum(bg.get_red(), bg.get_green(), bg.get_blue()) < 0.45;
-  if (ink.dark) {
-    ink.paper_r = std::min(1.0, bg.get_red() + 0.04);
-    ink.paper_g = std::min(1.0, bg.get_green() + 0.04);
-    ink.paper_b = std::min(1.0, bg.get_blue() + 0.045);
-    ink.fg_r = fg.get_red();
-    ink.fg_g = fg.get_green();
-    ink.fg_b = fg.get_blue();
-    ink.num_r = std::min(1.0, fg.get_red() * 0.75 + 0.25);
-    ink.num_g = std::min(1.0, fg.get_green() * 0.85 + 0.20);
-    ink.num_b = std::min(1.0, fg.get_blue() * 0.55 + 0.55);
-    ink.name_r = std::min(1.0, fg.get_red() * 0.55 + 0.15);
-    ink.name_g = std::min(1.0, fg.get_green() * 0.70 + 0.35);
-    ink.name_b = std::min(1.0, fg.get_blue() * 0.70 + 0.20);
-    ink.unit_r = fg.get_red() * 0.65 + ink.paper_r * 0.35;
-    ink.unit_g = fg.get_green() * 0.65 + ink.paper_g * 0.35;
-    ink.unit_b = fg.get_blue() * 0.65 + ink.paper_b * 0.35;
-    ink.op_r = fg.get_red();
-    ink.op_g = fg.get_green();
-    ink.op_b = fg.get_blue();
-    ink.comment_r = fg.get_red() * 0.55 + ink.paper_r * 0.45;
-    ink.comment_g = fg.get_green() * 0.55 + ink.paper_g * 0.45;
-    ink.comment_b = fg.get_blue() * 0.55 + ink.paper_b * 0.45;
-    ink.neg_r = 1.0;
-    ink.neg_g = 0.45;
-    ink.neg_b = 0.42;
-    ink.err_r = 1.0;
-    ink.err_g = 0.55;
-    ink.err_b = 0.45;
-    ink.rule_r = fg.get_red() * 0.25 + ink.paper_r * 0.75;
-    ink.rule_g = fg.get_green() * 0.25 + ink.paper_g * 0.75;
-    ink.rule_b = fg.get_blue() * 0.25 + ink.paper_b * 0.75;
-  } else {
-    ink.paper_r = 0.90 * 0.965 + 0.10 * bg.get_red();
-    ink.paper_g = 0.90 * 0.945 + 0.10 * bg.get_green();
-    ink.paper_b = 0.90 * 0.894 + 0.10 * bg.get_blue();
-    ink.fg_r = 0.10;
-    ink.fg_g = 0.09;
-    ink.fg_b = 0.08;
-    ink.num_r = 0.04;
-    ink.num_g = 0.16;
-    ink.num_b = 0.40;
-    ink.name_r = 0.02;
-    ink.name_g = 0.32;
-    ink.name_b = 0.26;
-    ink.unit_r = 0.38;
-    ink.unit_g = 0.34;
-    ink.unit_b = 0.28;
-    ink.neg_r = 0.62;
-    ink.neg_g = 0.07;
-    ink.neg_b = 0.06;
-  }
+  ink.dark = false;
+  ink.paper_r = 0xF7 / 255.0;
+  ink.paper_g = 0xF5 / 255.0;
+  ink.paper_b = 0xEE / 255.0;
+  ink.fg_r = 0.16;
+  ink.fg_g = 0.14;
+  ink.fg_b = 0.12;
+  ink.num_r = 0.08;
+  ink.num_g = 0.16;
+  ink.num_b = 0.38;
+  ink.name_r = 0.05;
+  ink.name_g = 0.32;
+  ink.name_b = 0.28;
+  ink.unit_r = 0.38;
+  ink.unit_g = 0.34;
+  ink.unit_b = 0.28;
+  ink.op_r = 0.18;
+  ink.op_g = 0.15;
+  ink.op_b = 0.12;
+  ink.comment_r = 0.42;
+  ink.comment_g = 0.40;
+  ink.comment_b = 0.36;
+  ink.neg_r = 0.62;
+  ink.neg_g = 0.08;
+  ink.neg_b = 0.08;
+  ink.err_r = 0.55;
+  ink.err_g = 0.12;
+  ink.err_b = 0.10;
+  ink.rule_r = 0.78;
+  ink.rule_g = 0.74;
+  ink.rule_b = 0.66;
   return ink;
 }
 
@@ -247,9 +215,24 @@ int px(const Glib::RefPtr<Pango::Layout>& layout, const std::string& text) {
 }  // namespace
 
 TapeView::TapeView() {
-  set_shadow_type(Gtk::SHADOW_IN);
+  set_shadow_type(Gtk::SHADOW_NONE);
+  slot_.set_size_request(-1, 22);
+  slot_.set_hexpand(true);
+  slot_.signal_draw().connect([this](const Cairo::RefPtr<Cairo::Context>& cr) {
+    const int w = std::max(1, slot_.get_allocated_width());
+    const int h = std::max(1, slot_.get_allocated_height());
+    cr->set_source_rgb(0x0F / 255.0, 0x0F / 255.0, 0x10 / 255.0);
+    cr->rectangle(0, 0, w, h);
+    cr->fill();
+    cr->set_source_rgb(0x07 / 255.0, 0x07 / 255.0, 0x08 / 255.0);
+    cr->rectangle(8, 4, w - 16, h - 4);
+    cr->fill();
+    return true;
+  });
   scroll_.set_policy(Gtk::POLICY_AUTOMATIC, Gtk::POLICY_AUTOMATIC);
   scroll_.set_shadow_type(Gtk::SHADOW_NONE);
+  scroll_.set_border_width(0);
+  body_.set_spacing(0);
   scroll_.set_propagate_natural_width(false);
   scroll_.set_propagate_natural_height(false);
   canvas_.set_hexpand(true);
@@ -265,8 +248,11 @@ TapeView::TapeView() {
     canvas_.queue_draw();
     return false;
   });
+  canvas_.signal_size_allocate().connect([this](Gtk::Allocation&) { refresh(); });
   scroll_.add(canvas_);
-  add(scroll_);
+  body_.pack_start(slot_, Gtk::PACK_SHRINK);
+  body_.pack_start(scroll_, Gtk::PACK_EXPAND_WIDGET);
+  add(body_);
   set_size_request(160, 80);
   mono_ = Pango::FontDescription("DejaVu Sans Mono");
   mono_.set_size(8 * PANGO_SCALE);
@@ -284,6 +270,8 @@ void TapeView::ensure_layout() {
   int h = 0;
   layout_->get_pixel_size(w, h);
   cached_digit_w_ = std::max(6, w);
+  line_h_ = std::max(10, h);
+  rule_pitch_ = line_h_ + 4;
   fonts_ready_ = true;
 }
 
@@ -298,7 +286,14 @@ void TapeView::set_editing(int index) {
   canvas_.queue_draw();
 }
 
+void TapeView::restyle() {
+  slot_.queue_draw();
+  canvas_.queue_draw();
+}
+
 void TapeView::refresh() {
+  if (refreshing_) return;
+  refreshing_ = true;
   ensure_layout();
   const int width = std::max(canvas_.get_allocated_width(), 240);
   layout_rows(width);
@@ -308,6 +303,7 @@ void TapeView::refresh() {
     canvas_.set_size_request(-1, height);
   }
   canvas_.queue_draw();
+  refreshing_ = false;
 }
 
 void TapeView::scroll_to_bottom() {
@@ -320,8 +316,8 @@ void TapeView::scroll_to_bottom() {
 void TapeView::layout_rows(int width) {
   rows_.clear();
   ensure_layout();
-  // The first line sits at the top of the paper. A few pixels keep it off the frame.
-  const double top = 8;
+  // The first line sits below the torn edge, on the ruled pitch.
+  const double top = 16;
   double y = top;
   if (!tape_) {
     content_h_ = top + 40;
@@ -341,7 +337,7 @@ void TapeView::layout_rows(int width) {
     row.index = i;
     if (line.kind == LineKind::Blank) {
       row.y = y;
-      row.h = 14;
+      row.h = rule_pitch_;
       y += row.h;
       rows_.push_back(std::move(row));
       continue;
@@ -354,10 +350,10 @@ void TapeView::layout_rows(int width) {
       layout_->get_pixel_size(w, h);
       row.y = y;
       row.expr_x = 44;
-      row.expr_y = y + 6;
+      row.expr_y = y;
       row.expr_w = w;
       row.expr_h = h;
-      row.h = h + 16;
+      row.h = std::max(rule_pitch_, h + 4);
       y += row.h;
       rows_.push_back(std::move(row));
       layout_->set_font_description(mono_);
@@ -405,11 +401,14 @@ void TapeView::layout_rows(int width) {
     max_tail = std::max(max_tail, tw);
     row.y = y;
     row.expr_x = 44;
-    row.expr_y = y + 4;
+    row.expr_y = y;
     row.expr_w = ew;
     row.expr_h = eh;
     row.res_h = row.wrapped ? wrapped_h : eh;
-    row.h = 8 + eh + (shown.empty() ? 0 : row.res_h) + 8;
+    const int expr_lines = std::max(1, (eh + line_h_ - 1) / line_h_);
+    const int res_lines =
+        shown.empty() ? 0 : std::max(1, (static_cast<int>(row.res_h) + line_h_ - 1) / line_h_);
+    row.h = (expr_lines + res_lines) * rule_pitch_;
     if (!line.suggestion.empty() && !line.error.empty()) {
       layout_->set_text("Did you mean " + line.suggestion + "?");
       int sw = 0;
@@ -460,13 +459,15 @@ void TapeView::layout_rows(int width) {
         x = std::max(44.0, width - 12.0 - (hw + tw));
       }
       row.res_x = x;
-      row.res_y = row.expr_y + row.expr_h + 1;
+      const int expr_lines = std::max(1, (static_cast<int>(row.expr_h) + line_h_ - 1) / line_h_);
+      row.res_y = row.expr_y + expr_lines * rule_pitch_;
       row.res_w = hw + tw;
     } else if (!row.result_text.empty()) {
       const int rw = px(layout_, row.result_text);
       row.res_w = std::min(rw, text_w);
       row.res_x = std::max(44.0, width - 16.0 - row.res_w);
-      row.res_y = row.expr_y + row.expr_h + 1;
+      const int expr_lines = std::max(1, (static_cast<int>(row.expr_h) + line_h_ - 1) / line_h_);
+      row.res_y = row.expr_y + expr_lines * rule_pitch_;
     }
     if (row.has_hint) {
       row.hint_x = 44;
@@ -490,23 +491,73 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
   const double H = std::min(8000.0, std::max(static_cast<double>(height), content_h_));
   const Ink ink = ink_from(get_style_context());
 
-  cr->set_source_rgb(ink.paper_r, ink.paper_g, ink.paper_b);
+  cr->set_source_rgb(0x12 / 255.0, 0x13 / 255.0, 0x14 / 255.0);
   cr->rectangle(0, 0, width, H);
   cr->fill();
+  cr->set_source_rgb(ink.paper_r, ink.paper_g, ink.paper_b);
+  cr->rectangle(6, 0, width - 12, H);
+  cr->fill();
 
-  cr->set_source_rgba(ink.rule_r, ink.rule_g, ink.rule_b, ink.dark ? 0.35 : 0.28);
-  const double rule_limit = std::min(H, 4000.0);
-  for (double y = 10; y < rule_limit; y += 22) {
-    cr->move_to(8, y);
-    cr->line_to(width - 6, y);
+  // Torn receipt edge under the slot.
+  cr->set_source_rgb(ink.paper_r, ink.paper_g, ink.paper_b);
+  cr->move_to(6, 8);
+  for (int x = 6; x < width - 6; x += 6) {
+    cr->line_to(x + 3, 2);
+    cr->line_to(x + 6, 8);
   }
-  cr->set_line_width(0.6);
+  cr->line_to(width - 6, 0);
+  cr->line_to(6, 0);
+  cr->close_path();
+  cr->fill();
+  cr->set_source_rgba(0.55, 0.52, 0.46, 0.35);
+  cr->move_to(6, 8);
+  for (int x = 6; x < width - 6; x += 6) {
+    cr->line_to(x + 3, 2);
+    cr->line_to(x + 6, 8);
+  }
+  cr->set_line_width(1);
   cr->stroke();
 
-  cr->set_source_rgba(ink.neg_r, ink.neg_g, ink.neg_b, 0.85);
-  cr->set_line_width(1.2);
-  cr->move_to(34, 0);
-  cr->line_to(34, H);
+  cr->set_source_rgba(ink.rule_r, ink.rule_g, ink.rule_b, 0.55);
+  cr->set_line_width(0.6);
+  auto rule_at = [&](double baseline) {
+    if (baseline < 10 || baseline > H) return;
+    cr->move_to(12, baseline);
+    cr->line_to(width - 12, baseline);
+  };
+  double last_rule = 16 + line_h_ - 1;
+  for (const Row& row : rows_) {
+    if (row.expr_h > 0) {
+      const int lines = std::max(1, (static_cast<int>(row.expr_h) + line_h_ - 1) / line_h_);
+      for (int i = 0; i < lines; ++i) {
+        const double baseline = row.expr_y + (i + 1) * line_h_ - 1;
+        rule_at(baseline);
+        last_rule = baseline;
+      }
+    } else {
+      const double baseline = row.y + line_h_ - 1;
+      rule_at(baseline);
+      last_rule = baseline;
+    }
+    if (row.res_h > 0) {
+      const int lines = std::max(1, (static_cast<int>(row.res_h) + line_h_ - 1) / line_h_);
+      for (int i = 0; i < lines; ++i) {
+        const double baseline = row.res_y + (i + 1) * line_h_ - 1;
+        rule_at(baseline);
+        last_rule = baseline;
+      }
+    }
+  }
+  const double rule_limit = std::min(H, 4000.0);
+  for (double baseline = last_rule + rule_pitch_; baseline < rule_limit; baseline += rule_pitch_) {
+    rule_at(baseline);
+  }
+  cr->stroke();
+
+  cr->set_source_rgba(0.78, 0.32, 0.30, 0.85);
+  cr->set_line_width(1.1);
+  cr->move_to(28, 0);
+  cr->line_to(28, H);
   cr->stroke();
 
   layout_->set_font_description(mono_);
@@ -526,8 +577,8 @@ bool TapeView::on_draw_canvas(const Cairo::RefPtr<Cairo::Context>& cr) {
     const TapeLine& line = tape_->lines[static_cast<std::size_t>(row.index)];
     if (line.kind == LineKind::Blank) continue;
     if (row.index == hover_ || row.index == editing_) {
-      cr->set_source_rgba(ink.fg_r, ink.fg_g, ink.fg_b, row.index == editing_ ? 0.14 : 0.08);
-      cr->rectangle(4, row.y, width - 8, row.h);
+      cr->set_source_rgb(0xE9 / 255.0, 0xEF / 255.0, 0xE0 / 255.0);
+      cr->rectangle(8, row.y, width - 16, row.h);
       cr->fill();
     }
     if (line.kind == LineKind::Heading) {

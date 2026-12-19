@@ -19,10 +19,11 @@ with Esc or Edit > Stop.
 The same tape is shared by the Basic, Scientific, and Programmer faceplates,
 chosen from the Mode menu. In Basic and Scientific that menu is only the
 three faceplates. Programmer mode also offers the input base, the word size,
-and the Tools windows. View sets fractions, degrees, and the paper tape.
-A fresh launch hides the tape until View > Paper Tape. The calculator starts
-in Basic, and later launches restore the last faceplate. Extra tapes stay
-under File > Tapes.
+and the Tools windows. View sets fractions, degrees, the paper tape, and the hardware faceplate:
+Classic Dark, Braun Light, or Backlit Amber. A fresh launch uses Classic
+Dark and hides the tape until View > Paper Tape. The calculator starts
+in Basic, and later launches restore the last mode and faceplate. Extra
+tapes stay under File > Tapes.
 Programmer mode adds an IEEE-754 bit inspector, an ASCII table, and named
 bit fields. Units, dates, times, percentages, and a handful of everyday
 phrases are parsed locally. Nothing in the program uses the network.
@@ -44,7 +45,8 @@ are phrases. Currency marks in pasted text are ignored.
 .SH FILES
 .TP
 .I ~/.config/lunduke-calculator/settings.ini
-Window, precision, angle, digit grouping, dpi, faceplate, and paper-tape settings.
+Window, precision, angle, digit grouping, dpi, calculator mode, hardware
+faceplate, and paper-tape settings.
 .TP
 .I ~/.local/share/lunduke-calculator/tape.txt
 The saved tape, one line per row, including headings and comments.

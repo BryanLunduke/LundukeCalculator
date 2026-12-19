@@ -1,7 +1,8 @@
 # Lunduke Calculator
 
 The desktop calculator for LCOS. It is a GTK 3 application with a paper
-tape, exact rational arithmetic, and three faceplates that share that tape.
+tape, exact rational arithmetic, and three calculator modes that share
+that tape. The window wears one of three hardware faceplates.
 
 Version 1.1.0. License: GPL-3.0-or-later.
 
@@ -35,8 +36,9 @@ Version 1.1.0. License: GPL-3.0-or-later.
   previous result.
 * Choose Basic, Scientific, or Programmer from the Mode menu (Ctrl+1,
   Ctrl+2, Ctrl+3). In Basic and Scientific that menu is only those three.
-  View sets Show Fractions, Degrees, and Paper Tape. A fresh install opens in Basic and
-  the last mode is remembered. Programmer mode is a calculator: grouped
+  View sets Show Fractions, Degrees, Paper Tape, and Faceplate. A fresh
+  install opens in Basic with the Classic Dark faceplate, and the last
+  mode and faceplate are remembered. Programmer mode is a calculator: grouped
   hex, decimal, octal, and binary readouts (click a row, or the Mode menu,
   to set the input base), BYTE/WORD/DWORD/QWORD, and an optional bit grid.
   The tape, `ans`, and named values stay exact. The word size only changes
@@ -49,7 +51,8 @@ Version 1.1.0. License: GPL-3.0-or-later.
   In Programmer those three operations wrap inside the current word.
 * The display is a dot-matrix LCD. It shows the line you are typing and
   the current result, right-aligned to the last lit pixel. History stays
-  on the paper tape.
+  on the paper tape. View > Faceplate chooses Classic Dark, Braun Light,
+  or Backlit Amber. Classic Dark is the default.
 * Lines that start with `#` are headings. `//` starts a comment, either
   on its own line or after an expression. `sum above`, `total`, and
   `average above` use the successful values since the last heading or
@@ -114,7 +117,7 @@ The binary is `build/lunduke-calculator`. Settings go in
 ./packaging/build-deb.sh
 ```
 
-That produces `lunduke-calculator_1.1.0-3_amd64.deb`.
+That produces `lunduke-calculator_1.1.0-4_amd64.deb`.
 
 ## Phrases and totals
 

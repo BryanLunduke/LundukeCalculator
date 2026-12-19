@@ -4,6 +4,7 @@
 #pragma once
 
 #include "eval.hpp"
+#include "facepanel.hpp"
 #include "keypad.hpp"
 #include "lcd.hpp"
 #include "pagelayout.hpp"
@@ -11,6 +12,7 @@
 #include "settings.hpp"
 #include "tape.hpp"
 #include "tapeview.hpp"
+#include "theme.hpp"
 #include "tools.hpp"
 #include "worker.hpp"
 
@@ -105,6 +107,8 @@ class MainWindow : public Gtk::Window {
   void push_lcd(const std::string& result, bool error, bool show_result);
   void sync_mode_menu();
   void set_face(int face);
+  void set_theme_choice(int theme);
+  void apply_theme();
   void set_show_tape(bool on);
   void apply_tape_visibility();
   void resize_for_tape(bool on);
@@ -168,7 +172,7 @@ class MainWindow : public Gtk::Window {
   Gtk::Notebook notebook_;
   std::vector<Gtk::Box*> tape_pages_;
   TapeView tape_view_;
-  Gtk::Box right_{Gtk::ORIENTATION_VERTICAL};
+  FacePanel right_;
   int layout_width_ = 0;
   Gtk::Overlay display_;
   LcdView lcd_;
@@ -205,6 +209,9 @@ class MainWindow : public Gtk::Window {
   Gtk::CheckMenuItem* mi_fraction_ = nullptr;
   Gtk::CheckMenuItem* mi_degrees_ = nullptr;
   Gtk::CheckMenuItem* mi_tape_ = nullptr;
+  Gtk::RadioMenuItem* mi_theme_classic_ = nullptr;
+  Gtk::RadioMenuItem* mi_theme_braun_ = nullptr;
+  Gtk::RadioMenuItem* mi_theme_amber_ = nullptr;
   Gtk::MenuItem* mi_stop_ = nullptr;
   Gtk::Menu* view_menu_ = nullptr;
   Gtk::MenuItem* view_item_ = nullptr;

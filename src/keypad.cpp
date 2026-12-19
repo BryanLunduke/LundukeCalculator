@@ -3,6 +3,8 @@
 
 #include "keypad.hpp"
 
+#include "theme.hpp"
+
 #include <gdk/gdkkeysyms.h>
 #include <glibmm/main.h>
 
@@ -24,7 +26,7 @@ void Keypad::arm_flash(Gtk::Button* button) {
         }
         return false;
       },
-      90));
+      75));
 }
 
 Keypad::Keypad(Face face) : face_(face) {
@@ -45,9 +47,20 @@ Keypad::Keypad(Face face) : face_(face) {
     if (face == Face::Basic) button->get_style_context()->add_class("key-basic");
     else if (face == Face::Programmer) button->get_style_context()->add_class("key-prog");
     else button->get_style_context()->add_class("key-sci");
+    button->set_relief(Gtk::RELIEF_NONE);
+    if (Gtk::Widget* child = button->get_child()) child->set_no_show_all(true);
+    if (Gtk::Widget* child = button->get_child()) child->hide();
     button->set_hexpand(true);
     button->set_vexpand(true);
     button->set_can_focus(false);
+    const KeyRole role = role_for_label(label);
+    button->signal_draw().connect(
+        [button, role](const Cairo::RefPtr<Cairo::Context>& cr) {
+          paint_keycap(*button, cr, role);
+          return true;
+        },
+        false);
+    button->signal_state_flags_changed().connect([button](Gtk::StateFlags) { button->queue_draw(); });
     button->signal_clicked().connect([this, button, insert, action] {
       arm_flash(button);
       if (action && action[0]) signal_action.emit(action);
@@ -215,6 +228,13 @@ void Keypad::flash_key(guint keyval) {
   const auto it = keys_.find(keyval);
   if (it != keys_.end() && it->second) {
     arm_flash(it->second);
+  }
+}
+
+void Keypad::restyle() {
+  queue_draw();
+  for (Gtk::Widget* child : get_children()) {
+    child->queue_draw();
   }
 }
 

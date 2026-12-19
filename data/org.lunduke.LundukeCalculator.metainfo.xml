@@ -15,6 +15,11 @@
     <binary>lunduke-calculator</binary>
   </provides>
   <releases>
+    <release version="1.1.0-4" date="2026-12-19">
+      <description>
+        <p>The calculator wears a Classic Dark hardware faceplate by default. View &gt; Faceplate switches to Braun Light or Backlit Amber, and the choice is remembered. The LCD shows a faint dot grid and status lamps, the keys sink when pressed, and the paper tape is receipt paper that stays hidden until View &gt; Paper Tape.</p>
+      </description>
+    </release>
     <release version="1.1.0-3" date="2026-12-19">
       <description>
         <p>Tape variables named after units recalculate with the lines that use them. A saved 480-wide window comes back at 480. Programmer tapes keep the base each line was entered in, temperature differences convert, and invalid tape bytes are replaced before display.</p>

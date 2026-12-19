@@ -6,6 +6,7 @@
 #include "settings.hpp"
 #include "tape.hpp"
 
+#include <gtkmm/box.h>
 #include <gtkmm/drawingarea.h>
 #include <gtkmm/frame.h>
 #include <gtkmm/scrolledwindow.h>
@@ -21,6 +22,7 @@ class TapeView : public Gtk::Frame {
   void bind(Tape* tape, const Settings* settings);
   void set_editing(int index);
   void refresh();
+  void restyle();
   void scroll_to_bottom();
 
   sigc::signal<void, int> signal_edit_line;
@@ -73,8 +75,13 @@ class TapeView : public Gtk::Frame {
   Pango::FontDescription mono_;
   Pango::FontDescription head_font_;
   bool fonts_ready_ = false;
+  bool refreshing_ = false;
   int cached_digit_w_ = 8;
+  int line_h_ = 12;
+  int rule_pitch_ = 16;
 
+  Gtk::Box body_{Gtk::ORIENTATION_VERTICAL};
+  Gtk::DrawingArea slot_;
   Gtk::ScrolledWindow scroll_;
   Gtk::DrawingArea canvas_;
   Tape* tape_ = nullptr;
