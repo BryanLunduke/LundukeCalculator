@@ -79,6 +79,7 @@ class FieldWindow : public Gtk::Window {
  public:
   explicit FieldWindow(Gtk::Window& parent);
   void show_value(const Value& value, int bits, bool signed_mode);
+  int row_count() const;
 
   sigc::signal<void, std::string> signal_literal;
 
@@ -105,7 +106,7 @@ class FieldWindow : public Gtk::Window {
   void push();
 
   bool updating_ = false;
-  int width_ = 64;
+  int width_ = 0;
   mpz_class word_;
   Columns columns_;
   Glib::RefPtr<Gtk::ListStore> store_;
