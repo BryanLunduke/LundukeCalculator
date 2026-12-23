@@ -32,6 +32,7 @@ unsigned map_char(gunichar ch) {
   if (ch == 0x00F7) return 0x00F7;
   if (ch == 0x00B0) return 0x00B0;
   if (ch == 0x2026) return 0x2026;
+  if (ch == 0x03C0) return 0x03C0;
   if (ch == 0x00B5 || ch == 0x03BC) return 'u';
   if (ch == 0x00B2) return '2';
   if (ch == 0x00B3) return '3';
@@ -54,11 +55,11 @@ void fill_px(const Cairo::RefPtr<Cairo::Context>& cr, int x, int y, int n) {
 }
 
 void draw_code(const Cairo::RefPtr<Cairo::Context>& cr, unsigned code, int x, int y, int scale,
-               int pitch, bool settling) {
+               int pitch, bool settling, bool invert = false) {
   std::uint8_t rows[7];
   const bool known = lcd_glyph(code, rows);
   const int cell = scale * pitch;
-  const Rgb ink = palette().ink;
+  const Rgb ink = invert ? palette().glass : palette().ink;
   const Rgb shadow = palette().ink_shadow;
   if (!known) {
     cr->set_source_rgb(ink.r, ink.g, ink.b);
@@ -67,11 +68,13 @@ void draw_code(const Cairo::RefPtr<Cairo::Context>& cr, unsigned code, int x, in
     cr->stroke();
     return;
   }
-  cr->set_source_rgba(shadow.r, shadow.g, shadow.b, settling ? 0.18 : 0.32);
-  for (int row = 0; row < kRows; ++row) {
-    for (int col = 0; col < kCols; ++col) {
-      if ((rows[row] & (1 << (4 - col))) == 0) continue;
-      fill_px(cr, x + col * cell + 1, y + row * cell + 1, cell);
+  if (!invert) {
+    cr->set_source_rgba(shadow.r, shadow.g, shadow.b, settling ? 0.18 : 0.32);
+    for (int row = 0; row < kRows; ++row) {
+      for (int col = 0; col < kCols; ++col) {
+        if ((rows[row] & (1 << (4 - col))) == 0) continue;
+        fill_px(cr, x + col * cell + 1, y + row * cell + 1, cell);
+      }
     }
   }
   cr->set_source_rgba(ink.r, ink.g, ink.b, settling ? 0.82 : 1.0);
@@ -372,30 +375,64 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     }
     const int used = fit.scale;
     const int step = kLcdAdvance * used * pitch;
-    const std::vector<unsigned>& codes = fit.codes;
+    std::vector<unsigned> codes = fit.codes;
+    bool lead_ellipsis = false;
     // Last lit column, not the glyph cell. A "1" or a "." leaves the right
     // column dark; counting that column (or a trailing space) as ink pushed
     // the number left of the margin. The margin itself is one grid dot,
     // snapped, so scale 1 and scale 3 share an edge and an odd window width
     // cannot add a partial column. The caret is a thin mark and does not
     // reserve a block cell, so the entry stays right-aligned to its last dot.
-    const LcdAlign align = lcd_place(codes, used, pitch, x0, inner_l, inner_r, right, false, -1, pitch);
+    LcdAlign align = lcd_place(codes, used, pitch, x0, inner_l, inner_r, right, false, -1, pitch);
     int origin = align.origin;
     int scroll = 0;
-    const int last = static_cast<int>(codes.size());
+    int last = static_cast<int>(codes.size());
     const bool mid_caret = with_cursor && cursor_at >= 0 && cursor_at < last;
     if (with_cursor) {
       const int at = std::max(0, cursor_at);
       const int caret_px = at * kLcdAdvance * used * pitch;
       const bool caret_at_end = at >= last;
-      scroll = lcd_entry_scroll(origin, caret_px, align.right, caret_at_end);
+      const int ink = lcd_ink_px(lcd_ink_cols(codes, false, -1), used, pitch);
+      if (ink > inner_w) {
+        // Overflowing entry: keep the caret on the glass. A caret left at
+        // the end shows the tail, and a leading ellipsis marks the hidden start.
+        const int ellipsis_w = kLcdAdvance * used * pitch;
+        if (caret_at_end) {
+          lead_ellipsis = true;
+          origin = align.right - ink;
+          const int visible_left = inner_l + ellipsis_w;
+          if (origin > visible_left) origin = visible_left;
+          scroll = 0;
+        } else {
+          scroll = lcd_scroll(origin, caret_px, align.right);
+          if (origin - scroll > inner_l) {
+            // caret moved left far enough that the start is visible again
+          } else if (origin < inner_l) {
+            lead_ellipsis = origin - scroll < inner_l;
+          }
+        }
+      } else {
+        scroll = lcd_entry_scroll(origin, caret_px, align.right, caret_at_end);
+      }
     }
     cr->save();
     cr->rectangle(inner_l, y, inner_w, kRows * used * pitch);
     cr->clip();
     int pen = origin - scroll;
     const int cell = used * pitch;
+    const int sel_lo = with_cursor ? sel_lo_ : 0;
+    const int sel_hi = with_cursor ? sel_hi_ : 0;
+    const bool have_sel = with_cursor && sel_hi > sel_lo;
+    if (lead_ellipsis) {
+      draw_code(cr, 0x2026, inner_l, y, used, pitch, settling_);
+    }
     for (int i = 0; i < last; ++i) {
+      if (have_sel && i >= sel_lo && i < sel_hi) {
+        const Rgb ink = palette().ink;
+        cr->set_source_rgb(ink.r, ink.g, ink.b);
+        cr->rectangle(pen, y, kLcdAdvance * cell, kRows * cell);
+        cr->fill();
+      }
       if (mid_caret && i == cursor_at && (blink_on_ || !focused_ || idle_)) {
         const Rgb ink = palette().ink;
         cursor_x_ = pen;
@@ -412,7 +449,8 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
       const int gw_px = kCols * cell;
       const int gh_px = kRows * cell;
       if (gx + gw_px >= clip_x1 && gx <= clip_x2 && gy + gh_px >= clip_y1 && gy <= clip_y2) {
-        draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch, settling_);
+        const bool invert = have_sel && i >= sel_lo && i < sel_hi;
+        draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch, settling_, invert);
       }
       pen += step;
     }
@@ -487,11 +525,13 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     error_lines = lcd_error_lines(result_, glyph_budget);
   }
 
-  auto paint_error_lines = [&](int bottom_y, int scale) {
+  auto paint_error_lines = [&](int bottom_y, int scale, int min_y) {
     const int line_h = kRows * scale * pitch;
     int y = bottom_y;
     for (int i = static_cast<int>(error_lines.size()) - 1; i >= 0; --i) {
-      paint(codes_of(error_lines[static_cast<std::size_t>(i)]), scale, 1, y, true, false, -1);
+      if (y >= min_y) {
+        paint(codes_of(error_lines[static_cast<std::size_t>(i)]), scale, 1, y, true, false, -1);
+      }
       y -= line_h + pitch * 2;
     }
     return y;
@@ -502,7 +542,7 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     if (error_ && error_lines.size() > 1) {
       const int line_h = kRows * pitch;
       const int y_fit = y0 + gh - pad - line_h;
-      const int above = paint_error_lines(y_fit, 1);
+      const int above = paint_error_lines(y_fit, 1, floor);
       const int y_small = above - kRows * pitch;
       if (y_small >= floor) paint(entry_codes_, 1, 1, y_small, true, false, -1);
     } else {
@@ -533,10 +573,16 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
       const int small_scale = 1;
       if (error_ && error_lines.size() > 1) {
         const int y_small = y_fit - pitch * 2 - kRows * small_scale * pitch;
-        paint_error_lines(y_small - kRows * small_scale * pitch - pitch * 2, small_scale);
+        // Keep both error lines under the DEG/RAD annunciators.
+        int bottom = y_small;
+        const int line_h = kRows * small_scale * pitch;
+        const int top = bottom - (static_cast<int>(error_lines.size()) - 1) * (line_h + pitch * 2);
+        if (top < floor) bottom += floor - top;
+        if (bottom + line_h > y_fit) bottom = y_fit - line_h;
+        paint_error_lines(bottom, small_scale, floor);
       } else {
         const int y_small = y_fit - pitch * 2 - kRows * small_scale * pitch;
-        paint(shown_codes, small_scale, 1, y_small, true, false, -1);
+        if (y_small >= floor) paint(shown_codes, small_scale, 1, y_small, true, false, -1);
       }
     }
     paint(big_codes, big_scale, 1, y_fit, true, true, cursor_at);

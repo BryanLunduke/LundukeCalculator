@@ -539,7 +539,7 @@ void test_lcd_font() {
     for (int i = 0; i < 7; ++i) lit += rows[i] != 0;
     expect(ok && (*p == ' ' || lit > 0), std::string("lcd glyph ") + *p);
   }
-  const unsigned specials[] = {0x00B0, 0x2212, 0x00D7, 0x00F7, 0x2026};
+  const unsigned specials[] = {0x00B0, 0x2212, 0x00D7, 0x00F7, 0x2026, 0x03C0};
   for (unsigned code : specials) {
     std::uint8_t rows[7] = {};
     int lit = 0;
@@ -631,6 +631,37 @@ void test_lcd_align() {
          "a caret left at the end keeps the leading digits");
   expect(lc::lcd_entry_scroll(left, caret_px, twenty.right, false) == scroll,
          "a moved caret still scrolls into view");
+}
+
+void test_audit_round() {
+  expect_eq(fmt("(2^64) AND (2^64)"), "18446744073709551616", "AND stays exact outside programmer");
+  expect_eq(fmt("(2^64+5) OR 0"), "18446744073709551621", "OR stays exact outside programmer");
+  expect_eq(fmt("sqrt(2)*sqrt(2)"), "2", "sqrt product snaps to 2");
+  expect_eq(fmt("sqrt(2)^2"), "2", "sqrt squared stays 2");
+  expect(fmt("sqrt(2)*sqrt(3)") != "2", "unrelated roots stay irrational");
+
+  lc::Options byte;
+  byte.programmer = true;
+  byte.word_bits = 8;
+  byte.word_signed = false;
+  expect_eq(fmt("300 OR 1", byte), "301", "BYTE OR stores the exact integer");
+  expect_eq(lc::format_programmer(run("300 OR 1", byte).value, 10, 8, false, false), "45",
+            "BYTE view of 301 is 45");
+  expect_eq(fmt("NOT 300", byte), "211", "NOT still wraps inside the programmer word");
+  expect_eq(fmt("1 shl 8", byte), "0", "shl still wraps inside the programmer word");
+  expect_eq(fmt("255 AND 15", byte), "15", "AND of in-range bytes stays 15");
+
+  const std::string pow1000 = fmt("2^1000");
+  expect_eq(lc::lcd_scientific_integer(pow1000, 12), "1.07150860719e301", "2^1000 rounds on the LCD");
+  expect(!lc::lcd_is_wide_integer("1111 1111 1111 1111"), "grouped binary is not a wide decimal");
+  expect(lc::lcd_is_wide_integer(pow1000), "2^1000 is a wide decimal");
+  std::uint8_t rows[7] = {};
+  expect(lc::lcd_glyph(0x03C0, rows), "pi has an LCD glyph");
+  int lit = 0;
+  for (int i = 0; i < 7; ++i) lit += rows[i] != 0;
+  expect(lit > 0, "pi glyph has ink");
+  expect(lc::lcd_glyph(0x00D7, rows) && lc::lcd_glyph(0x00F7, rows) && lc::lcd_glyph(0x2212, rows),
+         "multiply divide and minus glyphs stay present");
 }
 
 void test_display_rounding() {
@@ -1015,6 +1046,7 @@ int main() {
   test_cancel_nested_sin();
   test_audit_fixes();
   test_release_1106();
+  test_audit_round();
   test_deep_percent_chain();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;

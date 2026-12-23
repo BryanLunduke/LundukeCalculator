@@ -489,6 +489,14 @@ Value mul_mag(const Value& a, const Value& b, const Options& opt) {
   auto br = as_real(b, opt);
   auto out = std::make_unique<RealBuf>(std::max(mpfr_get_prec(ar->x), mpfr_get_prec(br->x)));
   mpfr_mul(out->x, ar->x, br->x, MPFR_RNDN);
+  // sqrt(2)*sqrt(2) is exactly 2. Only snap when the product still has
+  // fraction bits; a huge magnitude can sit on an integer just because the
+  // significand ran out, and sin(sqrt(2)*10^50) needs that leftover.
+  const long exp = static_cast<long>(mpfr_get_exp(out->x));
+  const long prec = static_cast<long>(mpfr_get_prec(out->x));
+  if (mpfr_number_p(out->x) && exp + 16 < prec) {
+    return from_real_snapped(std::move(out));
+  }
   return Value::real(std::move(out));
 }
 
@@ -679,15 +687,15 @@ Value bit_bin(const Value& a, const Value& b, const Options& opt, char op) {
   std::string err;
   if (!take_integer(a, na, err)) return Value::error(err);
   if (!take_integer(b, nb, err)) return Value::error(err);
-  const int bits = clamp_bits(opt.word_bits);
-  mpz_class pa = to_pattern(na, bits);
-  mpz_class pb = to_pattern(nb, bits);
+  // AND/OR/XOR stay exact integers. The programmer word size only changes
+  // the view. Negative operands use infinite two's complement, which is
+  // what GMP's bitwise ops already do. shl/shr/not still wrap in Programmer.
+  (void)opt;
   mpz_class pr;
-  if (op == '&') mpz_and(pr.get_mpz_t(), pa.get_mpz_t(), pb.get_mpz_t());
-  else if (op == '|') mpz_ior(pr.get_mpz_t(), pa.get_mpz_t(), pb.get_mpz_t());
-  else mpz_xor(pr.get_mpz_t(), pa.get_mpz_t(), pb.get_mpz_t());
-  pr = to_pattern(pr, bits);
-  return finish_bits(pr, bits, opt.word_signed);
+  if (op == '&') mpz_and(pr.get_mpz_t(), na.get_mpz_t(), nb.get_mpz_t());
+  else if (op == '|') mpz_ior(pr.get_mpz_t(), na.get_mpz_t(), nb.get_mpz_t());
+  else mpz_xor(pr.get_mpz_t(), na.get_mpz_t(), nb.get_mpz_t());
+  return Value::rational(q_from_z(pr));
 }
 
 Value bit_shift(const Value& a, const Value& b, const Options& opt, bool right) {

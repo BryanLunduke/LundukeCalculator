@@ -106,6 +106,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   // The face's own minimum is narrower than this. 480 is the fresh width
   // with the tape hidden, so the window is allowed to sit there.
   set_size_request(420, 480);
+  sync_min_size();
 
   build_menu_shell();
   if (std::getenv("LUNDUKE_CALC_TIMING")) std::cerr << "after_menu_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
@@ -223,6 +224,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
         prog_->set_show_bits(settings_.show_bits);
       }
     }
+    sync_min_size();
     if (const char* tool = std::getenv("LUNDUKE_CALC_TOOL")) {
       if (std::string(tool) == "float" || std::string(tool) == "ascii" || std::string(tool) == "fields" ||
           std::string(tool) == "field") {
@@ -561,6 +563,7 @@ void MainWindow::wire() {
       recalc_from(editing_);
     }
     refresh_preview();
+    sync_lcd_caret();
   });
   entry_.signal_activate().connect([this] { commit_entry(); });
   entry_.signal_focus_in_event().connect([this](GdkEventFocus*) {
@@ -987,7 +990,10 @@ void MainWindow::ensure_programmer() {
     tape_view_.refresh();
     refresh_preview();
   });
-  prog_->signal_show_bits.connect([this](bool on) { settings_.show_bits = on; });
+  prog_->signal_show_bits.connect([this](bool on) {
+    settings_.show_bits = on;
+    sync_min_size();
+  });
   prog_->signal_toggle_bit.connect([this](int bit) { toggle_bit(bit); });
   right_.pack_start(*prog_, Gtk::PACK_SHRINK);
   right_.reorder_child(*prog_, 1);
@@ -1036,12 +1042,19 @@ void MainWindow::rewrite_entry_base(int old_base, int new_base) {
   if (!ev.value.ok() || !ev.value.is_rational()) return;
   mpq_class q = ev.value.q();
   if (q.get_den() != 1) return;
-  const std::string shown = format_programmer(ev.value, new_base, settings_.word_bits, settings_.word_signed, false);
-  if (shown.empty() || shown.find(' ') != std::string::npos) {
-    // Binary grouping inserts spaces. Keep the ungrouped digits in the entry.
+  // Keep the exact integer. The word size only changes the programmer view,
+  // so BYTE 300 becomes 12C in hex, not the masked 2C.
+  mpz_class n;
+  mpz_set(n.get_mpz_t(), q.get_num_mpz_t());
+  const bool neg = n < 0;
+  if (neg) n = -n;
+  std::string entry = n.get_str(new_base);
+  if (new_base == 16) {
+    for (char& c : entry) {
+      if (c >= 'a' && c <= 'f') c = static_cast<char>(c - 'a' + 'A');
+    }
   }
-  std::string entry = shown;
-  entry.erase(std::remove(entry.begin(), entry.end(), ' '), entry.end());
+  if (neg) entry.insert(entry.begin(), '-');
   if (entry.empty() || entry.find_first_not_of("0123456789ABCDEFabcdef-") != std::string::npos) return;
   updating_ = true;
   entry_.set_text(entry);
@@ -1274,9 +1287,15 @@ void MainWindow::fit_paned() {
 }
 
 void MainWindow::refit() {
-  set_default_size(settings_.width, settings_.height);
-  resize(settings_.width, settings_.height);
-  if (get_window()) get_window()->resize(settings_.width, settings_.height);
+  sync_min_size();
+  int width = settings_.width;
+  int height = settings_.height;
+  if (width < 420) width = 420;
+  const int min_h = (settings_.faceplate == 2 && settings_.show_bits) ? 560 : 480;
+  if (height < min_h) height = min_h;
+  set_default_size(width, height);
+  resize(width, height);
+  if (get_window()) get_window()->resize(width, height);
   fit_paned();
 }
 
@@ -1666,6 +1685,61 @@ bool MainWindow::check_layout(std::string& why) {
     why = "repeating equals changed the entry";
     return false;
   }
+  for (int i = 0; i < 200 && (calc_pending_ || tape().lines.size() < 4 || !tape().lines.back().result.ok()); ++i) {
+    pump();
+  }
+  if (tape().lines.size() < 4 || tape().lines.back().result.format(false, 20) != "6") {
+    why = "second Enter did not repeat 2+2, result is " +
+          (tape().lines.empty() ? std::string("(empty)") : tape().lines.back().result.format(false, 20));
+    return false;
+  }
+  entry_.set_text("0.1+0.2");
+  commit_entry();
+  for (int i = 0; i < 200 && (calc_pending_ || tape().lines.empty() || tape().lines.back().input != "0.1+0.2" ||
+                              !tape().lines.back().result.ok());
+       ++i) {
+    pump();
+  }
+  entry_.set_text("");
+  commit_entry();
+  for (int i = 0; i < 200 && (calc_pending_ || tape().lines.empty() || !tape().lines.back().result.ok() ||
+                              tape().lines.back().result.format(false, 20) != "0.5");
+       ++i) {
+    pump();
+  }
+  if (tape().lines.empty() || tape().lines.back().result.format(false, 20) != "0.5") {
+    why = "second Enter after 0.1+0.2 did not make 0.5";
+    return false;
+  }
+  set_face(2);
+  set_prog_width(8);
+  set_prog_base(10);
+  updating_ = true;
+  entry_.set_text("300");
+  updating_ = false;
+  set_prog_base(16);
+  if (entry_.get_text() != "12C") {
+    why = "BYTE 300 did not become 12C, entry is " + entry_.get_text();
+    return false;
+  }
+  set_prog_base(10);
+  settings_.show_bits = true;
+  if (prog_) prog_->set_show_bits(true);
+  sync_min_size();
+  resize(420, 560);
+  pump();
+  if (get_allocated_height() + 1 < 560) {
+    why = "programmer bits minimum height stayed " + std::to_string(get_allocated_height());
+    return false;
+  }
+  if (!widget_inside(*this, stack_, "keypad", why)) {
+    why = "programmer bits keypad: " + why;
+    return false;
+  }
+  settings_.show_bits = false;
+  if (prog_) prog_->set_show_bits(false);
+  set_face(0);
+  sync_min_size();
   return true;
 }
 
@@ -1745,6 +1819,7 @@ void MainWindow::set_face(int face) {
   if (face == 2) ensure_programmer();
   settings_.faceplate = face;
   sync_mode_menu();
+  sync_min_size();
   fit_paned();
   stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
   if (face == 2 && prog_) {
@@ -1785,6 +1860,43 @@ bool MainWindow::continue_from_ans() {
   if (tape().lines.empty()) return false;
   const TapeLine& line = tape().lines.back();
   return line.error.empty() && line.result.ok();
+}
+
+bool MainWindow::continue_operator_key(guint keyval) {
+  const char* op = nullptr;
+  if (keyval == GDK_KEY_plus || keyval == GDK_KEY_KP_Add) op = "+";
+  else if (keyval == GDK_KEY_minus || keyval == GDK_KEY_KP_Subtract) op = "-";
+  else if (keyval == GDK_KEY_asterisk || keyval == GDK_KEY_KP_Multiply) op = "*";
+  else if (keyval == GDK_KEY_slash || keyval == GDK_KEY_KP_Divide) op = "/";
+  if (!op || !continue_from_ans()) return false;
+  if (basic_pad_) basic_pad_->flash_key(keyval);
+  if (sci_pad_) sci_pad_->flash_key(keyval);
+  if (prog_pad_) prog_pad_->flash_key(keyval);
+  entry_.set_text(std::string("ans ") + op);
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  continue_ans_ = false;
+  return true;
+}
+
+bool MainWindow::on_key_press_event(GdkEventKey* event) {
+  // Printable keys are delivered to the window, and GtkEntry's input method
+  // can swallow the entry key-press. Catch operator continuation here so a
+  // keyboard + after equals matches the on-screen key.
+  if (event && entry_.has_focus() && continue_operator_key(event->keyval)) return true;
+  return Gtk::Window::on_key_press_event(event);
+}
+
+void MainWindow::sync_min_size() {
+  const int min_h = (settings_.faceplate == 2 && settings_.show_bits) ? 560 : 480;
+  set_size_request(420, min_h);
+  if (settings_.height < min_h) settings_.height = min_h;
+  int w = 0;
+  int h = 0;
+  get_size(w, h);
+  if (get_mapped() && h > 0 && h < min_h) {
+    resize(std::max(w, 420), min_h);
+    if (get_window()) get_window()->resize(std::max(w, 420), min_h);
+  }
 }
 
 void MainWindow::insert_text(const Glib::ustring& text) {
@@ -1852,6 +1964,39 @@ void MainWindow::on_action(const Glib::ustring& action) {
   }
 }
 
+bool MainWindow::repeat_last_operation() {
+  if (editing_ >= 0 || tape().lines.empty()) return false;
+  const TapeLine& last = tape().lines.back();
+  if (!last.error.empty() || !last.result.ok()) return false;
+  const std::string& src = last.input;
+  int depth = 0;
+  int at = -1;
+  char op = 0;
+  for (int i = 0; i < static_cast<int>(src.size()); ++i) {
+    const char c = src[static_cast<std::size_t>(i)];
+    if (c == '(') ++depth;
+    else if (c == ')' && depth > 0) --depth;
+    if (depth != 0) continue;
+    if (c != '+' && c != '-' && c != '*' && c != '/') continue;
+    int j = i - 1;
+    while (j >= 0 && (src[static_cast<std::size_t>(j)] == ' ' || src[static_cast<std::size_t>(j)] == '\t')) --j;
+    if (j < 0) continue;
+    const char prev = src[static_cast<std::size_t>(j)];
+    if (prev == '+' || prev == '-' || prev == '*' || prev == '/' || prev == '^' || prev == '(') continue;
+    at = i;
+    op = c;
+  }
+  if (at < 0) return false;
+  std::string rhs = trim_copy(src.substr(static_cast<std::size_t>(at) + 1));
+  if (rhs.empty()) return false;
+  std::string next = std::string("ans ") + op + " " + rhs;
+  updating_ = true;
+  entry_.set_text(next);
+  updating_ = false;
+  commit_entry();
+  return true;
+}
+
 void MainWindow::commit_entry() {
   if (editing_ >= 0) {
     std::string text = entry_.get_text();
@@ -1871,7 +2016,10 @@ void MainWindow::commit_entry() {
     return;
   }
   std::string text = trim_copy(entry_.get_text());
-  if (text.empty()) return;
+  if (text.empty()) {
+    repeat_last_operation();
+    return;
+  }
   if (settings_.faceplate == 2) text = canonicalize_input(text, settings_.prog_base);
   push_undo();
   tape().add_line(text);

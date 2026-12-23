@@ -134,6 +134,11 @@ inline bool lcd_glyph(unsigned code, std::uint8_t rows[7]) {
     for (int i = 0; i < 7; ++i) rows[i] = g[i];
     return true;
   }
+  if (code == 0x03C0) {  // pi
+    const std::uint8_t g[7] = {0x1F, 0x0A, 0x0A, 0x0A, 0x0A, 0x0A, 0x00};
+    for (int i = 0; i < 7; ++i) rows[i] = g[i];
+    return true;
+  }
   if (code < 32 || code > 126) return false;
   const std::uint8_t* src = kFont[code - 32];
   for (int i = 0; i < 7; ++i) rows[i] = src[i];
@@ -278,13 +283,29 @@ inline std::string lcd_scientific_integer(const std::string& shown, int digits) 
   std::size_t first = body.find_first_not_of('0');
   if (first == std::string::npos) return shown;
   body = body.substr(first);
-  const int exp = static_cast<int>(body.size()) - 1;
+  int exp = static_cast<int>(body.size()) - 1;
+  std::string sig = body.substr(0, static_cast<std::size_t>(digits));
+  if (static_cast<int>(sig.size()) < digits) sig.append(static_cast<std::size_t>(digits - static_cast<int>(sig.size())), '0');
+  bool round_up = static_cast<int>(body.size()) > digits && body[static_cast<std::size_t>(digits)] >= '5';
+  if (round_up) {
+    int i = static_cast<int>(sig.size()) - 1;
+    while (i >= 0 && sig[static_cast<std::size_t>(i)] == '9') {
+      sig[static_cast<std::size_t>(i)] = '0';
+      --i;
+    }
+    if (i >= 0) {
+      ++sig[static_cast<std::size_t>(i)];
+    } else {
+      sig.insert(sig.begin(), '1');
+      sig.pop_back();
+      ++exp;
+    }
+  }
   std::string mant;
-  mant.push_back(body[0]);
-  if (digits > 1 && body.size() > 1) {
+  mant.push_back(sig[0]);
+  if (digits > 1 && sig.size() > 1) {
     mant.push_back('.');
-    const int take = std::min(digits - 1, static_cast<int>(body.size()) - 1);
-    mant.append(body, 1, static_cast<std::size_t>(take));
+    mant.append(sig, 1, std::string::npos);
     while (!mant.empty() && mant.back() == '0') mant.pop_back();
     if (!mant.empty() && mant.back() == '.') mant.pop_back();
   }
@@ -295,7 +316,20 @@ inline std::string lcd_scientific_integer(const std::string& shown, int digits) 
 inline bool lcd_is_wide_integer(const std::string& shown) {
   std::string body = shown;
   const auto space = body.find(' ');
-  if (space != std::string::npos) body = body.substr(0, space);
+  if (space != std::string::npos) {
+    // Grouped binary (and any other digit groups) are not a decimal integer.
+    // A unit suffix such as " m" is fine; another digit run is not.
+    const std::string rest = body.substr(space + 1);
+    bool grouped = !rest.empty();
+    for (char c : rest) {
+      if (c != ' ' && (c < '0' || c > '9')) {
+        grouped = false;
+        break;
+      }
+    }
+    if (grouped) return false;
+    body = body.substr(0, space);
+  }
   if (!body.empty() && body[0] == '-') body.erase(body.begin());
   if (body.size() < 2) return false;
   for (char c : body) {

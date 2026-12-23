@@ -63,6 +63,9 @@ class MainWindow : public Gtk::Window {
   void export_pdf(const std::string& path);
   void refit();
   bool check_layout(std::string& why);
+
+ protected:
+  bool on_key_press_event(GdkEventKey* event) override;
   double startup_ms() const { return startup_ms_; }
 
  private:
@@ -120,7 +123,10 @@ class MainWindow : public Gtk::Window {
   void update_programmer(const Value& value);
   void insert_text(const Glib::ustring& text);
   bool continue_from_ans();
+  bool continue_operator_key(guint keyval);
   void commit_entry();
+  bool repeat_last_operation();
+  void sync_min_size();
   void begin_edit(int index);
   void cancel_edit();
   void on_action(const Glib::ustring& action);
