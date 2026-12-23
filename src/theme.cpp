@@ -265,6 +265,25 @@ void paint_keycap(Gtk::Button& button, const Cairo::RefPtr<Cairo::Context>& cr, 
   if (text.empty()) {
     if (auto* label = dynamic_cast<Gtk::Label*>(button.get_child())) text = label->get_text();
   }
+  Rgb label = key.label;
+  if (!sensitive) label = lighten(darken(label, 0.2), 0.35);
+  if (text == "√") {
+    // Pango's radical is missing or looks like a check mark in the UI fonts.
+    // Draw a small retro radical in the same ink as the other key labels.
+    cr->set_source_rgb(label.r, label.g, label.b);
+    cr->set_line_width(std::max(1.6, std::min(w, h) / 14.0));
+    cr->set_line_cap(Cairo::LINE_CAP_SQUARE);
+    cr->set_line_join(Cairo::LINE_JOIN_MITER);
+    const double cx = w / 2.0;
+    const double cy = y + bh / 2.0;
+    const double s = std::min(static_cast<double>(w), bh) * 0.28;
+    cr->move_to(cx - s * 1.15, cy + s * 0.15);
+    cr->line_to(cx - s * 0.55, cy + s * 0.85);
+    cr->line_to(cx - s * 0.05, cy - s * 0.95);
+    cr->line_to(cx + s * 1.25, cy - s * 0.95);
+    cr->stroke();
+    return;
+  }
   auto layout = button.create_pango_layout(text);
   Pango::FontDescription font = button.get_style_context()->get_font();
   font.set_weight(Pango::WEIGHT_BOLD);
@@ -274,8 +293,6 @@ void paint_keycap(Gtk::Button& button, const Cairo::RefPtr<Cairo::Context>& cr, 
   layout->get_pixel_size(tw, th);
   const double tx = (w - tw) / 2.0;
   const double ty = y + (bh - th) / 2.0;
-  Rgb label = key.label;
-  if (!sensitive) label = lighten(darken(label, 0.2), 0.35);
   cr->set_source_rgb(label.r, label.g, label.b);
   cr->move_to(tx, ty);
   layout->show_in_cairo_context(cr);
