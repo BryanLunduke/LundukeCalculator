@@ -122,6 +122,9 @@ class MainWindow : public Gtk::Window {
   void relayout_bits();
   void update_programmer(const Value& value);
   void insert_text(const Glib::ustring& text);
+  void keep_entry_caret();
+  std::string lcd_format(const Value& value) const;
+  void apply_power_key(const std::string& suffix);
   bool continue_from_ans();
   bool continue_operator_key(guint keyval);
   void commit_entry();

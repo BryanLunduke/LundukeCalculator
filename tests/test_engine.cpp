@@ -660,8 +660,16 @@ void test_audit_round() {
 
   const std::string pow1000 = fmt("2^1000");
   expect_eq(lc::lcd_scientific_integer(pow1000, 12), "1.07150860719e301", "2^1000 rounds on the LCD");
+  expect_eq(lc::lcd_scientific_integer(pow1000, 20), "1.0715086071862673209e301",
+            "2^1000 follows a 20-digit LCD setting");
+  expect_eq(lc::lcd_scientific_integer(lc::group_digits(pow1000), 20), "1.0715086071862673209e301",
+            "grouped wide integers still convert for the LCD");
   expect(!lc::lcd_is_wide_integer("1111 1111 1111 1111"), "grouped binary is not a wide decimal");
   expect(lc::lcd_is_wide_integer(pow1000), "2^1000 is a wide decimal");
+  expect(lc::lcd_is_wide_integer(lc::group_digits(pow1000)), "comma grouping still marks a wide decimal");
+  expect_eq(fmt("5!"), "120", "postfix factorial");
+  expect_eq(fmt("(2+3)^2"), "25", "squared sum");
+  expect_eq(fmt("(2+3)^(-1)"), "0.2", "reciprocal of a sum");
   std::uint8_t rows[7] = {};
   expect(lc::lcd_glyph(0x03C0, rows), "pi has an LCD glyph");
   int lit = 0;

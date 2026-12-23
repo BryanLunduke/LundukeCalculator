@@ -137,6 +137,13 @@ void LcdView::set_flags(bool memory, bool busy, bool tape) {
   queue_draw();
 }
 
+void LcdView::set_digits(int digits) {
+  if (digits < 1) digits = 1;
+  if (digits_ == digits) return;
+  digits_ = digits;
+  queue_draw();
+}
+
 void LcdView::restyle() { queue_draw(); }
 
 void LcdView::cache_codes() {
@@ -531,7 +538,7 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   const int glyph_budget = std::max(4, inner_w / std::max(1, kLcdAdvance * pitch));
   std::vector<unsigned> shown_codes = result_codes_;
   if (!error_ && lcd_is_wide_integer(result_) && static_cast<int>(result_codes_.size()) > glyph_budget) {
-    shown_codes = codes_of(lcd_scientific_integer(result_, 12));
+    shown_codes = codes_of(lcd_scientific_integer(result_, digits_));
   }
   std::vector<std::string> error_lines;
   if (error_ && !result_.empty()) {

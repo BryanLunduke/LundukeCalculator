@@ -401,10 +401,6 @@ FieldWindow::FieldWindow(Gtk::Window& parent) {
   }
   view_.set_hexpand(true);
   view_.set_vexpand(true);
-  add_field("byte0", 0, 7);
-  add_field("byte1", 8, 15);
-  add_field("byte2", 16, 23);
-  add_field("byte3", 24, 31);
   add_.set_placeholder_text("name lo:hi");
   add_.set_hexpand(true);
   auto* add_btn = Gtk::manage(new Gtk::Button("Add"));
@@ -463,9 +459,21 @@ void FieldWindow::add_field(const std::string& name, int lo, int hi) {
   row[columns_.value] = "0";
 }
 
+int FieldWindow::row_count() const {
+  return store_ ? static_cast<int>(store_->children().size()) : 0;
+}
+
 void FieldWindow::show_value(const Value& value, int bits, bool signed_mode) {
   (void)signed_mode;
-  width_ = bits < 8 ? 8 : bits;
+  const int width = bits < 8 ? 8 : bits;
+  if (width != width_ || row_count() == 0) {
+    store_->clear();
+    for (int lo = 0; lo < width; lo += 8) {
+      const int hi = lo + 7 < width ? lo + 7 : width - 1;
+      add_field("byte" + std::to_string(lo / 8), lo, hi);
+    }
+  }
+  width_ = width;
   word_ = low_bits(value, width_);
   refresh();
 }

@@ -273,9 +273,18 @@ inline int lcd_entry_scroll(int origin, int caret_px, int right_edge, bool caret
 
 // Huge exact integers stay exact on the tape. The LCD shows scientific
 // notation once the digit run is wider than the glass.
+inline std::string lcd_plain_digits(const std::string& text) {
+  std::string out;
+  out.reserve(text.size());
+  for (char c : text) {
+    if (c != ',') out.push_back(c);
+  }
+  return out;
+}
+
 inline std::string lcd_scientific_integer(const std::string& shown, int digits) {
   if (digits < 1) digits = 1;
-  if (digits > 16) digits = 16;
+  if (digits > 32) digits = 32;
   std::string body = shown;
   std::string unit;
   const auto space = body.find(' ');
@@ -288,6 +297,7 @@ inline std::string lcd_scientific_integer(const std::string& shown, int digits) 
     neg = true;
     body.erase(body.begin());
   }
+  body = lcd_plain_digits(body);
   if (body.empty()) return shown;
   for (char c : body) {
     if (c < '0' || c > '9') return shown;
@@ -343,6 +353,7 @@ inline bool lcd_is_wide_integer(const std::string& shown) {
     body = body.substr(0, space);
   }
   if (!body.empty() && body[0] == '-') body.erase(body.begin());
+  body = lcd_plain_digits(body);
   if (body.size() < 2) return false;
   for (char c : body) {
     if (c < '0' || c > '9') return false;

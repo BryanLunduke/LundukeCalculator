@@ -36,6 +36,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <sstream>
+#include <string>
 #include <unistd.h>
 #include <vector>
 
@@ -68,6 +69,86 @@ const char* kExamples[][2] = {
     {"1 cup flour in g", "A cooking density"},
     {"30 mpg in L/100km", "Fuel economy, reciprocal units"},
 };
+
+bool ascii_word_char(char c) {
+  return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+bool ascii_ieq_at(const std::string& text, int at, const char* word) {
+  const int n = static_cast<int>(std::char_traits<char>::length(word));
+  if (at < 0 || at + n > static_cast<int>(text.size())) return false;
+  for (int i = 0; i < n; ++i) {
+    char c = text[static_cast<std::size_t>(at + i)];
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    if (c != word[i]) return false;
+  }
+  const bool left_ok = at == 0 || !ascii_word_char(text[static_cast<std::size_t>(at - 1)]);
+  const bool right_ok = at + n >= static_cast<int>(text.size()) ||
+                        !ascii_word_char(text[static_cast<std::size_t>(at + n)]);
+  return left_ok && right_ok;
+}
+
+std::string continue_operator_text(const Glib::ustring& text) {
+  const std::string raw = trim_copy(text.raw());
+  if (raw == "+" || raw == "-" || raw == "*" || raw == "/" || raw == "^" || raw == "<<" || raw == ">>") {
+    return raw;
+  }
+  const std::string low = lower_ascii(raw);
+  if (low == "and" || low == "or" || low == "xor" || low == "shl" || low == "shr" || low == "mod") {
+    return raw;
+  }
+  return {};
+}
+
+int prev_non_space(const std::string& text, int at) {
+  int j = at - 1;
+  while (j >= 0 && (text[static_cast<std::size_t>(j)] == ' ' || text[static_cast<std::size_t>(j)] == '\t')) {
+    --j;
+  }
+  return j;
+}
+
+bool ends_with_word_op(const std::string& text, int at) {
+  static const char* kOps[] = {"and", "or", "xor", "shl", "shr", "mod", "not", nullptr};
+  for (int i = 0; kOps[i]; ++i) {
+    const int n = static_cast<int>(std::char_traits<char>::length(kOps[i]));
+    if (at + 1 >= n && ascii_ieq_at(text, at + 1 - n, kOps[i])) return true;
+  }
+  return false;
+}
+
+bool unary_minus_site(const std::string& text, int at) {
+  const int j = prev_non_space(text, at);
+  if (j < 0) return true;
+  const char prev = text[static_cast<std::size_t>(j)];
+  if (prev == '+' || prev == '-' || prev == '*' || prev == '/' || prev == '^' || prev == '(' || prev == '<' ||
+      prev == '>') {
+    return true;
+  }
+  return ends_with_word_op(text, j);
+}
+
+bool power_needs_wrap(const std::string& text) {
+  const std::string s = trim_copy(text);
+  int depth = 0;
+  for (int i = 0; i < static_cast<int>(s.size()); ++i) {
+    const char c = s[static_cast<std::size_t>(i)];
+    if (c == '(') {
+      ++depth;
+      continue;
+    }
+    if (c == ')' && depth > 0) {
+      --depth;
+      continue;
+    }
+    if (depth != 0) continue;
+    if (c == '+' || c == '*' || c == '/' || c == '^' || c == '<' || c == '>' || c == ' ' || c == '\t') {
+      return true;
+    }
+    if (c == '-' && i > 0) return true;
+  }
+  return false;
+}
 
 }  // namespace
 
@@ -630,12 +711,14 @@ void MainWindow::wire() {
     const bool typed_op = event->keyval == GDK_KEY_plus || event->keyval == GDK_KEY_minus ||
                           event->keyval == GDK_KEY_asterisk || event->keyval == GDK_KEY_slash ||
                           event->keyval == GDK_KEY_KP_Add || event->keyval == GDK_KEY_KP_Subtract ||
-                          event->keyval == GDK_KEY_KP_Multiply || event->keyval == GDK_KEY_KP_Divide;
+                          event->keyval == GDK_KEY_KP_Multiply || event->keyval == GDK_KEY_KP_Divide ||
+                          event->keyval == GDK_KEY_asciicircum;
     if (typed_op && continue_from_ans()) {
       const char* op = "+";
       if (event->keyval == GDK_KEY_minus || event->keyval == GDK_KEY_KP_Subtract) op = "-";
       else if (event->keyval == GDK_KEY_asterisk || event->keyval == GDK_KEY_KP_Multiply) op = "*";
       else if (event->keyval == GDK_KEY_slash || event->keyval == GDK_KEY_KP_Divide) op = "/";
+      else if (event->keyval == GDK_KEY_asciicircum) op = "^";
       entry_.set_text(std::string("ans ") + op);
       entry_.set_position(static_cast<int>(entry_.get_text().size()));
       continue_ans_ = false;
@@ -791,9 +874,8 @@ void MainWindow::on_calc_done() {
       const bool incomplete = result.preview.incomplete || trim_copy(entry_.get_text()).empty();
       std::string err;
       if (!incomplete && !result.preview.value.ok()) err = result.preview.value.error();
-      push_lcd(err.empty() && result.preview.value.ok() ? result.preview.value.format(settings_.fraction, settings_.digits)
-                                                       : err,
-               !err.empty(), !incomplete && (result.preview.value.ok() || !err.empty()));
+      push_lcd(err.empty() && result.preview.value.ok() ? lcd_format(result.preview.value) : err, !err.empty(),
+               !incomplete && (result.preview.value.ok() || !err.empty()));
       sync_tools();
     }
   }
@@ -837,8 +919,7 @@ void MainWindow::refresh_preview() {
   std::string err;
   if (!incomplete && !ev.value.ok()) err = ev.value.error();
   const bool show_result = !incomplete && (ev.value.ok() || !err.empty());
-  push_lcd(err.empty() && ev.value.ok() ? ev.value.format(settings_.fraction, settings_.digits) : err, !err.empty(),
-           show_result);
+  push_lcd(err.empty() && ev.value.ok() ? lcd_format(ev.value) : err, !err.empty(), show_result);
   sync_tools();
   refresh_status();
 }
@@ -864,7 +945,19 @@ void MainWindow::stamp_line_mode(TapeLine& line) {
   }
 }
 
+std::string MainWindow::lcd_format(const Value& value) const {
+  if (!value.ok()) return value.error();
+  if (settings_.faceplate == 2) {
+    return format_programmer(value, settings_.prog_base, settings_.word_bits, settings_.word_signed,
+                             settings_.group_digits);
+  }
+  std::string shown = value.format(settings_.fraction, settings_.digits);
+  if (settings_.group_digits) shown = group_digits(shown);
+  return shown;
+}
+
 void MainWindow::push_lcd(const std::string& result, bool error, bool show_result) {
+  lcd_.set_digits(settings_.digits);
   Glib::ustring base;
   Glib::ustring width;
   if (settings_.faceplate == 2) {
@@ -902,7 +995,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
       shown = format_programmer(line.result, settings_.prog_base, settings_.word_bits, settings_.word_signed,
                                 settings_.group_digits);
     } else if (line.result.ok()) {
-      shown = line.result.format(settings_.fraction, settings_.digits);
+      shown = lcd_format(line.result);
     }
     if (bad || !shown.empty()) {
       lcd_.show_state(line.input, 0, shown, bad, angle, base, width, false, true);
@@ -1740,6 +1833,147 @@ bool MainWindow::check_layout(std::string& why) {
   if (prog_) prog_->set_show_bits(false);
   set_face(0);
   sync_min_size();
+
+  auto wait_ok = [this, &pump](int lines) {
+    for (int i = 0; i < 200 && (calc_pending_ || static_cast<int>(tape().lines.size()) < lines ||
+                                tape().lines.empty() || !tape().lines.back().result.ok());
+         ++i) {
+      pump();
+    }
+  };
+
+  set_face(0);
+  tape().clear();
+  editing_ = -1;
+  entry_.set_text("");
+  insert_text("7");
+  pump();
+  int sel_lo = 0;
+  int sel_hi = 0;
+  if (entry_.get_selection_bounds(sel_lo, sel_hi) && sel_lo != sel_hi) {
+    why = "keypad insert left the entry selected";
+    return false;
+  }
+  insert_text("8");
+  if (entry_.get_text() != "78") {
+    why = "second keypad digit did not append, entry is " + entry_.get_text();
+    return false;
+  }
+
+  entry_.set_text("2^3");
+  commit_entry();
+  wait_ok(1);
+  insert_text("^");
+  if (entry_.get_text() != "ans ^") {
+    why = "caret after equals did not continue from ans, entry is " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("");
+  tape().clear();
+  entry_.set_text("2^3");
+  commit_entry();
+  wait_ok(1);
+  commit_entry();
+  wait_ok(2);
+  if (tape().lines.size() < 2 || tape().lines.back().result.format(false, 20) != "512") {
+    why = "second Enter after 2^3 did not make 512";
+    return false;
+  }
+
+  set_face(2);
+  set_prog_width(64);
+  set_prog_base(10);
+  tape().clear();
+  entry_.set_text("255 AND 15");
+  commit_entry();
+  wait_ok(1);
+  insert_text(" AND ");
+  if (entry_.get_text() != "ans AND") {
+    why = "AND after equals did not continue from ans, entry is " + entry_.get_text();
+    return false;
+  }
+  set_prog_width(8);
+  entry_.set_text("300");
+  refresh_preview();
+  pump();
+  if (lcd_.result_text() != "44") {
+    why = "BYTE preview LCD is " + lcd_.result_text() + ", expected 44";
+    return false;
+  }
+  open_tool("fields");
+  pump();
+  set_prog_width(64);
+  sync_tools();
+  pump();
+  if (!field_win_ || field_win_->row_count() != 8) {
+    why = "Bitfield Editor did not open with 64-bit default fields";
+    return false;
+  }
+  if (field_win_) field_win_->hide();
+
+  set_face(1);
+  tape().clear();
+  entry_.set_text("5");
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  insert_text("!");
+  if (entry_.get_text() != "5!") {
+    why = "n! did not apply to the operand, entry is " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("2+3");
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  on_action("square");
+  if (entry_.get_text() != "(2+3)^2") {
+    why = "x^2 did not wrap the current expression, entry is " + entry_.get_text();
+    return false;
+  }
+  commit_entry();
+  wait_ok(1);
+  if (tape().lines.empty() || tape().lines.back().result.format(false, 20) != "25") {
+    why = "x^2 of 2+3 did not make 25";
+    return false;
+  }
+  entry_.set_text("5");
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  on_action("square");
+  if (entry_.get_text() != "5^2") {
+    why = "x^2 of 5 changed the simple form, entry is " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("2+3");
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  on_action("reciprocal");
+  commit_entry();
+  wait_ok(2);
+  if (tape().lines.size() < 2 || tape().lines.back().result.format(false, 20) != "0.2") {
+    why = "1/x of 2+3 did not make 0.2";
+    return false;
+  }
+
+  set_face(0);
+  settings_.group_digits = true;
+  settings_.digits = 20;
+  tape().clear();
+  entry_.set_text("1234567+1");
+  commit_entry();
+  wait_ok(1);
+  pump();
+  if (lcd_.result_text() != "1,234,568") {
+    why = "LCD result ignored digit grouping, shown " + lcd_.result_text();
+    return false;
+  }
+  tape().clear();
+  entry_.set_text("2^1000");
+  commit_entry();
+  wait_ok(1);
+  pump();
+  if (tape().lines.empty() || tape().lines.back().result.format(false, 20).size() < 300) {
+    why = "2^1000 did not stay an exact wide integer";
+    return false;
+  }
+  lcd_.set_digits(settings_.digits);
+  set_face(0);
+  sync_min_size();
   return true;
 }
 
@@ -1851,7 +2085,7 @@ void MainWindow::toggle_bit(int bit) {
     recalc();
   }
   refresh_preview();
-  entry_.grab_focus();
+  keep_entry_caret();
 }
 
 bool MainWindow::continue_from_ans() {
@@ -1868,6 +2102,7 @@ bool MainWindow::continue_operator_key(guint keyval) {
   else if (keyval == GDK_KEY_minus || keyval == GDK_KEY_KP_Subtract) op = "-";
   else if (keyval == GDK_KEY_asterisk || keyval == GDK_KEY_KP_Multiply) op = "*";
   else if (keyval == GDK_KEY_slash || keyval == GDK_KEY_KP_Divide) op = "/";
+  else if (keyval == GDK_KEY_asciicircum) op = "^";
   if (!op || !continue_from_ans()) return false;
   if (basic_pad_) basic_pad_->flash_key(keyval);
   if (sci_pad_) sci_pad_->flash_key(keyval);
@@ -1899,10 +2134,20 @@ void MainWindow::sync_min_size() {
   }
 }
 
+void MainWindow::keep_entry_caret() {
+  const int pos = entry_.get_position();
+  entry_.grab_focus();
+  // GtkEntry selects the whole text when it receives focus. A keypad click
+  // would then make the next typed key replace the entry instead of appending.
+  entry_.select_region(pos, pos);
+  entry_.set_position(pos);
+}
+
 void MainWindow::insert_text(const Glib::ustring& text) {
   Glib::ustring insert = text;
-  if ((text == "+" || text == "-" || text == "*" || text == "/") && continue_from_ans()) {
-    insert = "ans " + text;
+  const std::string op = continue_operator_text(text);
+  if (!op.empty() && continue_from_ans()) {
+    insert = "ans " + op;
     continue_ans_ = false;
   } else if (continue_ans_) {
     continue_ans_ = false;
@@ -1910,7 +2155,24 @@ void MainWindow::insert_text(const Glib::ustring& text) {
   int pos = entry_.get_position();
   entry_.insert_text(insert, static_cast<int>(insert.bytes()), pos);
   entry_.set_position(pos);
-  entry_.grab_focus();
+  keep_entry_caret();
+}
+
+void MainWindow::apply_power_key(const std::string& suffix) {
+  const std::string raw = trim_copy(entry_.get_text().raw());
+  if (raw.empty()) {
+    insert_text(suffix);
+    return;
+  }
+  std::string next = raw;
+  if (power_needs_wrap(raw)) next = "(" + raw + ")";
+  next += suffix;
+  updating_ = true;
+  entry_.set_text(next);
+  updating_ = false;
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  keep_entry_caret();
+  refresh_preview();
 }
 
 void MainWindow::on_action(const Glib::ustring& action) {
@@ -1920,11 +2182,15 @@ void MainWindow::on_action(const Glib::ustring& action) {
     if (editing_ >= 0) cancel_edit();
     entry_.set_text("");
     continue_ans_ = false;
-    entry_.grab_focus();
+    keep_entry_caret();
   } else if (action == "backspace") {
     const int pos = entry_.get_position();
     if (pos > 0) entry_.delete_text(pos - 1, pos);
-    entry_.grab_focus();
+    keep_entry_caret();
+  } else if (action == "square") {
+    apply_power_key("^2");
+  } else if (action == "reciprocal") {
+    apply_power_key("^(-1)");
   } else if (action == "negate") {
     const Glib::ustring t = entry_.get_text();
     if (t.empty()) {
@@ -1935,7 +2201,7 @@ void MainWindow::on_action(const Glib::ustring& action) {
       entry_.set_text("-(" + t + ")");
     }
     entry_.set_position(static_cast<int>(entry_.get_text().size()));
-    entry_.grab_focus();
+    keep_entry_caret();
   } else if (action == "mem-store") {
     if (!preview_.ok()) {
       set_status("Nothing to store");
@@ -1971,23 +2237,52 @@ bool MainWindow::repeat_last_operation() {
   const std::string& src = last.input;
   int depth = 0;
   int at = -1;
-  char op = 0;
+  int oplen = 0;
+  std::string op;
   for (int i = 0; i < static_cast<int>(src.size()); ++i) {
     const char c = src[static_cast<std::size_t>(i)];
     if (c == '(') ++depth;
     else if (c == ')' && depth > 0) --depth;
     if (depth != 0) continue;
-    if (c != '+' && c != '-' && c != '*' && c != '/') continue;
-    int j = i - 1;
-    while (j >= 0 && (src[static_cast<std::size_t>(j)] == ' ' || src[static_cast<std::size_t>(j)] == '\t')) --j;
-    if (j < 0) continue;
-    const char prev = src[static_cast<std::size_t>(j)];
-    if (prev == '+' || prev == '-' || prev == '*' || prev == '/' || prev == '^' || prev == '(') continue;
+    std::string found;
+    int len = 0;
+    if (c == '<' && i + 1 < static_cast<int>(src.size()) && src[static_cast<std::size_t>(i + 1)] == '<') {
+      found = "<<";
+      len = 2;
+    } else if (c == '>' && i + 1 < static_cast<int>(src.size()) && src[static_cast<std::size_t>(i + 1)] == '>') {
+      found = ">>";
+      len = 2;
+    } else if (c == '+' || c == '-' || c == '*' || c == '/' || c == '^') {
+      found = std::string(1, c);
+      len = 1;
+    } else if (ascii_ieq_at(src, i, "and")) {
+      found = "AND";
+      len = 3;
+    } else if (ascii_ieq_at(src, i, "xor")) {
+      found = "XOR";
+      len = 3;
+    } else if (ascii_ieq_at(src, i, "shl")) {
+      found = "shl";
+      len = 3;
+    } else if (ascii_ieq_at(src, i, "shr")) {
+      found = "shr";
+      len = 3;
+    } else if (ascii_ieq_at(src, i, "mod")) {
+      found = "mod";
+      len = 3;
+    } else if (ascii_ieq_at(src, i, "or")) {
+      found = "OR";
+      len = 2;
+    }
+    if (found.empty()) continue;
+    if (unary_minus_site(src, i)) continue;
     at = i;
-    op = c;
+    oplen = len;
+    op = found;
+    if (len > 1) i += len - 1;
   }
   if (at < 0) return false;
-  std::string rhs = trim_copy(src.substr(static_cast<std::size_t>(at) + 1));
+  std::string rhs = trim_copy(src.substr(static_cast<std::size_t>(at + oplen)));
   if (rhs.empty()) return false;
   std::string next = std::string("ans ") + op + " " + rhs;
   updating_ = true;

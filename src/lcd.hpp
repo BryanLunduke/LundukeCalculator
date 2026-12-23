@@ -23,7 +23,9 @@ class LcdView : public Gtk::DrawingArea {
   void set_cursor(int cursor);
   void set_selection(int lo, int hi);
   void set_flags(bool memory, bool busy, bool tape);
+  void set_digits(int digits);
   void restyle();
+  Glib::ustring result_text() const { return result_; }
   void show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
                   const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
                   bool focused, bool settled, int sel_lo = 0, int sel_hi = 0);
@@ -58,6 +60,7 @@ class LcdView : public Gtk::DrawingArea {
   bool busy_ = false;
   bool tape_ = false;
   bool settling_ = false;
+  int digits_ = 20;
   std::int64_t active_us_ = 0;
   std::int64_t last_change_us_ = 0;
   sigc::connection blink_;

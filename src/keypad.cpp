@@ -134,9 +134,9 @@ Keypad::Keypad(Face face) : face_(face) {
     key(")", ")", "", GDK_KEY_parenright, 5, 1);
     key("π", "pi", "", 0, 0, 2);
     key("e", "e", "", 0, 1, 2);
-    key("n!", "fact(", "", 0, 2, 2);
-    key("x²", "^2", "", 0, 3, 2);
-    key("1/x", "^(-1)", "", 0, 4, 2);
+    key("n!", "!", "", 0, 2, 2);
+    key("x²", "", "square", 0, 3, 2);
+    key("1/x", "", "reciprocal", 0, 4, 2);
     key("±", "", "negate", 0, 5, 2);
     key("7", "7", "", GDK_KEY_7, 0, 3);
     key("8", "8", "", GDK_KEY_8, 1, 3);
