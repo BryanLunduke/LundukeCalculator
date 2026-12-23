@@ -129,8 +129,8 @@ inline bool lcd_glyph(unsigned code, std::uint8_t rows[7]) {
     for (int i = 0; i < 7; ++i) rows[i] = g[i];
     return true;
   }
-  if (code == 0x2026) {  // ellipsis
-    const std::uint8_t g[7] = {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x15};
+  if (code == 0x2026) {  // ellipsis: three separated dots on the middle rows
+    const std::uint8_t g[7] = {0x00, 0x00, 0x15, 0x15, 0x00, 0x00, 0x00};
     for (int i = 0; i < 7; ++i) rows[i] = g[i];
     return true;
   }
@@ -247,6 +247,18 @@ inline int lcd_scroll(int origin, int caret_px, int right_edge) {
   const int end = origin + std::max(0, caret_px);
   if (end > right_edge) return end - right_edge;
   return 0;
+}
+
+// Width reserved on the left for a leading overflow marker. The marker is one
+// glyph cell, and entry glyphs are clipped to start after that cell.
+inline int lcd_marker_width(int scale, int pitch) {
+  if (scale < 1) scale = 1;
+  if (pitch < 1) pitch = 1;
+  return kLcdAdvance * scale * pitch;
+}
+
+inline int lcd_marker_text_left(int left, int scale, int pitch) {
+  return left + lcd_marker_width(scale, pitch);
 }
 
 // A caret left at the end of a long entry should not drag the leading digits

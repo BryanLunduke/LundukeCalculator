@@ -55,11 +55,11 @@ void fill_px(const Cairo::RefPtr<Cairo::Context>& cr, int x, int y, int n) {
 }
 
 void draw_code(const Cairo::RefPtr<Cairo::Context>& cr, unsigned code, int x, int y, int scale,
-               int pitch, bool settling, bool invert = false) {
+               int pitch, bool settling) {
   std::uint8_t rows[7];
   const bool known = lcd_glyph(code, rows);
   const int cell = scale * pitch;
-  const Rgb ink = invert ? palette().glass : palette().ink;
+  const Rgb ink = palette().ink;
   const Rgb shadow = palette().ink_shadow;
   if (!known) {
     cr->set_source_rgb(ink.r, ink.g, ink.b);
@@ -68,13 +68,11 @@ void draw_code(const Cairo::RefPtr<Cairo::Context>& cr, unsigned code, int x, in
     cr->stroke();
     return;
   }
-  if (!invert) {
-    cr->set_source_rgba(shadow.r, shadow.g, shadow.b, settling ? 0.18 : 0.32);
-    for (int row = 0; row < kRows; ++row) {
-      for (int col = 0; col < kCols; ++col) {
-        if ((rows[row] & (1 << (4 - col))) == 0) continue;
-        fill_px(cr, x + col * cell + 1, y + row * cell + 1, cell);
-      }
+  cr->set_source_rgba(shadow.r, shadow.g, shadow.b, settling ? 0.18 : 0.32);
+  for (int row = 0; row < kRows; ++row) {
+    for (int col = 0; col < kCols; ++col) {
+      if ((rows[row] & (1 << (4 - col))) == 0) continue;
+      fill_px(cr, x + col * cell + 1, y + row * cell + 1, cell);
     }
   }
   cr->set_source_rgba(ink.r, ink.g, ink.b, settling ? 0.82 : 1.0);
@@ -84,6 +82,16 @@ void draw_code(const Cairo::RefPtr<Cairo::Context>& cr, unsigned code, int x, in
       fill_px(cr, x + col * cell, y + row * cell, cell);
     }
   }
+}
+
+// Selection keeps the normal ink glyphs. A band mixed toward the ink, plus an
+// underline, marks the range without punching holes in the 5x7 strokes.
+Rgb selection_band() {
+  const Rgb glass = palette().glass;
+  const Rgb ink = palette().ink;
+  constexpr double kInk = 0.38;
+  return Rgb{glass.r + (ink.r - glass.r) * kInk, glass.g + (ink.g - glass.g) * kInk,
+             glass.b + (ink.b - glass.b) * kInk};
 }
 
 }  // namespace
@@ -377,6 +385,7 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     const int step = kLcdAdvance * used * pitch;
     std::vector<unsigned> codes = fit.codes;
     bool lead_ellipsis = false;
+    int text_clip_l = inner_l;
     // Last lit column, not the glyph cell. A "1" or a "." leaves the right
     // column dark; counting that column (or a trailing space) as ink pushed
     // the number left of the margin. The margin itself is one grid dot,
@@ -395,62 +404,66 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
       const int ink = lcd_ink_px(lcd_ink_cols(codes, false, -1), used, pitch);
       if (ink > inner_w) {
         // Overflowing entry: keep the caret on the glass. A caret left at
-        // the end shows the tail, and a leading ellipsis marks the hidden start.
-        const int ellipsis_w = kLcdAdvance * used * pitch;
+        // the end shows the tail. The leading marker sits in its own cell,
+        // and the glyphs are clipped so they cannot paint under it.
         if (caret_at_end) {
           lead_ellipsis = true;
           origin = align.right - ink;
-          const int visible_left = inner_l + ellipsis_w;
-          if (origin > visible_left) origin = visible_left;
           scroll = 0;
         } else {
           scroll = lcd_scroll(origin, caret_px, align.right);
-          if (origin - scroll > inner_l) {
-            // caret moved left far enough that the start is visible again
-          } else if (origin < inner_l) {
-            lead_ellipsis = origin - scroll < inner_l;
-          }
+          lead_ellipsis = origin - scroll < inner_l;
         }
+        if (lead_ellipsis) text_clip_l = lcd_marker_text_left(inner_l, used, pitch);
       } else {
         scroll = lcd_entry_scroll(origin, caret_px, align.right, caret_at_end);
       }
     }
+    const int cell = used * pitch;
+    const int glyph_h = kRows * cell;
+    if (lead_ellipsis) {
+      cr->save();
+      cr->rectangle(inner_l, y, text_clip_l - inner_l, glyph_h);
+      cr->clip();
+      draw_code(cr, 0x2026, inner_l, y, used, pitch, settling_);
+      cr->restore();
+    }
+    const int bar = std::max(2, used);
     cr->save();
-    cr->rectangle(inner_l, y, inner_w, kRows * used * pitch);
+    // Leave room under the glyphs for the selection underline.
+    cr->rectangle(text_clip_l, y, std::max(1, inner_r - text_clip_l), glyph_h + bar);
     cr->clip();
     int pen = origin - scroll;
-    const int cell = used * pitch;
     const int sel_lo = with_cursor ? sel_lo_ : 0;
     const int sel_hi = with_cursor ? sel_hi_ : 0;
     const bool have_sel = with_cursor && sel_hi > sel_lo;
-    if (lead_ellipsis) {
-      draw_code(cr, 0x2026, inner_l, y, used, pitch, settling_);
-    }
+    const Rgb band = selection_band();
+    const Rgb ink = palette().ink;
     for (int i = 0; i < last; ++i) {
       if (have_sel && i >= sel_lo && i < sel_hi) {
-        const Rgb ink = palette().ink;
+        cr->set_source_rgb(band.r, band.g, band.b);
+        cr->rectangle(pen, y, kLcdAdvance * cell, glyph_h);
+        cr->fill();
         cr->set_source_rgb(ink.r, ink.g, ink.b);
-        cr->rectangle(pen, y, kLcdAdvance * cell, kRows * cell);
+        cr->rectangle(pen, y + glyph_h, kLcdAdvance * cell, bar);
         cr->fill();
       }
       if (mid_caret && i == cursor_at && (blink_on_ || !focused_ || idle_)) {
-        const Rgb ink = palette().ink;
         cursor_x_ = pen;
         cursor_y_ = y;
         cursor_w_ = std::max(1, used);
-        cursor_h_ = kRows * cell;
+        cursor_h_ = glyph_h;
         have_cursor_ = true;
         cr->set_source_rgba(ink.r, ink.g, ink.b, 0.72);
-        cr->rectangle(pen, y, std::max(1, used), kRows * cell);
+        cr->rectangle(pen, y, std::max(1, used), glyph_h);
         cr->fill();
       }
       const int gx = pen;
       const int gy = y;
       const int gw_px = kCols * cell;
-      const int gh_px = kRows * cell;
+      const int gh_px = glyph_h;
       if (gx + gw_px >= clip_x1 && gx <= clip_x2 && gy + gh_px >= clip_y1 && gy <= clip_y2) {
-        const bool invert = have_sel && i >= sel_lo && i < sel_hi;
-        draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch, settling_, invert);
+        draw_code(cr, codes[static_cast<std::size_t>(i)], pen, y, used, pitch, settling_);
       }
       pen += step;
     }

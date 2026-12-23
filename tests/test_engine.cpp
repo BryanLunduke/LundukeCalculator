@@ -547,6 +547,13 @@ void test_lcd_font() {
     for (int i = 0; i < 7; ++i) lit += rows[i] != 0;
     expect(ok && lit > 0, "lcd special " + std::to_string(code));
   }
+  std::uint8_t ellipsis[7] = {};
+  expect(lc::lcd_glyph(0x2026, ellipsis), "ellipsis glyph");
+  expect(ellipsis[0] == 0 && ellipsis[6] == 0, "ellipsis is not a baseline dash");
+  expect(ellipsis[2] == 0x15 && ellipsis[3] == 0x15, "ellipsis is three middle dots");
+  expect((ellipsis[2] & 0x0A) == 0, "ellipsis dots stay separated");
+  expect(lc::lcd_marker_text_left(10, 2, 2) == 10 + lc::kLcdAdvance * 2 * 2,
+         "overflow marker reserves one glyph cell");
   // 23 glyphs (0. + 20 threes + ellipsis) fit at scale 1 in an 800x600 glass.
   std::vector<unsigned> third(23, static_cast<unsigned>('3'));
   third[0] = '0';
@@ -662,6 +669,9 @@ void test_audit_round() {
   expect(lit > 0, "pi glyph has ink");
   expect(lc::lcd_glyph(0x00D7, rows) && lc::lcd_glyph(0x00F7, rows) && lc::lcd_glyph(0x2212, rows),
          "multiply divide and minus glyphs stay present");
+  std::uint8_t ellipsis_rows[7] = {};
+  expect(lc::lcd_glyph(0x2026, ellipsis_rows) && ellipsis_rows[2] == 0x15 && ellipsis_rows[6] == 0,
+         "overflow marker stays a middle ellipsis");
 }
 
 void test_display_rounding() {
