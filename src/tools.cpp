@@ -356,18 +356,25 @@ void AsciiWindow::lookup() {
 }
 
 void AsciiWindow::show_value(const Value& value, int bits, bool signed_mode) {
-  (void)signed_mode;
-  const mpz_class word = low_bits(value, 32);
-  (void)bits;
-  if (!mpz_fits_ulong_p(word.get_mpz_t())) return;
-  const auto cp = static_cast<std::uint32_t>(mpz_get_ui(word.get_mpz_t()));
-  if (cp > 0x10FFFF) return;
+  const int width = bits < 8 ? 8 : bits;
+  mpz_class shown = low_bits(value, width);
+  if (signed_mode && width > 0 && mpz_tstbit(shown.get_mpz_t(), width - 1)) {
+    mpz_class mod;
+    mpz_ui_pow_ui(mod.get_mpz_t(), 2, static_cast<unsigned long>(width));
+    shown -= mod;
+  }
+  if (shown < 0 || shown > 0x10FFFF) {
+    code_.set_text("");
+    code_info_.set_text("Out of Unicode range");
+    return;
+  }
+  const auto cp = static_cast<std::uint32_t>(shown.get_ui());
   code_.set_text(std::to_string(cp));
 }
 
 FieldWindow::FieldWindow(Gtk::Window& parent) {
   set_title("Bitfield Editor");
-  place(*this, parent, 460, 260, 64, 40);
+  place(*this, parent, 460, 340, 64, 40);
   store_ = Gtk::ListStore::create(columns_);
   view_.set_model(store_);
   view_.append_column("Name", columns_.name);
@@ -409,14 +416,19 @@ FieldWindow::FieldWindow(Gtk::Window& parent) {
     const std::string text = trim_copy(add_.get_text());
     const auto sp = text.find(' ');
     const auto colon = text.find(':');
-    if (sp == std::string::npos || colon == std::string::npos || colon < sp) return;
+    if (sp == std::string::npos || colon == std::string::npos || colon < sp) {
+      hint_.set_text("Use name lo:hi");
+      return;
+    }
     try {
       const int hi = std::stoi(text.substr(sp + 1, colon - sp - 1));
       const int lo = std::stoi(text.substr(colon + 1));
-      add_field(text.substr(0, sp), lo, hi);
+      if (!try_add_field(text.substr(0, sp), lo, hi)) return;
       add_.set_text("");
+      hint_.set_text("");
       refresh();
     } catch (...) {
+      hint_.set_text("Use name lo:hi");
     }
   });
   remove->signal_clicked().connect([this] {
@@ -430,9 +442,12 @@ FieldWindow::FieldWindow(Gtk::Window& parent) {
   buttons->pack_start(*add_btn, Gtk::PACK_SHRINK);
   buttons->pack_start(*remove, Gtk::PACK_SHRINK);
   auto* scroll = Gtk::manage(new Gtk::ScrolledWindow());
+  scroll_ = scroll;
   scroll->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
   scroll->set_shadow_type(Gtk::SHADOW_IN);
   scroll->add(view_);
+  hint_.set_xalign(0);
+  hint_.set_line_wrap(true);
   auto* box = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL, 6));
   box->set_margin_start(10);
   box->set_margin_end(10);
@@ -440,6 +455,7 @@ FieldWindow::FieldWindow(Gtk::Window& parent) {
   box->set_margin_bottom(10);
   box->pack_start(*scroll, Gtk::PACK_EXPAND_WIDGET);
   box->pack_start(*buttons, Gtk::PACK_SHRINK);
+  box->pack_start(hint_, Gtk::PACK_SHRINK);
   add(*box);
   show_all_children();
 }
@@ -449,7 +465,7 @@ bool FieldWindow::on_delete_event(GdkEventAny*) {
   return true;
 }
 
-void FieldWindow::add_field(const std::string& name, int lo, int hi) {
+bool FieldWindow::add_field(const std::string& name, int lo, int hi) {
   if (hi < lo) std::swap(lo, hi);
   auto row = *(store_->append());
   row[columns_.name] = name;
@@ -457,25 +473,98 @@ void FieldWindow::add_field(const std::string& name, int lo, int hi) {
   row[columns_.hi] = hi;
   row[columns_.bits] = std::to_string(hi) + ":" + std::to_string(lo);
   row[columns_.value] = "0";
+  return true;
+}
+
+bool FieldWindow::try_add_field(const std::string& name, int lo, int hi) {
+  if (hi < lo) std::swap(lo, hi);
+  const int width = width_ > 0 ? width_ : 8;
+  if (lo < 0 || hi < 0 || lo >= width || hi >= width) {
+    hint_.set_text("Bit indexes must be between 0 and " + std::to_string(width - 1));
+    return false;
+  }
+  hint_.set_text("");
+  add_field(name, lo, hi);
+  fit_to_rows();
+  return true;
 }
 
 int FieldWindow::row_count() const {
   return store_ ? static_cast<int>(store_->children().size()) : 0;
 }
 
+bool FieldWindow::field_at(int index, std::string& name, int& lo, int& hi) const {
+  if (!store_ || index < 0 || index >= row_count()) return false;
+  int i = 0;
+  for (const auto& row : store_->children()) {
+    if (i == index) {
+      name = Glib::ustring(row[columns_.name]).raw();
+      lo = row[columns_.lo];
+      hi = row[columns_.hi];
+      return true;
+    }
+    ++i;
+  }
+  return false;
+}
+
+bool FieldWindow::is_default_byte(const std::string& name, int lo, int hi, int width) const {
+  if (lo < 0 || width <= 0 || lo % 8 != 0) return false;
+  const int expect_hi = lo + 7 < width ? lo + 7 : width - 1;
+  return hi == expect_hi && name == "byte" + std::to_string(lo / 8);
+}
+
+void FieldWindow::rebuild_defaults(int width) {
+  for (int lo = 0; lo < width; lo += 8) {
+    const int hi = lo + 7 < width ? lo + 7 : width - 1;
+    add_field("byte" + std::to_string(lo / 8), lo, hi);
+  }
+}
+
+void FieldWindow::fit_to_rows() {
+  const int rows = std::max(row_count(), 1);
+  int height = 108 + rows * 28;
+  if (height < 180) height = 180;
+  if (height > 520) height = 520;
+  set_default_size(460, height);
+  if (get_mapped()) resize(460, height);
+}
+
+bool FieldWindow::rows_fit() const {
+  if (!scroll_) return false;
+  const auto adj = scroll_->get_vadjustment();
+  if (!adj) return false;
+  return adj->get_upper() <= adj->get_page_size() + 1.0;
+}
+
 void FieldWindow::show_value(const Value& value, int bits, bool signed_mode) {
   (void)signed_mode;
   const int width = bits < 8 ? 8 : bits;
-  if (width != width_ || row_count() == 0) {
-    store_->clear();
-    for (int lo = 0; lo < width; lo += 8) {
-      const int hi = lo + 7 < width ? lo + 7 : width - 1;
-      add_field("byte" + std::to_string(lo / 8), lo, hi);
+  if (row_count() == 0) {
+    rebuild_defaults(width);
+  } else if (width != width_) {
+    struct Keep {
+      std::string name;
+      int lo = 0;
+      int hi = 0;
+    };
+    std::vector<Keep> custom;
+    for (const auto& row : store_->children()) {
+      const std::string name = Glib::ustring(row[columns_.name]).raw();
+      const int lo = row[columns_.lo];
+      const int hi = row[columns_.hi];
+      if (is_default_byte(name, lo, hi, width_)) continue;
+      if (lo < 0 || hi < 0 || lo >= width || hi >= width) continue;
+      custom.push_back(Keep{name, lo, hi});
     }
+    store_->clear();
+    rebuild_defaults(width);
+    for (const Keep& field : custom) add_field(field.name, field.lo, field.hi);
   }
   width_ = width;
   word_ = low_bits(value, width_);
   refresh();
+  fit_to_rows();
 }
 
 void FieldWindow::refresh() {

@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#pragma once
+
+#include <string>
+
+namespace lc {
+
+// True when x² / 1/x must wrap the current entry, including a leading unary minus.
+bool power_needs_wrap(const std::string& text);
+
+// Canonical operator text for continuing from ans. Word operators keep a trailing space.
+std::string continue_operator_text(const std::string& text);
+
+// True while typed text could still become a post-equals operator, including HEX "A".
+bool ans_operator_prefix(const std::string& typed);
+
+// If typed text is a complete post-equals operator, return the ans continuation.
+std::string complete_ans_operator(const std::string& typed);
+
+}  // namespace lc

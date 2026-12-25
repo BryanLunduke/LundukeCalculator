@@ -103,6 +103,7 @@ class MainWindow : public Gtk::Window {
   void ensure_pad(int face);
   void ensure_programmer();
   bool handle_paste();
+  void paste_clipboard();
   static void paste_thunk(GtkEntry* entry, gpointer data);
   void offer_column_paste(const std::vector<std::string>& numbers);
   void show_whats_new();
@@ -127,6 +128,7 @@ class MainWindow : public Gtk::Window {
   void apply_power_key(const std::string& suffix);
   bool continue_from_ans();
   bool continue_operator_key(guint keyval);
+  void continue_typed_ans();
   void commit_entry();
   bool repeat_last_operation();
   void sync_min_size();

@@ -12,6 +12,7 @@
 #include <gtkmm/label.h>
 #include <gtkmm/liststore.h>
 #include <gtkmm/radiobutton.h>
+#include <gtkmm/scrolledwindow.h>
 #include <gtkmm/treeview.h>
 #include <gtkmm/window.h>
 
@@ -64,6 +65,8 @@ class AsciiWindow : public Gtk::Window {
  public:
   explicit AsciiWindow(Gtk::Window& parent);
   void show_value(const Value& value, int bits, bool signed_mode);
+  Glib::ustring code_text() const { return code_.get_text(); }
+  Glib::ustring info_text() const { return code_info_.get_text(); }
 
   sigc::signal<void, Glib::ustring> signal_insert;
 
@@ -80,6 +83,10 @@ class FieldWindow : public Gtk::Window {
   explicit FieldWindow(Gtk::Window& parent);
   void show_value(const Value& value, int bits, bool signed_mode);
   int row_count() const;
+  bool field_at(int index, std::string& name, int& lo, int& hi) const;
+  bool try_add_field(const std::string& name, int lo, int hi);
+  bool rows_fit() const;
+  Glib::ustring hint_text() const { return hint_.get_text(); }
 
   sigc::signal<void, std::string> signal_literal;
 
@@ -101,9 +108,12 @@ class FieldWindow : public Gtk::Window {
   };
 
   bool on_delete_event(GdkEventAny* event) override;
-  void add_field(const std::string& name, int lo, int hi);
+  bool add_field(const std::string& name, int lo, int hi);
   void refresh();
   void push();
+  void fit_to_rows();
+  bool is_default_byte(const std::string& name, int lo, int hi, int width) const;
+  void rebuild_defaults(int width);
 
   bool updating_ = false;
   int width_ = 0;
@@ -111,7 +121,9 @@ class FieldWindow : public Gtk::Window {
   Columns columns_;
   Glib::RefPtr<Gtk::ListStore> store_;
   Gtk::TreeView view_;
+  Gtk::ScrolledWindow* scroll_ = nullptr;
   Gtk::Entry add_;
+  Gtk::Label hint_;
 };
 
 }  // namespace lc
