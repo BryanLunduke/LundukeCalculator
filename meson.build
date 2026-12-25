@@ -27,6 +27,7 @@ engine_src = files(
   'src/parse.cpp',
   'src/suggest.cpp',
   'src/paste.cpp',
+  'src/editops.cpp',
   'src/floatbits.cpp',
   'src/eval.cpp',
   'src/tape.cpp',

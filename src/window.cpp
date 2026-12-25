@@ -3,6 +3,7 @@
 
 #include "window.hpp"
 
+#include "editops.hpp"
 #include "pagelayout.hpp"
 #include "parse.hpp"
 #include "paste.hpp"
@@ -88,18 +89,6 @@ bool ascii_ieq_at(const std::string& text, int at, const char* word) {
   return left_ok && right_ok;
 }
 
-std::string continue_operator_text(const Glib::ustring& text) {
-  const std::string raw = trim_copy(text.raw());
-  if (raw == "+" || raw == "-" || raw == "*" || raw == "/" || raw == "^" || raw == "<<" || raw == ">>") {
-    return raw;
-  }
-  const std::string low = lower_ascii(raw);
-  if (low == "and" || low == "or" || low == "xor" || low == "shl" || low == "shr" || low == "mod") {
-    return raw;
-  }
-  return {};
-}
-
 int prev_non_space(const std::string& text, int at) {
   int j = at - 1;
   while (j >= 0 && (text[static_cast<std::size_t>(j)] == ' ' || text[static_cast<std::size_t>(j)] == '\t')) {
@@ -126,28 +115,6 @@ bool unary_minus_site(const std::string& text, int at) {
     return true;
   }
   return ends_with_word_op(text, j);
-}
-
-bool power_needs_wrap(const std::string& text) {
-  const std::string s = trim_copy(text);
-  int depth = 0;
-  for (int i = 0; i < static_cast<int>(s.size()); ++i) {
-    const char c = s[static_cast<std::size_t>(i)];
-    if (c == '(') {
-      ++depth;
-      continue;
-    }
-    if (c == ')' && depth > 0) {
-      --depth;
-      continue;
-    }
-    if (depth != 0) continue;
-    if (c == '+' || c == '*' || c == '/' || c == '^' || c == '<' || c == '>' || c == ' ' || c == '\t') {
-      return true;
-    }
-    if (c == '-' && i > 0) return true;
-  }
-  return false;
 }
 
 }  // namespace
@@ -444,7 +411,7 @@ void MainWindow::build_menu() {
   mi_redo_->add_accelerator("activate", accel_, GDK_KEY_y, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
   edit_menu->append(*mi_redo_);
   update_history_menu();
-  edit_menu->append(*item("_Paste", [this] { handle_paste(); }, GDK_KEY_v));
+  edit_menu->append(*item("_Paste", [this] { paste_clipboard(); }, GDK_KEY_v));
   edit_menu->append(*item("Clear _Tape", [this] { clear_tape(); }));
   edit_menu->append(*item("Clear _Entry", [this] { cancel_edit(); entry_.set_text(""); }));
   edit_menu->append(*item("_Delete Last Line", [this] {
@@ -656,6 +623,7 @@ void MainWindow::wire() {
     return false;
   });
   entry_.signal_key_release_event().connect([this](GdkEventKey*) {
+    continue_typed_ans();
     sync_lcd_caret();
     return false;
   });
@@ -724,9 +692,13 @@ void MainWindow::wire() {
       continue_ans_ = false;
       return true;
     }
+    // Keep continue_ans_ while the typed text can still become AND, <<, or a
+    // matching word operator. HEX digits such as A stay ordinary until then.
     if (continue_ans_ && event->keyval != GDK_KEY_Shift_L && event->keyval != GDK_KEY_Shift_R &&
-        event->keyval != GDK_KEY_Control_L && event->keyval != GDK_KEY_Control_R) {
-      continue_ans_ = false;
+        event->keyval != GDK_KEY_Control_L && event->keyval != GDK_KEY_Control_R &&
+        event->keyval != GDK_KEY_Alt_L && event->keyval != GDK_KEY_Alt_R) {
+      const std::string sofar = entry_.get_text().raw();
+      if (!sofar.empty() && !ans_operator_prefix(sofar)) continue_ans_ = false;
     }
     return false;
   });
@@ -1888,7 +1860,7 @@ bool MainWindow::check_layout(std::string& why) {
   commit_entry();
   wait_ok(1);
   insert_text(" AND ");
-  if (entry_.get_text() != "ans AND") {
+  if (entry_.get_text() != "ans AND ") {
     why = "AND after equals did not continue from ans, entry is " + entry_.get_text();
     return false;
   }
@@ -1972,6 +1944,279 @@ bool MainWindow::check_layout(std::string& why) {
     return false;
   }
   lcd_.set_digits(settings_.digits);
+  set_face(0);
+  sync_min_size();
+
+  // Finding 1: ordinary clipboard text pastes; smart paste still rewrites money.
+  set_face(0);
+  tape().clear();
+  entry_.set_text("");
+  Gtk::Clipboard::get()->set_text("42");
+  paste_clipboard();
+  pump();
+  if (entry_.get_text() != "42") {
+    why = "ordinary paste did not insert 42, entry is " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("");
+  Gtk::Clipboard::get()->set_text("2+3");
+  paste_clipboard();
+  pump();
+  if (entry_.get_text() != "2+3") {
+    why = "expression paste did not insert 2+3, entry is " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("");
+  Gtk::Clipboard::get()->set_text("$1,234.56");
+  paste_clipboard();
+  pump();
+  if (entry_.get_text() != "1234.56") {
+    why = "smart paste lost grouped currency, entry is " + entry_.get_text();
+    return false;
+  }
+
+  // Finding 2: leading unary minus wraps before x^2 and 1/x.
+  set_face(1);
+  tape().clear();
+  entry_.set_text("-3");
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  on_action("square");
+  if (entry_.get_text() != "(-3)^2") {
+    why = "x^2 of -3 did not wrap, entry is " + entry_.get_text();
+    return false;
+  }
+  commit_entry();
+  wait_ok(1);
+  if (tape().lines.empty() || tape().lines.back().result.format(false, 20) != "9") {
+    why = "(-3)^2 did not make 9";
+    return false;
+  }
+  entry_.set_text("-3");
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
+  on_action("reciprocal");
+  if (entry_.get_text() != "(-3)^(-1)") {
+    why = "1/x of -3 did not wrap, entry is " + entry_.get_text();
+    return false;
+  }
+
+  // Finding 3: keypad word operators keep a trailing space after equals.
+  set_face(2);
+  set_prog_width(64);
+  set_prog_base(10);
+  tape().clear();
+  entry_.set_text("15");
+  commit_entry();
+  wait_ok(1);
+  insert_text(" OR ");
+  if (entry_.get_text() != "ans OR ") {
+    why = "OR after equals lost the trailing space, entry is " + entry_.get_text();
+    return false;
+  }
+  insert_text("15");
+  if (entry_.get_text() != "ans OR 15") {
+    why = "typing after OR jammed the operand, entry is " + entry_.get_text();
+    return false;
+  }
+  commit_entry();
+  wait_ok(2);
+  if (tape().lines.size() < 2 || tape().lines.back().result.format(false, 20) != "15") {
+    why = "ans OR 15 did not make 15";
+    return false;
+  }
+  tape().clear();
+  entry_.set_text("15");
+  commit_entry();
+  wait_ok(1);
+  insert_text(" XOR ");
+  insert_text("15");
+  if (entry_.get_text() != "ans XOR 15") {
+    why = "XOR after equals jammed the operand, entry is " + entry_.get_text();
+    return false;
+  }
+  tape().clear();
+  entry_.set_text("15");
+  commit_entry();
+  wait_ok(1);
+  insert_text(" mod ");
+  insert_text("15");
+  if (entry_.get_text() != "ans mod 15") {
+    why = "MOD after equals jammed the operand, entry is " + entry_.get_text();
+    return false;
+  }
+
+  // Finding 4: keyboard << and word operators continue from ans, HEX A stays a digit.
+  tape().clear();
+  entry_.set_text("8");
+  commit_entry();
+  wait_ok(1);
+  continue_ans_ = true;
+  entry_.set_text("<<");
+  continue_typed_ans();
+  if (entry_.get_text() != "ans <<") {
+    why = "keyboard << after equals did not continue from ans, entry is " + entry_.get_text();
+    return false;
+  }
+  tape().clear();
+  entry_.set_text("15");
+  commit_entry();
+  wait_ok(1);
+  continue_ans_ = true;
+  entry_.set_text("AND");
+  continue_typed_ans();
+  if (entry_.get_text() != "ans AND ") {
+    why = "keyboard AND after equals did not continue from ans, entry is " + entry_.get_text();
+    return false;
+  }
+  set_prog_base(16);
+  tape().clear();
+  entry_.set_text("A");
+  commit_entry();
+  wait_ok(1);
+  continue_ans_ = true;
+  entry_.set_text("A");
+  continue_typed_ans();
+  if (entry_.get_text() != "A") {
+    why = "HEX A after equals was treated as AND, entry is " + entry_.get_text();
+    return false;
+  }
+  set_prog_base(10);
+
+  // Finding 5: postfix keys after equals apply to ans.
+  set_face(1);
+  tape().clear();
+  entry_.set_text("5");
+  commit_entry();
+  wait_ok(1);
+  on_action("square");
+  if (entry_.get_text() != "ans^2") {
+    why = "x^2 after equals did not apply to ans, entry is " + entry_.get_text();
+    return false;
+  }
+  commit_entry();
+  wait_ok(2);
+  if (tape().lines.size() < 2 || tape().lines.back().result.format(false, 20) != "25") {
+    why = "ans^2 after 5 did not make 25";
+    return false;
+  }
+  tape().clear();
+  entry_.set_text("4");
+  commit_entry();
+  wait_ok(1);
+  on_action("reciprocal");
+  if (entry_.get_text() != "ans^(-1)") {
+    why = "1/x after equals did not apply to ans, entry is " + entry_.get_text();
+    return false;
+  }
+  tape().clear();
+  entry_.set_text("5");
+  commit_entry();
+  wait_ok(1);
+  insert_text("!");
+  if (entry_.get_text() != "ans!") {
+    why = "n! after equals did not apply to ans, entry is " + entry_.get_text();
+    return false;
+  }
+  set_face(2);
+  tape().clear();
+  entry_.set_text("15");
+  commit_entry();
+  wait_ok(1);
+  insert_text("NOT ");
+  if (entry_.get_text() != "NOT ans") {
+    why = "NOT after equals did not apply to ans, entry is " + entry_.get_text();
+    return false;
+  }
+
+  // Finding 6: Character Table uses the full QWORD, not the low 32 bits.
+  set_face(2);
+  set_prog_width(64);
+  set_prog_base(10);
+  tape().clear();
+  entry_.set_text("4294967361");
+  commit_entry();
+  wait_ok(1);
+  open_tool("ascii");
+  pump();
+  if (!ascii_win_ || ascii_win_->info_text().find("U+0041") != Glib::ustring::npos ||
+      ascii_win_->code_text() == "65") {
+    why = "Character Table truncated QWORD 4294967361 to U+0041";
+    return false;
+  }
+  if (ascii_win_->info_text().find("Unicode") == Glib::ustring::npos) {
+    why = "Character Table did not report the QWORD value as out of Unicode range, info is " +
+          ascii_win_->info_text();
+    return false;
+  }
+  if (ascii_win_) ascii_win_->hide();
+
+  // Findings 7-9: QWORD rows fit, custom fields survive width changes, Add validates bits.
+  set_prog_width(8);
+  open_tool("fields");
+  pump();
+  if (!field_win_) {
+    why = "Bitfield Editor did not open";
+    return false;
+  }
+  if (!field_win_->try_add_field("nibble", 0, 3)) {
+    why = "valid BYTE field nibble 0:3 was rejected";
+    return false;
+  }
+  if (field_win_->try_add_field("too-wide", 0, 8)) {
+    why = "BYTE Add accepted bit 8";
+    return false;
+  }
+  if (field_win_->hint_text().find("0 and 7") == Glib::ustring::npos) {
+    why = "out-of-range Add did not explain the BYTE limits, hint is " + field_win_->hint_text();
+    return false;
+  }
+  set_prog_width(64);
+  sync_tools();
+  pump();
+  if (field_win_->row_count() < 9) {
+    why = "QWORD width dropped the custom nibble field";
+    return false;
+  }
+  bool saw_nibble = false;
+  bool saw_byte7 = false;
+  for (int i = 0; i < field_win_->row_count(); ++i) {
+    std::string name;
+    int lo = 0;
+    int hi = 0;
+    if (!field_win_->field_at(i, name, lo, hi)) continue;
+    if (name == "nibble" && lo == 0 && hi == 3) saw_nibble = true;
+    if (name == "byte7" && lo == 56 && hi == 63) saw_byte7 = true;
+  }
+  if (!saw_nibble || !saw_byte7) {
+    why = "QWORD Bitfield Editor lost nibble or byte7";
+    return false;
+  }
+  if (!field_win_->rows_fit()) {
+    why = "Bitfield Editor still needs scrolling to see every QWORD row";
+    return false;
+  }
+  if (field_win_->try_add_field("too-wide", 60, 64)) {
+    why = "QWORD Add accepted bit 64";
+    return false;
+  }
+  set_prog_width(8);
+  sync_tools();
+  pump();
+  saw_nibble = false;
+  int defaults = 0;
+  for (int i = 0; i < field_win_->row_count(); ++i) {
+    std::string name;
+    int lo = 0;
+    int hi = 0;
+    if (!field_win_->field_at(i, name, lo, hi)) continue;
+    if (name == "nibble" && lo == 0 && hi == 3) saw_nibble = true;
+    if (name.compare(0, 4, "byte") == 0) ++defaults;
+  }
+  if (!saw_nibble || defaults != 1 || field_win_->row_count() != 2) {
+    why = "BYTE width did not keep nibble beside a single default byte row";
+    return false;
+  }
+  if (field_win_) field_win_->hide();
+
   set_face(0);
   sync_min_size();
   return true;
@@ -2113,6 +2358,31 @@ bool MainWindow::continue_operator_key(guint keyval) {
   return true;
 }
 
+void MainWindow::continue_typed_ans() {
+  if (!continue_ans_ || editing_ >= 0) return;
+  if (tape().lines.empty()) {
+    continue_ans_ = false;
+    return;
+  }
+  const TapeLine& line = tape().lines.back();
+  if (!line.error.empty() || !line.result.ok()) {
+    continue_ans_ = false;
+    return;
+  }
+  const std::string typed = entry_.get_text().raw();
+  const std::string next = complete_ans_operator(typed);
+  if (!next.empty()) {
+    updating_ = true;
+    entry_.set_text(next);
+    updating_ = false;
+    entry_.set_position(static_cast<int>(entry_.get_text().size()));
+    continue_ans_ = false;
+    refresh_preview();
+    return;
+  }
+  if (!trim_copy(typed).empty() && !ans_operator_prefix(typed)) continue_ans_ = false;
+}
+
 bool MainWindow::on_key_press_event(GdkEventKey* event) {
   // Printable keys are delivered to the window, and GtkEntry's input method
   // can swallow the entry key-press. Catch operator continuation here so a
@@ -2145,10 +2415,18 @@ void MainWindow::keep_entry_caret() {
 
 void MainWindow::insert_text(const Glib::ustring& text) {
   Glib::ustring insert = text;
-  const std::string op = continue_operator_text(text);
+  const std::string op = continue_operator_text(text.raw());
   if (!op.empty() && continue_from_ans()) {
     insert = "ans " + op;
     continue_ans_ = false;
+  } else if (continue_from_ans()) {
+    const std::string done = complete_ans_operator(text.raw());
+    if (!done.empty()) {
+      insert = done;
+      continue_ans_ = false;
+    } else {
+      continue_ans_ = false;
+    }
   } else if (continue_ans_) {
     continue_ans_ = false;
   }
@@ -2161,6 +2439,16 @@ void MainWindow::insert_text(const Glib::ustring& text) {
 void MainWindow::apply_power_key(const std::string& suffix) {
   const std::string raw = trim_copy(entry_.get_text().raw());
   if (raw.empty()) {
+    if (continue_from_ans()) {
+      continue_ans_ = false;
+      updating_ = true;
+      entry_.set_text(std::string("ans") + suffix);
+      updating_ = false;
+      entry_.set_position(static_cast<int>(entry_.get_text().size()));
+      keep_entry_caret();
+      refresh_preview();
+      return;
+    }
     insert_text(suffix);
     return;
   }
@@ -2867,6 +3155,20 @@ void MainWindow::rebuild_recent_menu() {
 void MainWindow::paste_thunk(GtkEntry* entry, gpointer data) {
   auto* self = static_cast<MainWindow*>(data);
   if (self->handle_paste()) g_signal_stop_emission_by_name(entry, "paste-clipboard");
+}
+
+void MainWindow::paste_clipboard() {
+  if (handle_paste()) return;
+  Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
+  if (clip.empty()) return;
+  int start = 0;
+  int end = 0;
+  if (entry_.get_selection_bounds(start, end)) entry_.delete_text(start, end);
+  int pos = entry_.get_position();
+  entry_.insert_text(clip, static_cast<int>(clip.bytes()), pos);
+  entry_.set_position(pos);
+  keep_entry_caret();
+  refresh_preview();
 }
 
 bool MainWindow::handle_paste() {

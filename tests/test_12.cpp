@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 LCOS <lcos@lunduke.com>
 
+#include "editops.hpp"
 #include "eval.hpp"
 #include "floatbits.hpp"
 #include "paste.hpp"
@@ -202,6 +203,33 @@ void test_suggest_paste_bits() {
   lc::SmartPaste col = lc::interpret_paste("1.25\n2.50\n3\n");
   expect(col.column && col.numbers.size() == 3, "column of numbers");
   expect_eq(fmt(col.numbers[0] + "+" + col.numbers[1] + "+" + col.numbers[2]), "6.75", "column sum");
+  lc::SmartPaste plain = lc::interpret_paste("42");
+  expect(!plain.single && !plain.column, "plain 42 is ordinary paste text");
+  lc::SmartPaste expr = lc::interpret_paste("2+3");
+  expect(!expr.single && !expr.column, "plain 2+3 is ordinary paste text");
+  lc::SmartPaste times = lc::interpret_paste("2×3");
+  expect(!times.single && !times.column, "plain 2×3 is ordinary paste text");
+  lc::SmartPaste pi = lc::interpret_paste("π");
+  expect(!pi.single && !pi.column, "plain π is ordinary paste text");
+
+  expect(lc::power_needs_wrap("-3"), "leading unary minus needs wrap");
+  expect(lc::power_needs_wrap("2+3"), "sum needs wrap");
+  expect(!lc::power_needs_wrap("3"), "plain 3 does not need wrap");
+  expect(!lc::power_needs_wrap("(-3)"), "already wrapped -3 does not need wrap");
+  expect_eq(lc::continue_operator_text(" AND "), "AND ", "AND continuation keeps a trailing space");
+  expect_eq(lc::continue_operator_text(" mod "), "mod ", "MOD continuation keeps a trailing space");
+  expect_eq(lc::continue_operator_text("<<"), "<<", "shift continuation");
+  expect(lc::ans_operator_prefix("A"), "HEX A is still an AND prefix");
+  expect(lc::ans_operator_prefix("AN"), "AN is an AND prefix");
+  expect(!lc::ans_operator_prefix("A5"), "HEX A5 is not an operator prefix");
+  expect(!lc::ans_operator_prefix("ans"), "ans is not an AND prefix");
+  expect(!lc::ans_operator_prefix("si"), "sin is not a shift prefix");
+  expect_eq(lc::complete_ans_operator("AND"), "ans AND ", "typed AND continues from ans");
+  expect_eq(lc::complete_ans_operator("<<"), "ans <<", "typed << continues from ans");
+  expect_eq(lc::complete_ans_operator("mod"), "ans mod ", "typed mod continues from ans");
+  expect_eq(lc::complete_ans_operator("NOT"), "NOT ans", "typed NOT applies to ans");
+  expect_eq(lc::complete_ans_operator("!"), "ans!", "typed ! applies to ans");
+  expect(lc::complete_ans_operator("A").empty(), "HEX A does not complete an operator");
 
   const lc::IeeeView one = lc::decode_ieee(0x3f800000ULL, 32);
   expect_eq(one.exact, "1", "float32 one");
