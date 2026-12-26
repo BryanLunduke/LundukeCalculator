@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 LCOS <lcos@lunduke.com>
 
+#include "iconpath.hpp"
 #include "settings.hpp"
 #include "theme.hpp"
 #include "version.hpp"
@@ -21,13 +22,8 @@
 
 namespace {
 
-
 void load_icon() {
-  const char* paths[] = {
-      "data/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png",
-      "/usr/share/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png",
-  };
-  for (const char* path : paths) {
+  for (const std::string& path : lc::app_icon_paths()) {
     if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) continue;
     try {
       Gtk::Window::set_default_icon(Gdk::Pixbuf::create_from_file(path));
@@ -35,6 +31,42 @@ void load_icon() {
     } catch (const Glib::Error&) {
     }
   }
+}
+
+bool gtk_option(const std::string& arg) {
+  static const char* kExact[] = {"--display",
+                                 "--screen",
+                                 "--name",
+                                 "--class",
+                                 "--gtk-module",
+                                 "--gdk-debug",
+                                 "--gdk-no-debug",
+                                 "--gtk-debug",
+                                 "--gtk-no-debug",
+                                 "--g-fatal-warnings",
+                                 "--sync",
+                                 nullptr};
+  for (int i = 0; kExact[i]; ++i) {
+    const std::string key(kExact[i]);
+    if (arg == key) return true;
+    if (arg.size() > key.size() && arg.compare(0, key.size(), key) == 0 && arg[key.size()] == '=') return true;
+  }
+  return false;
+}
+
+bool gtk_option_takes_arg(const std::string& arg) {
+  static const char* kNeed[] = {"--display",     "--screen",         "--name",           "--class",
+                                "--gtk-module",  "--gdk-debug",      "--gdk-no-debug",  "--gtk-debug",
+                                "--gtk-no-debug", nullptr};
+  for (int i = 0; kNeed[i]; ++i) {
+    if (arg == kNeed[i]) return true;
+  }
+  return false;
+}
+
+int fail_cli(const std::string& message) {
+  std::cerr << "lunduke-calculator: " << message << "\nTry 'lunduke-calculator --help'.\n";
+  return 1;
 }
 
 }  // namespace
@@ -60,7 +92,10 @@ int main(int argc, char** argv) {
       self_test = true;
     } else if (arg == "--layout-check") {
       layout_check = true;
-    } else if (arg == "--export-pdf" && i + 1 < argc) {
+    } else if (arg == "--export-pdf") {
+      if (i + 1 >= argc || argv[i + 1][0] == '-') {
+        return fail_cli("--export-pdf requires a file path");
+      }
       pdf = argv[++i];
     } else if (arg == "--version") {
       std::cout << LC_VERSION << "\n";
@@ -72,8 +107,14 @@ int main(int argc, char** argv) {
       return 0;
     } else if (!arg.empty() && arg[0] != '-') {
       g_setenv("LUNDUKE_CALC_OPEN", arg.c_str(), TRUE);
-    } else {
+    } else if (gtk_option(arg)) {
       args.push_back(argv[i]);
+      if (gtk_option_takes_arg(arg)) {
+        if (i + 1 >= argc) return fail_cli(arg + " requires an argument");
+        args.push_back(argv[++i]);
+      }
+    } else {
+      return fail_cli("unknown option " + arg);
     }
   }
 

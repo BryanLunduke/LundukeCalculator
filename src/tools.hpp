@@ -87,6 +87,7 @@ class FieldWindow : public Gtk::Window {
   bool try_add_field(const std::string& name, int lo, int hi);
   bool rows_fit() const;
   Glib::ustring hint_text() const { return hint_.get_text(); }
+  bool value_text(int index, std::string& value) const;
 
   sigc::signal<void, std::string> signal_literal;
 
@@ -116,6 +117,7 @@ class FieldWindow : public Gtk::Window {
   void rebuild_defaults(int width);
 
   bool updating_ = false;
+  bool signed_mode_ = false;
   int width_ = 0;
   mpz_class word_;
   Columns columns_;

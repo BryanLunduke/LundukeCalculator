@@ -211,11 +211,24 @@ void test_suggest_paste_bits() {
   expect(!times.single && !times.column, "plain 2×3 is ordinary paste text");
   lc::SmartPaste pi = lc::interpret_paste("π");
   expect(!pi.single && !pi.column, "plain π is ordinary paste text");
+  lc::SmartPaste exprs = lc::interpret_paste("2+3\n4+5");
+  expect(!exprs.column && !exprs.single, "multiline expressions are not a number column");
+  lc::SmartPaste signed_col = lc::interpret_paste("-1\n2\n+3");
+  expect(signed_col.column && signed_col.numbers.size() == 3, "signed number column");
+  lc::SmartPaste money_nl = lc::interpret_paste("$1,234.56\n");
+  expect(money_nl.single, "currency paste still rewrites after a trailing newline");
+  expect_eq(money_nl.text, "1234.56", "currency paste text after newline");
 
   expect(lc::power_needs_wrap("-3"), "leading unary minus needs wrap");
   expect(lc::power_needs_wrap("2+3"), "sum needs wrap");
   expect(!lc::power_needs_wrap("3"), "plain 3 does not need wrap");
   expect(!lc::power_needs_wrap("(-3)"), "already wrapped -3 does not need wrap");
+  expect(lc::incomplete_operand(""), "empty entry is incomplete");
+  expect(lc::incomplete_operand("2+"), "trailing plus is incomplete");
+  expect(lc::incomplete_operand("2-"), "trailing minus is incomplete");
+  expect(lc::incomplete_operand("15 AND "), "trailing AND is incomplete");
+  expect(!lc::incomplete_operand("2+3"), "finished sum is a complete operand");
+  expect(!lc::incomplete_operand("-3"), "unary minus number is a complete operand");
   expect_eq(lc::continue_operator_text(" AND "), "AND ", "AND continuation keeps a trailing space");
   expect_eq(lc::continue_operator_text(" mod "), "mod ", "MOD continuation keeps a trailing space");
   expect_eq(lc::continue_operator_text("<<"), "<<", "shift continuation");

@@ -85,7 +85,7 @@ class MainWindow : public Gtk::Window {
   void wire();
   void load_session();
   void save_state();
-  void save_tape();
+  bool save_tape();
   void recalc();
   void recalc_from(int index);
   void submit_calc(int edited);
@@ -140,6 +140,7 @@ class MainWindow : public Gtk::Window {
   void show_preferences();
   void show_about();
   void show_examples();
+  void show_shortcuts();
   void clear_tape();
   void open_tape();
   void save_tape_as();
@@ -205,6 +206,7 @@ class MainWindow : public Gtk::Window {
   std::unique_ptr<FieldWindow> field_win_;
   Gtk::Frame status_frame_;
   Gtk::Label status_;
+  std::string save_error_;
 
   Gtk::RadioMenuItem* mi_basic_ = nullptr;
   Gtk::RadioMenuItem* mi_sci_ = nullptr;

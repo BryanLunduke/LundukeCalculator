@@ -20,6 +20,12 @@ inc = include_directories('src')
 
 thread_dep = dependency('threads')
 
+datadir = get_option('datadir')
+calc_datadir = datadir
+if not datadir.startswith('/')
+  calc_datadir = get_option('prefix') / datadir
+endif
+
 engine_src = files(
   'src/value.cpp',
   'src/units.cpp',
@@ -90,6 +96,7 @@ calculator = executable(
   include_directories: inc,
   link_with: engine,
   dependencies: [gmpxx, mpfr, gtkmm, thread_dep],
+  cpp_args: ['-DLUNDUKE_CALC_DATADIR="' + calc_datadir + '"'],
   install: true,
 )
 
@@ -140,6 +147,12 @@ test(
   is_parallel: false,
   env: [lsan, 'GTK_THEME=Clearlooks-Phenix', 'HOME=/tmp/lc-layout-clearlooks', 'LUNDUKE_CALC_NOANIM=1'],
 )
+test(
+  'cli-args',
+  find_program('sh'),
+  args: [meson.current_source_dir() / 'tests/cli_args.sh', calculator.full_path()],
+  timeout: 15,
+)
 
 install_data(
   'data/org.lunduke.LundukeCalculator.desktop',
@@ -163,4 +176,8 @@ install_man('data/lunduke-calculator.1')
 install_data(
   'data/lunduke-calculator.xml',
   install_dir: get_option('datadir') / 'mime/packages',
+)
+install_data(
+  'LICENSE',
+  install_dir: get_option('datadir') / 'licenses' / 'lunduke-calculator',
 )

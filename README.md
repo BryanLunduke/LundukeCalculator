@@ -70,8 +70,9 @@ Version 1.1.0. License: GPL-3.0-or-later.
   An angle whose reduction would need more than 262144 bits of precision
   is refused. A chain deeper than 256 operations, such as hundreds of
   trailing percent signs, is refused instead of growing the stack.
-* File, Edit, View, Mode, and Help are a classic menu bar. The window
-  follows the GTK theme. There is no header bar and no network access.
+* File, Edit, View, Mode, Tools, and Help are a classic menu bar. Help >
+  Keyboard Shortcuts lists the accelerators. The window follows the GTK
+  theme. There is no header bar and no network access.
 
 `m` means meters on its own, and minutes when it is added to hours, as in
 `3h 40m`. Inches are `in`, and the conversion word is also `in`, so
@@ -117,7 +118,7 @@ The binary is `build/lunduke-calculator`. Settings go in
 ./packaging/build-deb.sh
 ```
 
-That produces `lunduke-calculator_1.1.0-4_amd64.deb`.
+That produces `lunduke-calculator_1.1.0-6_amd64.deb`.
 
 ## Phrases and totals
 

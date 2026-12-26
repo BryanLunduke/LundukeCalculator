@@ -4,6 +4,7 @@
 #include "window.hpp"
 
 #include "editops.hpp"
+#include "iconpath.hpp"
 #include "pagelayout.hpp"
 #include "parse.hpp"
 #include "paste.hpp"
@@ -379,7 +380,10 @@ void MainWindow::build_menu() {
   auto* file_menu = Gtk::manage(new Gtk::Menu());
   file_menu->append(*item("_New Tape", [this] { new_tape_tab(); }, GDK_KEY_n));
   file_menu->append(*item("_Open…", [this] { open_tape(); }, GDK_KEY_o));
-  file_menu->append(*item("_Save", [this] { save_tape(); set_status("Tape saved"); }, GDK_KEY_s));
+  file_menu->append(*item("_Save", [this] {
+    if (save_tape()) set_status("Tape saved");
+    else set_status(save_error_.empty() ? "Could not save tape" : "Could not save tape: " + save_error_);
+  }, GDK_KEY_s));
   file_menu->append(*item("Save _As…", [this] { save_tape_as(); }));
   file_menu->append(*item("_Close Tape", [this] { close_tape_tab(); }, GDK_KEY_w));
   tapes_menu_ = Gtk::manage(new Gtk::Menu());
@@ -555,7 +559,10 @@ void MainWindow::build_menu() {
   about->signal_activate().connect([this] { show_about(); });
   auto* whats_new = Gtk::manage(new Gtk::MenuItem("_What's New", true));
   whats_new->signal_activate().connect([this] { show_whats_new(); });
+  auto* shortcuts = Gtk::manage(new Gtk::MenuItem("_Keyboard Shortcuts", true));
+  shortcuts->signal_activate().connect([this] { show_shortcuts(); });
   help_menu->append(*examples);
+  help_menu->append(*shortcuts);
   help_menu->append(*whats_new);
   help_menu->append(*about);
   auto* help = Gtk::manage(new Gtk::MenuItem("_Help", true));
@@ -2217,6 +2224,127 @@ bool MainWindow::check_layout(std::string& why) {
   }
   if (field_win_) field_win_->hide();
 
+  // Finding 1: smart paste replaces the current selection.
+  set_face(0);
+  tape().clear();
+  entry_.set_text("99");
+  entry_.select_region(0, 2);
+  Gtk::Clipboard::get()->set_text("$1,234.56");
+  paste_clipboard();
+  pump();
+  if (entry_.get_text() != "1234.56") {
+    why = "smart paste kept the selection, entry is " + entry_.get_text();
+    return false;
+  }
+
+  // Finding 3: ordinary paste drops a trailing newline.
+  entry_.set_text("");
+  Gtk::Clipboard::get()->set_text("42\n");
+  paste_clipboard();
+  pump();
+  if (entry_.get_text() != "42") {
+    why = "ordinary paste kept a trailing newline, entry is " + entry_.get_text();
+    return false;
+  }
+
+  // Finding 5: HEX does not rewrite currency into a decimal token.
+  set_face(2);
+  set_prog_base(16);
+  entry_.set_text("");
+  Gtk::Clipboard::get()->set_text("$1,234.56");
+  paste_clipboard();
+  pump();
+  if (entry_.get_text().find('.') != Glib::ustring::npos || entry_.get_text() == "1234.56") {
+    why = "HEX smart paste inserted a decimal, entry is " + entry_.get_text();
+    return false;
+  }
+  set_prog_base(10);
+
+  // Finding 6: Character Table names a negative signed value.
+  set_prog_width(8);
+  settings_.word_signed = true;
+  if (prog_) prog_->set_signed(true);
+  tape().clear();
+  entry_.set_text("-1");
+  commit_entry();
+  wait_ok(1);
+  open_tool("ascii");
+  pump();
+  if (!ascii_win_ || ascii_win_->info_text().find("Negative signed value") == Glib::ustring::npos) {
+    why = "Character Table did not name signed -1, info is " +
+          (ascii_win_ ? ascii_win_->info_text() : Glib::ustring("(closed)"));
+    return false;
+  }
+  if (ascii_win_) ascii_win_->hide();
+
+  // Finding 7: Bitfield Editor shows the signed BYTE value.
+  open_tool("fields");
+  pump();
+  std::string field_value;
+  if (!field_win_ || !field_win_->value_text(0, field_value) || field_value.find("-1") == std::string::npos) {
+    why = "Signed BYTE Bitfield Editor did not show -1, value is " + field_value;
+    return false;
+  }
+  settings_.word_signed = false;
+  if (prog_) prog_->set_signed(false);
+  sync_tools();
+  pump();
+  field_value.clear();
+  if (!field_win_->value_text(0, field_value) || field_value.find("255") == std::string::npos) {
+    why = "Unsigned BYTE Bitfield Editor did not show 255, value is " + field_value;
+    return false;
+  }
+  if (field_win_) field_win_->hide();
+
+  // Findings 15-16: postfix keys need a value, and x^2 ignores a trailing operator.
+  set_face(1);
+  tape().clear();
+  entry_.set_text("1/0");
+  commit_entry();
+  for (int i = 0; i < 80 && (calc_pending_ || tape().lines.empty()); ++i) pump();
+  entry_.set_text("");
+  on_action("square");
+  if (!entry_.get_text().empty()) {
+    why = "x^2 after an error inserted " + entry_.get_text();
+    return false;
+  }
+  on_action("reciprocal");
+  if (!entry_.get_text().empty()) {
+    why = "1/x after an error inserted " + entry_.get_text();
+    return false;
+  }
+  insert_text("!");
+  if (!entry_.get_text().empty()) {
+    why = "n! after an error inserted " + entry_.get_text();
+    return false;
+  }
+  set_face(2);
+  insert_text("NOT ");
+  if (!entry_.get_text().empty()) {
+    why = "NOT after an error inserted " + entry_.get_text();
+    return false;
+  }
+  set_face(1);
+  tape().clear();
+  entry_.set_text("");
+  on_action("square");
+  if (!entry_.get_text().empty()) {
+    why = "x^2 on an empty entry inserted " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("2+");
+  entry_.set_position(2);
+  on_action("square");
+  if (entry_.get_text() != "2+") {
+    why = "x^2 wrapped a trailing operator, entry is " + entry_.get_text();
+    return false;
+  }
+  on_action("reciprocal");
+  if (entry_.get_text() != "2+") {
+    why = "1/x wrapped a trailing operator, entry is " + entry_.get_text();
+    return false;
+  }
+
   set_face(0);
   sync_min_size();
   return true;
@@ -2415,6 +2543,8 @@ void MainWindow::keep_entry_caret() {
 
 void MainWindow::insert_text(const Glib::ustring& text) {
   Glib::ustring insert = text;
+  const std::string raw = trim_copy(text.raw());
+  const bool postfix = raw == "!" || lower_ascii(raw) == "not";
   const std::string op = continue_operator_text(text.raw());
   if (!op.empty() && continue_from_ans()) {
     insert = "ans " + op;
@@ -2429,6 +2559,10 @@ void MainWindow::insert_text(const Glib::ustring& text) {
     }
   } else if (continue_ans_) {
     continue_ans_ = false;
+  }
+  if (postfix && trim_copy(entry_.get_text().raw()).empty() && insert == text) {
+    set_status("No valid ans");
+    return;
   }
   int pos = entry_.get_position();
   entry_.insert_text(insert, static_cast<int>(insert.bytes()), pos);
@@ -2449,7 +2583,11 @@ void MainWindow::apply_power_key(const std::string& suffix) {
       refresh_preview();
       return;
     }
-    insert_text(suffix);
+    set_status(tape().lines.empty() || tape().lines.back().error.empty() ? "No value" : "No valid ans");
+    return;
+  }
+  if (incomplete_operand(raw)) {
+    set_status("Finish the expression first");
     return;
   }
   std::string next = raw;
@@ -2654,7 +2792,8 @@ Environment MainWindow::env_before(int index) const {
   return tape().environment_before(index);
 }
 
-void MainWindow::save_tape() {
+bool MainWindow::save_tape() {
+  save_error_.clear();
   ensure_directories();
   const std::string text = tape().serialize();
   try {
@@ -2665,8 +2804,11 @@ void MainWindow::save_tape() {
       const std::string fallback = Glib::build_filename(data_directory(), "tape-" + std::to_string(active_doc_ + 1) + ".tape");
       Glib::file_set_contents(fallback, text);
     }
-  } catch (const Glib::Error&) {
+  } catch (const Glib::Error& err) {
+    save_error_ = err.what();
+    return false;
   }
+  return true;
 }
 
 void MainWindow::save_state() {
@@ -2885,21 +3027,7 @@ void MainWindow::show_about() {
                    "No network, no accounts, and no telemetry.");
   dlg.set_license_type(Gtk::LICENSE_GPL_3_0);
   dlg.set_authors({"Lunduke Journal <bryan@lunduke.com>"});
-  std::vector<std::string> paths = {
-      "data/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png",
-      "/usr/share/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png",
-  };
-  char exe[4096];
-  const ssize_t n = ::readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-  if (n > 0) {
-    exe[n] = '\0';
-    std::string dir(exe);
-    const auto slash = dir.rfind('/');
-    if (slash != std::string::npos) dir.resize(slash);
-    paths.insert(paths.begin(), dir + "/../data/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png");
-    paths.insert(paths.begin(), dir + "/../../data/icons/hicolor/128x128/apps/org.lunduke.LundukeCalculator.png");
-  }
-  for (const std::string& path : paths) {
+  for (const std::string& path : app_icon_paths()) {
     if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS)) continue;
     try {
       dlg.set_logo(Gdk::Pixbuf::create_from_file(path));
@@ -3158,34 +3286,48 @@ void MainWindow::paste_thunk(GtkEntry* entry, gpointer data) {
 }
 
 void MainWindow::paste_clipboard() {
-  if (handle_paste()) return;
-  Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
-  if (clip.empty()) return;
-  int start = 0;
-  int end = 0;
-  if (entry_.get_selection_bounds(start, end)) entry_.delete_text(start, end);
-  int pos = entry_.get_position();
-  entry_.insert_text(clip, static_cast<int>(clip.bytes()), pos);
-  entry_.set_position(pos);
-  keep_entry_caret();
-  refresh_preview();
+  handle_paste();
 }
 
 bool MainWindow::handle_paste() {
   Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
   if (clip.empty()) return false;
+  while (!clip.empty() && (clip[clip.size() - 1] == '\n' || clip[clip.size() - 1] == '\r')) {
+    clip.erase(clip.size() - 1);
+  }
+  if (clip.empty()) return true;
   const SmartPaste parsed = interpret_paste(clip);
+  const bool integer_base = settings_.faceplate == 2 && settings_.prog_base != 10;
+  auto has_decimal = [](const std::string& text) { return text.find('.') != std::string::npos; };
   if (parsed.column && parsed.numbers.size() >= 2) {
+    if (integer_base) {
+      for (const std::string& number : parsed.numbers) {
+        if (has_decimal(number)) {
+          set_status("Currency and decimals are not valid in this base");
+          return true;
+        }
+      }
+    }
     offer_column_paste(parsed.numbers);
     return true;
   }
+  std::string insert = clip.raw();
   if (parsed.single) {
-    int pos = entry_.get_position();
-    entry_.insert_text(parsed.text, static_cast<int>(parsed.text.size()), pos);
-    entry_.set_position(pos);
-    return true;
+    if (integer_base && has_decimal(parsed.text)) {
+      set_status("Currency and decimals are not valid in this base");
+      return true;
+    }
+    insert = parsed.text;
   }
-  return false;
+  int start = 0;
+  int end = 0;
+  if (entry_.get_selection_bounds(start, end)) entry_.delete_text(start, end);
+  int pos = entry_.get_position();
+  entry_.insert_text(insert, static_cast<int>(insert.size()), pos);
+  entry_.set_position(pos);
+  keep_entry_caret();
+  refresh_preview();
+  return true;
 }
 
 void MainWindow::offer_column_paste(const std::vector<std::string>& numbers) {
@@ -3232,6 +3374,72 @@ void MainWindow::show_whats_new() {
       "Phrases: 20% off 80, 15 is what % of 60, tip 18% on 64.20 split 3, % change from 50 to 60.\n"
       "New units cover data rates, UK fuel economy, cooking densities, and type (pt, px, em).\n"
       "Programmer mode adds a float bit inspector, an ASCII table, and named bit fields.");
+  dlg.run();
+}
+
+void MainWindow::show_shortcuts() {
+  Gtk::Dialog dlg("Keyboard Shortcuts", *this, true);
+  dlg.add_button("_Close", Gtk::RESPONSE_CLOSE);
+  dlg.set_default_size(500, 760);
+  auto* scroll = Gtk::manage(new Gtk::ScrolledWindow());
+  scroll->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
+  scroll->set_min_content_height(680);
+  auto* grid = Gtk::manage(new Gtk::Grid());
+  grid->set_row_spacing(2);
+  grid->set_column_spacing(16);
+  grid->set_margin_start(12);
+  grid->set_margin_end(12);
+  grid->set_margin_top(10);
+  grid->set_margin_bottom(10);
+  const char* rows[][2] = {
+      {"Ctrl+N", "New tape"},
+      {"Ctrl+O", "Open a tape"},
+      {"Ctrl+S", "Save the tape"},
+      {"Ctrl+W", "Close the current tape"},
+      {"Ctrl+P", "Print the tape"},
+      {"Ctrl+Q", "Quit"},
+      {"Ctrl+C", "Copy the result or the selection"},
+      {"Ctrl+V", "Paste"},
+      {"Ctrl+Z", "Undo"},
+      {"Ctrl+Shift+Z", "Redo"},
+      {"Ctrl+Y", "Redo"},
+      {"Ctrl+T", "Show or hide the paper tape"},
+      {"Ctrl+1", "Basic"},
+      {"Ctrl+2", "Scientific"},
+      {"Ctrl+3", "Programmer"},
+      {"F5", "Hexadecimal input"},
+      {"F6", "Decimal input"},
+      {"F7", "Octal input"},
+      {"F8", "Binary input"},
+      {"F9", "BYTE"},
+      {"F10", "WORD"},
+      {"F11", "DWORD"},
+      {"F12", "QWORD"},
+      {"Ctrl+Shift+F", "Float Inspector"},
+      {"Ctrl+Shift+A", "Character Table"},
+      {"Ctrl+Shift+E", "Bitfield Editor"},
+      {"Enter", "Write the entry onto the tape"},
+      {"Esc", "Stop a long calculation, cancel an edit, or clear the entry"},
+      {"Tab", "Accept a suggestion while editing a line"},
+      {"Up / Down", "Edit the previous or next tape line"},
+      {"F2", "Edit the first tape line"},
+      {"Ctrl+Home", "Edit the first tape line"},
+      {"F1", "About"},
+      {nullptr, nullptr},
+  };
+  for (int i = 0; rows[i][0]; ++i) {
+    auto* key = Gtk::manage(new Gtk::Label(rows[i][0]));
+    key->set_xalign(0);
+    auto* action = Gtk::manage(new Gtk::Label(rows[i][1]));
+    action->set_xalign(0);
+    action->set_line_wrap(true);
+    grid->attach(*key, 0, i, 1, 1);
+    grid->attach(*action, 1, i, 1, 1);
+  }
+  scroll->add(*grid);
+  dlg.get_content_area()->pack_start(*scroll, Gtk::PACK_EXPAND_WIDGET);
+  dlg.show_all();
+  if (auto adj = scroll->get_vadjustment()) adj->set_value(0);
   dlg.run();
 }
 
