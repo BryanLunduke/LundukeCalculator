@@ -26,6 +26,7 @@ struct RpnSnapshot {
   Value memory = Value::rational(0);
   bool memory_set = false;
   bool used = false;
+  int filled = 1;
 };
 
 // HP-style RPN machine. Classic mode keeps T/Z/Y/X and replicates T.
@@ -118,6 +119,7 @@ class RpnEngine {
   Value memory_ = Value::rational(0);
   bool memory_set_ = false;
   bool used_ = false;
+  int filled_ = 1;
   std::vector<RpnSnapshot> undo_;
   std::vector<RpnSnapshot> redo_;
 };

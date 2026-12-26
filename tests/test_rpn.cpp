@@ -244,6 +244,131 @@ int main() {
     expect_eq(x_of(r), "0", "backspace on a finished result is CLx");
   }
   {
+    lc::RpnEngine r;
+    r.eex();
+    expect_eq(r.entry(), "1e", "idle EEX starts mantissa 1");
+    r.digit('3');
+    r.enter();
+    expect_eq(x_of(r), "1000", "EEX 3 ENTER = 1000");
+  }
+  {
+    lc::RpnEngine r;
+    r.clx();
+    r.eex();
+    r.digit('3');
+    r.enter();
+    expect_eq(x_of(r), "1000", "EEX after CLx still starts 1e");
+  }
+  {
+    lc::RpnEngine r;
+    type_num(r, "5");
+    r.enter();
+    r.eex();
+    expect_eq(r.entry(), "1e", "EEX after ENTER starts 1e, not 5e");
+    expect_eq(r.format_value(r.y()), "5", "EEX after ENTER leaves Y");
+    r.digit('3');
+    expect_eq(x_of(r), "1000", "5 ENTER EEX 3 puts 1000 in X");
+    expect_eq(r.format_value(r.y()), "5", "5 ENTER EEX 3 leaves Y=5");
+    r.enter();
+  }
+  {
+    lc::RpnEngine r;
+    type_num(r, "3");
+    r.enter();
+    type_num(r, "4");
+    r.binary('+');
+    expect(r.lift_enabled(), "lift is enabled after a finished +");
+    r.eex();
+    expect_eq(r.entry(), "1e", "EEX after + starts 1e");
+    expect_eq(r.format_value(r.y()), "7", "EEX after + lifts 7 into Y");
+    r.digit('3');
+    expect_eq(x_of(r), "1000", "EEX 3 after + is 1000");
+    expect_eq(r.format_value(r.y()), "7", "Y stays 7 after EEX 3");
+    r.enter();
+  }
+  {
+    expect_eq(lc::format_rpn_number(lc::Value::rational(lc::q_make(9996, 1000)), lc::DisplayFormat::Sci, 2, 20, false),
+              "1.00e1", "SCI 2 rounds 9.996 to 1.00e1");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(lc::q_make(9996, 1000)), lc::DisplayFormat::Eng, 2, 20, false),
+              "10.00e0", "ENG 2 rounds 9.996 to 10.00e0");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(lc::q_make(9996, 10)), lc::DisplayFormat::Sci, 2, 20, false),
+              "1.00e3", "SCI 2 rounds 999.6 to 1.00e3");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(lc::q_make(9996, 10)), lc::DisplayFormat::Eng, 2, 20, false),
+              "999.60e0", "ENG 2 keeps 999.6 as 999.60e0");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(lc::q_make(999996, 1000)), lc::DisplayFormat::Eng, 2, 20, false),
+              "1.00e3", "ENG 2 carry 999.996 to 1.00e3");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(lc::q_make(999996, 100000)), lc::DisplayFormat::Sci, 2, 20, false),
+              "1.00e1", "SCI 2 rounds 9.99996 to 1.00e1");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(lc::q_make(-9996, 1000)), lc::DisplayFormat::Sci, 2, 20, false),
+              "-1.00e1", "SCI 2 rounds -9.996");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(lc::q_make(-9996, 1000)), lc::DisplayFormat::Eng, 2, 20, false),
+              "-10.00e0", "ENG 2 rounds -9.996");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(0), lc::DisplayFormat::Sci, 2, 20, false), "0.00",
+              "SCI 2 of 0");
+    expect_eq(lc::format_rpn_number(lc::Value::rational(0), lc::DisplayFormat::Eng, 2, 20, false), "0.00",
+              "ENG 2 of 0");
+  }
+  {
+    lc::RpnEngine r;
+    type_num(r, "3");
+    r.enter();
+    type_num(r, "4");
+    r.binary('+');
+    type_num(r, "7");
+    r.enter();
+    type_num(r, "0");
+    r.binary('/');
+    expect(r.has_error(), "7 ENTER 0 / is an error");
+    r.clx();
+    r.recall_lastx();
+    expect_eq(x_of(r), "4", "failed divide leaves LASTx from the previous good op");
+  }
+  {
+    lc::RpnEngine r;
+    type_num(r, "0");
+    r.enter();
+    type_num(r, "5");
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    expect(r.depth() == 2, "0 ENTER 5 stays depth 2 in Unlimited");
+    expect_eq(r.format_value(r.y()), "0", "Unlimited Y keeps the entered 0");
+    expect_eq(x_of(r), "5", "Unlimited X stays 5");
+  }
+  {
+    lc::RpnEngine r;
+    type_num(r, "0");
+    r.enter();
+    type_num(r, "0");
+    r.enter();
+    type_num(r, "7");
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    expect(r.depth() == 3, "0 ENTER 0 ENTER 7 stays depth 3");
+    expect_eq(x_of(r), "7", "Unlimited X is 7");
+    expect_eq(r.format_value(r.y()), "0", "Unlimited Y is the second entered 0");
+    expect_eq(r.display_rows()[1], "0", "Unlimited Z is the first entered 0");
+  }
+  {
+    lc::RpnEngine r;
+    type_num(r, "12");
+    r.paste_number("hello");
+    expect(r.has_error(), "bad paste reports an error");
+    expect(!r.entering(), "bad paste stops entry");
+    const auto rows = r.display_rows();
+    expect(rows[3] != "12", "paste error is visible instead of 12, got " + rows[3]);
+    expect(rows[3].find("12") == std::string::npos, "X shows the paste error, got " + rows[3]);
+  }
+  {
+    lc::RpnEngine r;
+    type_num(r, "10");
+    r.enter();
+    type_num(r, "80");
+    r.binary('^');
+    const std::string shown = r.format_value(r.x());
+    expect(shown.find('e') != std::string::npos || shown.find('E') != std::string::npos,
+           "10^80 Normal display uses scientific notation, got " + shown);
+    expect(shown.find("…") == std::string::npos, "huge Normal display is not ellipsized");
+    expect(shown.size() <= 12, "huge Normal display stays compact, got " + shown);
+  }
+  {
     lc::Tape tape;
     tape.add_rpn_line("3 ENTER 4 +", lc::Value::rational(7));
     tape.recalculate(lc::Engine{}, lc::Options{});

@@ -414,6 +414,7 @@ void MainWindow::build_menu() {
   mi_undo_->signal_activate().connect([this] {
     if (in_rpn()) {
       if (rpn_.undo()) refresh_rpn();
+      else update_history_menu();
       return;
     }
     undo_tape();
@@ -424,6 +425,7 @@ void MainWindow::build_menu() {
   mi_redo_->signal_activate().connect([this] {
     if (in_rpn()) {
       if (rpn_.redo()) refresh_rpn();
+      else update_history_menu();
       return;
     }
     redo_tape();
@@ -435,7 +437,14 @@ void MainWindow::build_menu() {
   update_history_menu();
   edit_menu->append(*item("_Paste", [this] { paste_clipboard(); }, GDK_KEY_v));
   edit_menu->append(*item("Clear _Tape", [this] { clear_tape(); }));
-  edit_menu->append(*item("Clear _Entry", [this] { cancel_edit(); entry_.set_text(""); }));
+  edit_menu->append(*item("Clear _Entry", [this] {
+    if (in_rpn()) {
+      rpn_command("rpn-clx");
+      return;
+    }
+    cancel_edit();
+    entry_.set_text("");
+  }));
   edit_menu->append(*item("_Delete Last Line", [this] {
     if (!tape().lines.empty()) {
       push_undo();
@@ -704,6 +713,7 @@ void MainWindow::wire() {
       return true;
     }
     if (event->keyval == GDK_KEY_Up && !tape().lines.empty()) {
+      if (in_rpn()) return true;
       if (editing_ < 0) {
         if (!entry_.get_text().empty()) return false;
         begin_edit(static_cast<int>(tape().lines.size()) - 1);
@@ -713,14 +723,17 @@ void MainWindow::wire() {
       return true;
     }
     if (event->keyval == GDK_KEY_Down && editing_ >= 0) {
+      if (in_rpn()) return true;
       if (editing_ + 1 < static_cast<int>(tape().lines.size())) begin_edit(editing_ + 1);
       return true;
     }
     if (event->keyval == GDK_KEY_F2 && !tape().lines.empty()) {
+      if (in_rpn()) return true;
       begin_edit(0);
       return true;
     }
     if (event->keyval == GDK_KEY_Home && (event->state & GDK_CONTROL_MASK) && !tape().lines.empty()) {
+      if (in_rpn()) return true;
       begin_edit(0);
       return true;
     }
@@ -751,12 +764,16 @@ void MainWindow::wire() {
     return false;
   });
 
-  tape_view_.signal_edit_line.connect([this](int index) { begin_edit(index); });
+  tape_view_.signal_edit_line.connect([this](int index) {
+    if (in_rpn()) return;
+    begin_edit(index);
+  });
   tape_view_.signal_copy.connect([this](const Glib::ustring& text) {
     Gtk::Clipboard::get()->set_text(text);
     set_status("Copied " + text.substr(0, std::min<Glib::ustring::size_type>(text.size(), 48)));
   });
   tape_view_.signal_scrub.connect([this](int index, const Glib::ustring& text) {
+    if (in_rpn()) return;
     if (!scrub_saved_) {
       push_undo();
       scrub_saved_ = true;
@@ -864,7 +881,7 @@ void MainWindow::show_busy(bool on) {
     spinner_.stop();
     spinner_.hide();
   }
-  lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
+  lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
 }
 
 void MainWindow::on_calc_done() {
@@ -1014,7 +1031,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
     const bool show = show_result && !result.empty();
     lcd_.show_state(typed, entry_.get_position(), show ? result : std::string(), show && error, angle, base,
                     width, entry_.has_focus(), false, sel_lo, sel_hi);
-    lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
+    lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
     return;
   }
   if (editing_ < 0 && !tape().lines.empty()) {
@@ -1030,7 +1047,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
     }
     if (bad || !shown.empty()) {
       lcd_.show_state(line.input, 0, shown, bad, angle, base, width, false, true);
-      lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
+      lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
       return;
     }
   }
@@ -1038,7 +1055,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
   (void)error;
   (void)show_result;
   lcd_.show_state("", 0, "", false, angle, base, width, entry_.has_focus(), false);
-  lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
+  lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
 }
 
 void MainWindow::refresh_status() {
@@ -1052,12 +1069,22 @@ void MainWindow::refresh_status() {
     else if (settings_.prog_base == 8) text += "Oct";
     else if (settings_.prog_base == 2) text += "Bin";
     else text += "Dec";
+  } else if (in_rpn()) {
+    if (settings_.rpn_format == 1) text += "FIX " + std::to_string(settings_.rpn_places);
+    else if (settings_.rpn_format == 2) text += "SCI " + std::to_string(settings_.rpn_places);
+    else if (settings_.rpn_format == 3) text += "ENG " + std::to_string(settings_.rpn_places);
+    else text += "Normal";
+    text += settings_.rpn_unlimited ? "    Unlimited" : "    4-level";
   } else {
     text += settings_.degrees ? "Degrees" : "Radians";
   }
   text += settings_.fraction ? "    Fractions" : "    Decimals";
   text += "    " + std::to_string(settings_.digits) + " digits";
-  if (memory_set_ && !(memory_.is_rational() && memory_.q() == 0)) text += "    M";
+  if (in_rpn()) {
+    if (rpn_.memory_set()) text += "    M";
+  } else if (memory_set_ && !(memory_.is_rational() && memory_.q() == 0)) {
+    text += "    M";
+  }
   if (entry_truncated_) text += "    Truncated toward zero";
   if (editing_ >= 0) {
     text += "    Editing line " + std::to_string(editing_ + 1);
@@ -1073,7 +1100,7 @@ void MainWindow::refresh_status() {
   }
   status_.set_text(text);
   status_.set_tooltip_text(text);
-  lcd_.set_flags(in_rpn() ? rpn_.memory_set() : memory_set_, busy_ || calc_pending_, settings_.show_tape);
+  lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
 }
 
 void MainWindow::set_status(const Glib::ustring& text) {
@@ -1131,8 +1158,9 @@ void MainWindow::refresh_rpn() {
   else if (settings_.rpn_format == 2) fmt = "SCI";
   else if (settings_.rpn_format == 3) fmt = "ENG";
   lcd_.set_rpn_flags(rpn_.has_lastx(), fmt, rpn_.depth());
-  lcd_.set_flags(rpn_.memory_set(), busy_ || calc_pending_, settings_.show_tape);
+  lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
   refresh_status();
+  update_history_menu();
 }
 
 void MainWindow::log_rpn(const std::string& text) {
@@ -1187,72 +1215,81 @@ void MainWindow::rpn_command(const std::string& action) {
   } else if (action == "rpn-rcl") {
     rpn_.recall();
     logged = "RCL";
-  } else if (action == "rpn-add") {
-    rpn_.binary('+');
-    logged = "+";
-  } else if (action == "rpn-sub") {
-    rpn_.binary('-');
-    logged = "-";
-  } else if (action == "rpn-mul") {
-    rpn_.binary('*');
-    logged = "*";
-  } else if (action == "rpn-div") {
-    rpn_.binary('/');
-    logged = "/";
-  } else if (action == "rpn-pow") {
-    rpn_.binary('^');
-    logged = "y^x";
-  } else if (action == "rpn-sin") {
-    rpn_.unary("sin");
-    logged = "sin";
-  } else if (action == "rpn-cos") {
-    rpn_.unary("cos");
-    logged = "cos";
-  } else if (action == "rpn-tan") {
-    rpn_.unary("tan");
-    logged = "tan";
-  } else if (action == "rpn-asin") {
-    rpn_.unary("asin");
-    logged = "asin";
-  } else if (action == "rpn-acos") {
-    rpn_.unary("acos");
-    logged = "acos";
-  } else if (action == "rpn-atan") {
-    rpn_.unary("atan");
-    logged = "atan";
-  } else if (action == "rpn-ln") {
-    rpn_.unary("ln");
-    logged = "ln";
-  } else if (action == "rpn-log") {
-    rpn_.unary("log");
-    logged = "log";
-  } else if (action == "rpn-exp") {
-    rpn_.unary("exp");
-    logged = "e^x";
-  } else if (action == "rpn-pow10") {
-    rpn_.unary("pow10");
-    logged = "10^x";
-  } else if (action == "rpn-sqrt") {
-    rpn_.unary("sqrt");
-    logged = "sqrt";
-  } else if (action == "rpn-sq") {
-    rpn_.unary("sq");
-    logged = "x^2";
-  } else if (action == "rpn-inv") {
-    rpn_.unary("inv");
-    logged = "1/x";
-  } else if (action == "rpn-fact") {
-    rpn_.unary("fact");
-    logged = "x!";
+  } else if (action == "rpn-add" || action == "rpn-sub" || action == "rpn-mul" || action == "rpn-div" ||
+             action == "rpn-pow" || action == "rpn-sin" || action == "rpn-cos" || action == "rpn-tan" ||
+             action == "rpn-asin" || action == "rpn-acos" || action == "rpn-atan" || action == "rpn-ln" ||
+             action == "rpn-log" || action == "rpn-exp" || action == "rpn-pow10" || action == "rpn-sqrt" ||
+             action == "rpn-sq" || action == "rpn-inv" || action == "rpn-fact" || action == "rpn-pct") {
+    const std::string operand = rpn_.entering() && !rpn_.entry().empty() ? rpn_.entry() : std::string();
+    const char* op = "+";
+    if (action == "rpn-add") {
+      rpn_.binary('+');
+      op = "+";
+    } else if (action == "rpn-sub") {
+      rpn_.binary('-');
+      op = "-";
+    } else if (action == "rpn-mul") {
+      rpn_.binary('*');
+      op = "*";
+    } else if (action == "rpn-div") {
+      rpn_.binary('/');
+      op = "/";
+    } else if (action == "rpn-pow") {
+      rpn_.binary('^');
+      op = "y^x";
+    } else if (action == "rpn-sin") {
+      rpn_.unary("sin");
+      op = "sin";
+    } else if (action == "rpn-cos") {
+      rpn_.unary("cos");
+      op = "cos";
+    } else if (action == "rpn-tan") {
+      rpn_.unary("tan");
+      op = "tan";
+    } else if (action == "rpn-asin") {
+      rpn_.unary("asin");
+      op = "asin";
+    } else if (action == "rpn-acos") {
+      rpn_.unary("acos");
+      op = "acos";
+    } else if (action == "rpn-atan") {
+      rpn_.unary("atan");
+      op = "atan";
+    } else if (action == "rpn-ln") {
+      rpn_.unary("ln");
+      op = "ln";
+    } else if (action == "rpn-log") {
+      rpn_.unary("log");
+      op = "log";
+    } else if (action == "rpn-exp") {
+      rpn_.unary("exp");
+      op = "e^x";
+    } else if (action == "rpn-pow10") {
+      rpn_.unary("pow10");
+      op = "10^x";
+    } else if (action == "rpn-sqrt") {
+      rpn_.unary("sqrt");
+      op = "sqrt";
+    } else if (action == "rpn-sq") {
+      rpn_.unary("sq");
+      op = "x^2";
+    } else if (action == "rpn-inv") {
+      rpn_.unary("inv");
+      op = "1/x";
+    } else if (action == "rpn-fact") {
+      rpn_.unary("fact");
+      op = "x!";
+    } else {
+      rpn_.percent();
+      op = "%";
+    }
+    logged = operand.empty() ? std::string(op) : operand + " " + op;
   } else if (action == "rpn-pi") {
     rpn_.push_pi();
     logged = "pi";
   } else if (action == "rpn-e") {
     rpn_.push_e();
     logged = "e";
-  } else if (action == "rpn-pct") {
-    rpn_.percent();
-    logged = "%";
   } else if (action == "backspace") {
     rpn_.backspace();
   }
@@ -1308,10 +1345,25 @@ bool MainWindow::handle_rpn_key(GdkEventKey* event) {
   else if (k == GDK_KEY_asciicircum) action = "rpn-pow";
   else if (k == GDK_KEY_BackSpace) action = "rpn-bs";
   else if (k == GDK_KEY_Escape) action = "rpn-clx";
-  if (!action) return false;
-  rpn_command(action);
-  if (rpn_pad_) rpn_pad_->flash_key(k);
-  return true;
+  else if (k == GDK_KEY_percent) action = "rpn-pct";
+  else if (k == GDK_KEY_n || k == GDK_KEY_N || k == GDK_KEY_underscore) action = "rpn-chs";
+  else if (k == GDK_KEY_s || k == GDK_KEY_S) action = "rpn-swap";
+  if (action) {
+    rpn_command(action);
+    if (rpn_pad_) rpn_pad_->flash_key(k);
+    return true;
+  }
+  // Swallow leftover typing so it cannot land in the hidden algebraic entry.
+  if (k == GDK_KEY_Shift_L || k == GDK_KEY_Shift_R || k == GDK_KEY_Control_L || k == GDK_KEY_Control_R ||
+      k == GDK_KEY_Alt_L || k == GDK_KEY_Alt_R || k == GDK_KEY_Meta_L || k == GDK_KEY_Meta_R ||
+      k == GDK_KEY_Super_L || k == GDK_KEY_Super_R || k == GDK_KEY_Caps_Lock || k == GDK_KEY_Tab ||
+      k == GDK_KEY_ISO_Left_Tab) {
+    return false;
+  }
+  if (k >= GDK_KEY_F1 && k <= GDK_KEY_F12) return false;
+  const guint32 uni = gdk_keyval_to_unicode(k);
+  if (uni != 0) return true;
+  return false;
 }
 
 void MainWindow::ensure_programmer() {
@@ -1601,7 +1653,7 @@ void MainWindow::apply_tape_visibility() {
     notebook_.hide();
     right_.show();
   }
-  lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
+  lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
   queue_resize();
 }
 
@@ -2722,9 +2774,15 @@ void MainWindow::set_face(int face) {
   stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : face == 2 ? "prog" : "rpn");
   lcd_.set_rpn(face == 3);
   if (face == 3) {
+    updating_ = true;
+    entry_.set_text("");
+    updating_ = false;
     entry_.hide();
     refresh_rpn();
   } else {
+    updating_ = true;
+    entry_.set_text("");
+    updating_ = false;
     entry_.set_no_show_all(false);
     entry_.show();
     entry_.grab_focus();
@@ -2733,6 +2791,7 @@ void MainWindow::set_face(int face) {
     set_can_focus(true);
     grab_focus();
   }
+  update_history_menu();
   if (face == 2 && prog_) {
     prog_->show_all();
     prog_->set_show_bits(settings_.show_bits);
@@ -2838,6 +2897,10 @@ void MainWindow::sync_min_size() {
 }
 
 void MainWindow::keep_entry_caret() {
+  if (in_rpn()) {
+    grab_focus();
+    return;
+  }
   const int pos = entry_.get_position();
   entry_.grab_focus();
   // GtkEntry selects the whole text when it receives focus. A keypad click
@@ -3064,6 +3127,7 @@ void MainWindow::commit_entry() {
 }
 
 void MainWindow::begin_edit(int index) {
+  if (in_rpn()) return;
   if (index < 0 || index >= static_cast<int>(tape().lines.size())) return;
   editing_ = index;
   edit_original_ = tape().lines[static_cast<std::size_t>(index)].input;
@@ -3304,6 +3368,17 @@ void MainWindow::show_preferences() {
   em->set_value(settings_.em_px);
   dpi_row->pack_start(*em, Gtk::PACK_SHRINK);
   box->pack_start(*dpi_row, Gtk::PACK_SHRINK);
+  auto* rpn_row = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_HORIZONTAL, 8));
+  rpn_row->pack_start(*Gtk::manage(new Gtk::Label("RPN FIX/SCI/ENG places")), Gtk::PACK_SHRINK);
+  auto* rpn_places = Gtk::manage(new Gtk::SpinButton(1, 0));
+  rpn_places->set_range(0, 16);
+  rpn_places->set_increments(1, 1);
+  rpn_places->set_value(settings_.rpn_places);
+  rpn_row->pack_start(*rpn_places, Gtk::PACK_SHRINK);
+  box->pack_start(*rpn_row, Gtk::PACK_SHRINK);
+  auto* rpn_note = Gtk::manage(new Gtk::Label("Decimal places for RPN FIX, SCI, and ENG display."));
+  rpn_note->set_xalign(0);
+  box->pack_start(*rpn_note, Gtk::PACK_SHRINK);
   box->set_margin_start(12);
   box->set_margin_end(12);
   box->set_margin_top(12);
@@ -3315,14 +3390,17 @@ void MainWindow::show_preferences() {
   const bool grouped = group->get_active();
   const int dpi_value = static_cast<int>(dpi->get_value());
   const int em_value = static_cast<int>(em->get_value());
+  const int places_value = static_cast<int>(rpn_places->get_value());
   if (digits != settings_.digits || grouped != settings_.group_digits || dpi_value != settings_.dpi ||
-      em_value != settings_.em_px) {
+      em_value != settings_.em_px || places_value != settings_.rpn_places) {
     settings_.digits = digits;
     settings_.group_digits = grouped;
     settings_.dpi = dpi_value;
     settings_.em_px = em_value;
+    settings_.rpn_places = places_value;
     recalc();
     save_state();
+    if (in_rpn()) refresh_rpn();
   }
 }
 
@@ -3355,6 +3433,11 @@ TapeMemento MainWindow::capture_tape() const {
 }
 
 void MainWindow::update_history_menu() {
+  if (in_rpn()) {
+    if (mi_undo_) mi_undo_->set_sensitive(rpn_.can_undo());
+    if (mi_redo_) mi_redo_->set_sensitive(rpn_.can_redo());
+    return;
+  }
   if (mi_undo_) mi_undo_->set_sensitive(!undo_.empty());
   if (mi_redo_) mi_redo_->set_sensitive(!redo_.empty());
 }
@@ -3733,6 +3816,12 @@ void MainWindow::show_shortcuts() {
       {"Ctrl+4", "RPN"},
       {"Enter", "RPN: ENTER (lift the stack)"},
       {"Esc", "RPN: CLx"},
+      {"%", "RPN: percent of Y"},
+      {"e / E", "RPN: EEX (enter exponent)"},
+      {"n / _", "RPN: CHS (change sign)"},
+      {"s", "RPN: x↔y"},
+      {"Ctrl+Z", "RPN: undo the stack"},
+      {"Ctrl+Shift+Z / Ctrl+Y", "RPN: redo the stack"},
       {"F5", "Hexadecimal input"},
       {"F6", "Decimal input"},
       {"F7", "Octal input"},

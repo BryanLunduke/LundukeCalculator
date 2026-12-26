@@ -103,6 +103,7 @@ class MainWindow : public Gtk::Window {
   const Tape& tape() const { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
   void ensure_pad(int face);
   bool in_rpn() const { return settings_.faceplate == 3; }
+  bool active_memory_set() const { return in_rpn() ? rpn_.memory_set() : memory_set_; }
   void apply_rpn_settings();
   void refresh_rpn();
   void log_rpn(const std::string& text);
