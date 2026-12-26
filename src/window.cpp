@@ -217,13 +217,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     // squeeze; the tape keeps the width the user last chose, at least 240 px.
     if (tape_animating_ || width + 2 < settings_.width) return;
     if (tape_w < 240) return;
-    if (settings_.faceplate == 1) settings_.paned_sci = tape_w;
-    else if (settings_.faceplate == 2) settings_.paned_prog = tape_w;
-    else if (settings_.faceplate == 3) settings_.paned_rpn = tape_w;
-    else {
-      settings_.paned_basic = tape_w;
-      settings_.paned = tape_w;
-    }
+    remember_tape_split(settings_, tape_w);
   });
   signal_size_allocate().connect_notify([this](Gtk::Allocation&) {
     if (settings_.show_tape) fit_paned();
@@ -1555,7 +1549,8 @@ void MainWindow::resize_for_tape(bool on) {
     w -= tape_open_span_ > 0 ? tape_open_span_ : span;
     tape_open_span_ = 0;
   }
-  if (w < 420) w = 420;
+  const int min_w = window_min_width(settings_.faceplate, on);
+  if (w < min_w) w = min_w;
   if (h < 480) h = settings_.height > 0 ? settings_.height : 600;
   settings_.width = w;
   settings_.height = h;
@@ -1605,6 +1600,7 @@ void MainWindow::set_show_tape(bool on) {
   settings_.show_tape = on;
   apply_tape_visibility();
   if (changed && !on && get_mapped()) resize_for_tape(false);
+  sync_min_size();
   if (!get_mapped() || std::getenv("LUNDUKE_CALC_NOANIM")) layout_width_ = 0;
   if (mi_tape_ && mi_tape_->get_active() != on) {
     const bool was = updating_;
@@ -1669,7 +1665,7 @@ void MainWindow::fit_paned() {
   else if (settings_.faceplate == 2) tape_w = settings_.paned_prog;
   else if (settings_.faceplate == 3) tape_w = settings_.paned_rpn;
   const int min_tape = 240;
-  const int min_calc = settings_.faceplate == 2 ? 500 : 400;
+  const int min_calc = face_min_width(settings_.faceplate);
   if (tape_w < min_tape) tape_w = min_tape;
   if (width - tape_w < min_calc) tape_w = std::max(min_tape, width - min_calc);
   if (tape_w > width - 160) tape_w = std::max(min_tape, width - 160);
@@ -1683,7 +1679,8 @@ void MainWindow::refit() {
   sync_min_size();
   int width = settings_.width;
   int height = settings_.height;
-  if (width < 420) width = 420;
+  const int min_w = window_min_width(settings_.faceplate, settings_.show_tape);
+  if (width < min_w) width = min_w;
   const int min_h = (settings_.faceplate == 2 && settings_.show_bits) ? 560 : 480;
   if (height < min_h) height = min_h;
   set_default_size(width, height);
@@ -2885,14 +2882,18 @@ bool MainWindow::on_key_press_event(GdkEventKey* event) {
 
 void MainWindow::sync_min_size() {
   const int min_h = (settings_.faceplate == 2 && settings_.show_bits) ? 560 : 480;
-  set_size_request(420, min_h);
+  const int min_w = window_min_width(settings_.faceplate, settings_.show_tape);
+  set_size_request(min_w, min_h);
+  if (settings_.width < min_w) settings_.width = min_w;
   if (settings_.height < min_h) settings_.height = min_h;
   int w = 0;
   int h = 0;
   get_size(w, h);
-  if (get_mapped() && h > 0 && h < min_h) {
-    resize(std::max(w, 420), min_h);
-    if (get_window()) get_window()->resize(std::max(w, 420), min_h);
+  if (get_mapped() && ((w > 0 && w < min_w) || (h > 0 && h < min_h))) {
+    const int next_w = std::max(w, min_w);
+    const int next_h = std::max(h, min_h);
+    resize(next_w, next_h);
+    if (get_window()) get_window()->resize(next_w, next_h);
   }
 }
 
@@ -3196,12 +3197,7 @@ void MainWindow::save_state() {
   // while the tape was showing.
   if (settings_.show_tape && paned_.get_parent() == &root_) {
     const int tape_w = w - paned_.get_position();
-    if (tape_w >= 240) {
-      settings_.paned = tape_w;
-      if (settings_.faceplate == 1) settings_.paned_sci = tape_w;
-      else if (settings_.faceplate == 2) settings_.paned_prog = tape_w;
-      else settings_.paned_basic = tape_w;
-    }
+    if (tape_w >= 240) remember_tape_split(settings_, tape_w);
   }
   settings_.save();
   save_tape();
@@ -3425,12 +3421,24 @@ void MainWindow::show_about() {
   dlg.run();
 }
 
-TapeMemento MainWindow::capture_tape() const {
-  TapeMemento m;
-  m.lines.reserve(tape().lines.size());
-  for (const TapeLine& line : tape().lines) m.lines.push_back(line.input);
-  return m;
+namespace {
+
+bool same_tape_memento(const TapeMemento& a, const TapeMemento& b) {
+  if (a.lines.size() != b.lines.size()) return false;
+  for (std::size_t i = 0; i < a.lines.size(); ++i) {
+    const TapeLine& x = a.lines[i];
+    const TapeLine& y = b.lines[i];
+    if (x.input != y.input || x.input_base != y.input_base || x.programmer != y.programmer || x.rpn != y.rpn ||
+        x.kind != y.kind || x.error != y.error) {
+      return false;
+    }
+  }
+  return true;
 }
+
+}  // namespace
+
+TapeMemento MainWindow::capture_tape() const { return tape().capture_memento(); }
 
 void MainWindow::update_history_menu() {
   if (in_rpn()) {
@@ -3445,7 +3453,7 @@ void MainWindow::update_history_menu() {
 void MainWindow::push_undo() {
   if (history_lock_) return;
   TapeMemento now = capture_tape();
-  if (!undo_.empty() && undo_.back().lines == now.lines) return;
+  if (!undo_.empty() && same_tape_memento(undo_.back(), now)) return;
   undo_.push_back(std::move(now));
   if (undo_.size() > 100) undo_.erase(undo_.begin());
   redo_.clear();
@@ -3457,13 +3465,15 @@ void MainWindow::restore_tape(const TapeMemento& m) {
   editing_ = -1;
   edit_saved_ = false;
   tape_view_.set_editing(-1);
-  tape().clear();
-  for (const std::string& line : m.lines) tape().add_line(line);
+  tape().restore_memento(m);
   updating_ = true;
   entry_.set_text("");
   updating_ = false;
+  preview_ = Value();
   recalc();
   save_tape();
+  refresh_preview();
+  sync_tools();
   history_lock_ = false;
   update_history_menu();
   set_status(undo_.empty() ? "Nothing to undo" : "Tape restored");

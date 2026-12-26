@@ -48,10 +48,6 @@
 
 namespace lc {
 
-struct TapeMemento {
-  std::vector<std::string> lines;
-};
-
 struct TapeDoc {
   std::string title = "Tape";
   std::string path;

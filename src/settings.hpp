@@ -47,6 +47,13 @@ struct Settings {
   void save() const;
 };
 
+// Programmer keypad needs about 500 px. Other faces stay at the 420 px floor.
+int face_min_width(int faceplate);
+// Tape is at least 240 px. Programmer plus the tape therefore needs 740 px.
+int window_min_width(int faceplate, bool show_tape);
+// Remember the live tape split on the face that is showing.
+void remember_tape_split(Settings& settings, int tape_w);
+
 std::string config_directory();
 std::string data_directory();
 std::string settings_path();

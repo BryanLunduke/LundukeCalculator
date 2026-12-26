@@ -92,8 +92,9 @@ class RpnEngine {
  private:
   void push_undo();
   void clear_error();
-  void finish_entry();
+  bool finish_entry();
   Value parse_entry() const;
+  void apply_parsed_entry();
   void lift_stack();
   void drop_stack();
   void set_x(const Value& v);

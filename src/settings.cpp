@@ -132,6 +132,25 @@ void Settings::load() {
   }
 }
 
+int face_min_width(int faceplate) { return faceplate == 2 ? 500 : 400; }
+
+int window_min_width(int faceplate, bool show_tape) {
+  if (faceplate == 2 && show_tape) return face_min_width(2) + 240;
+  return 420;
+}
+
+void remember_tape_split(Settings& settings, int tape_w) {
+  if (tape_w < 240) return;
+  settings.paned = tape_w;
+  if (settings.faceplate == 1) settings.paned_sci = tape_w;
+  else if (settings.faceplate == 2) settings.paned_prog = tape_w;
+  else if (settings.faceplate == 3) settings.paned_rpn = tape_w;
+  else {
+    settings.paned_basic = tape_w;
+    settings.paned = tape_w;
+  }
+}
+
 void Settings::save() const {
   ensure_directories();
   Glib::KeyFile file;

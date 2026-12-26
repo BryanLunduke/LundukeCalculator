@@ -382,6 +382,134 @@ int main() {
     loaded.recalculate(lc::Engine{}, lc::Options{});
     expect(!loaded.lines.empty(), "RPN tape reloads");
   }
+  {
+    lc::RpnEngine r;
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    r.clst();
+    r.paste_number("5");
+    type_num(r, "3");
+    r.binary('+');
+    expect_eq(x_of(r), "8", "unlimited paste 5 then 3 + is 8");
+  }
+  {
+    lc::RpnEngine r;
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    r.clst();
+    r.push_pi();
+    type_num(r, "2");
+    r.binary('/');
+    const std::string shown = r.x().format(false, 12);
+    expect(shown.find("1.57079") == 0, "unlimited pi 2 / is pi/2, got " + shown);
+  }
+  {
+    lc::RpnEngine r;
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    r.clst();
+    r.push_e();
+    type_num(r, "1");
+    r.binary('+');
+    const std::string shown = r.x().format(false, 12);
+    expect(shown.find("3.718") == 0, "unlimited e 1 + is e+1, got " + shown);
+  }
+  {
+    lc::RpnEngine r;
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    type_num(r, "12");
+    r.store();
+    r.clst();
+    r.recall();
+    type_num(r, "3");
+    r.binary('+');
+    expect_eq(x_of(r), "15", "unlimited RCL 12 then 3 + is 15");
+  }
+  {
+    lc::RpnEngine r;
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    type_num(r, "4");
+    r.enter();
+    type_num(r, "2");
+    r.binary('+');
+    r.clst();
+    r.recall_lastx();
+    type_num(r, "3");
+    r.binary('+');
+    expect_eq(x_of(r), "5", "unlimited LASTx then 3 + uses the saved X");
+  }
+  {
+    lc::RpnEngine r;
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    r.clst();
+    r.decimal();
+    type_num(r, "5");
+    r.enter();
+    type_num(r, "2");
+    r.binary('+');
+    expect_eq(x_of(r), "2.5", "unlimited .5 ENTER 2 + is 2.5");
+  }
+  {
+    lc::RpnEngine r;
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    r.clst();
+    r.paste_number("5");
+    r.chs();
+    expect_eq(x_of(r), "-5", "unlimited paste 5 then idle CHS is -5");
+    type_num(r, "3");
+    expect_eq(r.format_value(r.y()), "-5", "digit after idle CHS lifts -5 into Y");
+    r.binary('+');
+    expect_eq(x_of(r), "-2", "unlimited paste 5 CHS then 3 + is -2");
+  }
+  {
+    lc::RpnEngine r;
+    r.digit('1');
+    r.eex();
+    type_num(r, "1000001");
+    r.enter();
+    expect(r.has_error(), "1e1000001 ENTER reports an error");
+    expect(r.error_text().find("too big") != std::string::npos ||
+               r.error_text().find("too large") != std::string::npos,
+           "huge exponent error names the overflow, got " + r.error_text());
+    expect(x_of(r) != "0" || r.has_error(), "huge exponent does not silently commit 0");
+    expect(r.has_error(), "overflow stays visible instead of a silent 0");
+  }
+  {
+    lc::RpnEngine r;
+    r.digit('1');
+    r.eex();
+    r.chs();
+    type_num(r, "1000001");
+    r.enter();
+    expect(r.has_error(), "1e-1000001 ENTER reports an error");
+    expect(!r.x().ok() || r.has_error(), "negative huge exponent does not become a quiet 0");
+  }
+  {
+    lc::Tape tape;
+    tape.add_line("NOT 0x0");
+    tape.lines[0].programmer = true;
+    tape.lines[0].input_base = 16;
+    tape.add_rpn_line("3 ENTER", lc::Value::rational(3));
+    tape.add_rpn_line("4 +", lc::Value::rational(7));
+    tape.recalculate(lc::Engine{}, lc::Options{});
+    expect(tape.lines[0].error.empty(), "programmer NOT 0x0 evaluates, " + tape.lines[0].error);
+    const lc::TapeMemento snap = tape.capture_memento();
+    expect(snap.lines.size() == 3, "memento keeps every line");
+    expect(snap.lines[0].programmer && snap.lines[0].input_base == 16, "memento keeps programmer hex");
+    expect(snap.lines[1].rpn && snap.lines[1].kind == lc::LineKind::Rpn, "memento keeps the RPN flag");
+    tape.clear();
+    tape.add_line("NOT 0x0");
+    tape.add_line("3 ENTER");
+    tape.recalculate(lc::Engine{}, lc::Options{});
+    expect(!tape.lines[0].error.empty() || !tape.lines[1].error.empty(),
+           "plain restore without metadata breaks programmer or RPN lines");
+    tape.restore_memento(snap);
+    tape.recalculate(lc::Engine{}, lc::Options{});
+    expect(tape.lines.size() == 3, "restore puts the three lines back");
+    expect(tape.lines[0].programmer && tape.lines[0].input_base == 16, "restore keeps programmer hex");
+    expect(tape.lines[0].error.empty(), "restored NOT 0x0 still evaluates, " + tape.lines[0].error);
+    expect(tape.lines[1].rpn && tape.lines[1].kind == lc::LineKind::Rpn, "restored ENTER stays RPN");
+    expect(tape.lines[1].error.empty(), "restored RPN ENTER has no syntax error, " + tape.lines[1].error);
+    expect(tape.lines[2].rpn && tape.lines[2].result.ok() && tape.lines[2].result.q() == 7,
+           "restored RPN + keeps the stored 7");
+  }
 
   if (g_failed) {
     std::cerr << g_failed << " failed, " << g_passed << " passed\n";
