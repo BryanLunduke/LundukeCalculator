@@ -229,6 +229,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   });
 
   status_.set_xalign(0);
+  status_.set_ellipsize(Pango::ELLIPSIZE_END);
+  status_.set_hexpand(true);
+  // Keep a long status from widening the window. The full text stays on hover.
+  status_.set_width_chars(1);
   spinner_.set_no_show_all(true);
   spinner_.set_margin_end(6);
   status_.set_margin_start(6);
@@ -1017,11 +1021,13 @@ void MainWindow::refresh_status() {
     text += "    " + docs_[static_cast<std::size_t>(active_doc_)].title;
   }
   status_.set_text(text);
+  status_.set_tooltip_text(text);
   lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
 }
 
 void MainWindow::set_status(const Glib::ustring& text) {
   status_.set_text(text);
+  status_.set_tooltip_text(text);
 }
 
 void MainWindow::ensure_pad(int face) {
