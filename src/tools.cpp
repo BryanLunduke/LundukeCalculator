@@ -363,7 +363,12 @@ void AsciiWindow::show_value(const Value& value, int bits, bool signed_mode) {
     mpz_ui_pow_ui(mod.get_mpz_t(), 2, static_cast<unsigned long>(width));
     shown -= mod;
   }
-  if (shown < 0 || shown > 0x10FFFF) {
+  if (shown < 0) {
+    code_.set_text("");
+    code_info_.set_text("Negative signed value (not a Unicode character)");
+    return;
+  }
+  if (shown > 0x10FFFF) {
     code_.set_text("");
     code_info_.set_text("Out of Unicode range");
     return;
@@ -508,6 +513,19 @@ bool FieldWindow::field_at(int index, std::string& name, int& lo, int& hi) const
   return false;
 }
 
+bool FieldWindow::value_text(int index, std::string& value) const {
+  if (!store_ || index < 0 || index >= row_count()) return false;
+  int i = 0;
+  for (const auto& row : store_->children()) {
+    if (i == index) {
+      value = Glib::ustring(row[columns_.value]).raw();
+      return true;
+    }
+    ++i;
+  }
+  return false;
+}
+
 bool FieldWindow::is_default_byte(const std::string& name, int lo, int hi, int width) const {
   if (lo < 0 || width <= 0 || lo % 8 != 0) return false;
   const int expect_hi = lo + 7 < width ? lo + 7 : width - 1;
@@ -538,7 +556,7 @@ bool FieldWindow::rows_fit() const {
 }
 
 void FieldWindow::show_value(const Value& value, int bits, bool signed_mode) {
-  (void)signed_mode;
+  signed_mode_ = signed_mode;
   const int width = bits < 8 ? 8 : bits;
   if (row_count() == 0) {
     rebuild_defaults(width);
@@ -573,8 +591,18 @@ void FieldWindow::refresh() {
     const int lo = row[columns_.lo];
     const int hi = row[columns_.hi];
     const mpz_class v = extract_field(word_, lo, hi);
+    mpz_class shown = v;
+    const int field_bits = hi - lo + 1;
+    // A full-width field in Signed mode is a two's-complement integer, so
+    // BYTE 0xFF reads as -1 instead of 255.
+    if (signed_mode_ && lo == 0 && hi == width_ - 1 && field_bits > 0 &&
+        mpz_tstbit(v.get_mpz_t(), static_cast<mp_bitcnt_t>(field_bits - 1))) {
+      mpz_class mod;
+      mpz_ui_pow_ui(mod.get_mpz_t(), 2, static_cast<unsigned long>(field_bits));
+      shown = v - mod;
+    }
     char buf[64];
-    std::snprintf(buf, sizeof(buf), "0x%s    %s", v.get_str(16).c_str(), v.get_str(10).c_str());
+    std::snprintf(buf, sizeof(buf), "0x%s    %s", v.get_str(16).c_str(), shown.get_str(10).c_str());
     for (char* p = buf; *p; ++p) {
       if (*p >= 'a' && *p <= 'f') *p = static_cast<char>(*p - 'a' + 'A');
     }

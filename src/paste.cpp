@@ -252,12 +252,24 @@ SmartPaste interpret_paste(const std::string& raw) {
       bool rewrote = false;
       if (!rewrite_one(line, one, rewrote)) {
         std::string plain = trim_copy(line);
-        bool numeric = !plain.empty() && (plain[0] == '-' || plain[0] == '+' ||
-                                           (plain[0] >= '0' && plain[0] <= '9') || plain[0] == '.');
-        for (char c : plain) {
-          if (!(c == '-' || c == '+' || c == '.' || (c >= '0' && c <= '9'))) numeric = false;
+        // A column line is one number: optional leading sign, then digits and
+        // grouping or decimal marks. A binary operator inside the line, as in
+        // 2+3, is an expression and is left as ordinary paste text.
+        bool numeric = !plain.empty();
+        std::size_t i = 0;
+        if (numeric && (plain[0] == '-' || plain[0] == '+')) i = 1;
+        if (i >= plain.size()) numeric = false;
+        bool saw_digit = false;
+        for (; numeric && i < plain.size(); ++i) {
+          const char c = plain[i];
+          if (c >= '0' && c <= '9') {
+            saw_digit = true;
+            continue;
+          }
+          if (c == '.' || c == ',' || c == ' ' || c == '\t' || c == '\'') continue;
+          numeric = false;
         }
-        if (!numeric) return result;
+        if (!numeric || !saw_digit) return result;
         one = plain;
       }
       nums.push_back(one);

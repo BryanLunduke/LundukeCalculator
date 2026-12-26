@@ -15,6 +15,16 @@
     <binary>lunduke-calculator</binary>
   </provides>
   <releases>
+    <release version="1.1.0-6" date="2026-12-19">
+      <description>
+        <p>A finished quantity converts after a bare divisor, so 5 m / 2 in cm is 250 cm. Celsius and Fahrenheit temperatures are not multiplied or divided. After equals, an operator continues from ans, and a huge exact integer uses scientific notation on the LCD.</p>
+      </description>
+    </release>
+    <release version="1.1.0-5" date="2026-12-19">
+      <description>
+        <p>A leading minus stays on a percent. The paper tape stays at least 240 px wide. Programmer Show bits opens the bit grid, and a long LCD entry keeps its start visible while the caret stays at the end.</p>
+      </description>
+    </release>
     <release version="1.1.0-4" date="2026-12-19">
       <description>
         <p>The calculator wears a Classic Dark hardware faceplate by default. View &gt; Faceplate switches to Braun Light or Backlit Amber, and the choice is remembered. The LCD shows a faint dot grid and status lamps, the keys sink when pressed, and the paper tape is receipt paper that stays hidden until View &gt; Paper Tape.</p>
@@ -35,38 +45,11 @@
         <p>The calculator ships as version 1.1.0 for LCOS 1.1 and includes everything from the earlier 1.2.0 builds. New Pocket LCD icon, and the application ID is now org.lunduke.LundukeCalculator.</p>
       </description>
     </release>
-    <release version="1.2.0-6" date="2026-12-15">
+    <release version="1.1.0" date="2026-12-13">
       <description>
-        <p>Programmer word size changes the readout only. The tape keeps the exact value. Large irrational angles reduce correctly, Esc stops a long trig chain, and rounded results copy back exactly.</p>
+        <p>Initial release of Lunduke Calculator for LCOS.</p>
       </description>
     </release>
-    <release version="1.2.0-5" date="2026-12-15">
-      <description>
-        <p>The LCD keeps a full 20-digit result and shows a live answer while typing. Programmer base and word size no longer rewrite lines entered in another mode. Large angles, tiny numbers, and rounded powers of ten display correctly.</p>
-      </description>
-    </release>
-    <release version="1.2.0-4" date="2026-12-15">
-      <description>
-        <p>The main display is a dot-matrix LCD. It shows the current entry and the current result in a pixel font, with the angle mode and, in Programmer, the base and word size.</p>
-      </description>
-    </release>
-    <release version="1.2.0-3" date="2026-12-14">
-      <description>
-        <p>The mode toolbar and tape tabs are gone. Choose a faceplate from the Mode menu. In Basic and Scientific that menu is only the three faceplates. View sets fractions and degrees. A new install opens in Basic, and the last mode is remembered.</p>
-      </description>
-    </release>
-    <release version="1.2.0-2" date="2026-12-14">
-      <description>
-        <p>The programmer face is a calculator with a base readout and an optional bit grid. Float, character, and bitfield tools open from the Tools menu. Every face fits an 800 by 600 screen, and the paper tape starts at the first line.</p>
-      </description>
-    </release>
-    <release version="1.2.0" date="2026-12-14">
-      <description>
-        <p>Background calculation with cancel, dependency-only recalculation, notebook tapes, accounting-style results, natural phrases, more units, and a programmer toolkit.</p>
-      </description>
-    </release>
-    <release version="1.1.0-3" date="2026-12-14"/>
-    <release version="1.1.0" date="2026-12-13"/>
   </releases>
   <content_rating type="oars-1.1"/>
   <developer id="org.lunduke">

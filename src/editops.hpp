@@ -10,6 +10,9 @@ namespace lc {
 // True when x² / 1/x must wrap the current entry, including a leading unary minus.
 bool power_needs_wrap(const std::string& text);
 
+// True when the entry is empty, a lone sign, or ends with an unfinished operator.
+bool incomplete_operand(const std::string& text);
+
 // Canonical operator text for continuing from ans. Word operators keep a trailing space.
 std::string continue_operator_text(const std::string& text);
 

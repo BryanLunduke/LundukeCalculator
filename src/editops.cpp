@@ -30,6 +30,28 @@ bool power_needs_wrap(const std::string& text) {
   return false;
 }
 
+bool incomplete_operand(const std::string& text) {
+  const std::string s = trim_copy(text);
+  if (s.empty() || s == "+" || s == "-" || s == "*" || s == "/" || s == "^" || s == "(") return true;
+  const std::string low = lower_ascii(s);
+  static const char* kWords[] = {"and", "or", "xor", "shl", "shr", "mod", "not", nullptr};
+  for (int i = 0; kWords[i]; ++i) {
+    const std::string word(kWords[i]);
+    if (low == word) return true;
+    if (low.size() > word.size() && low.compare(low.size() - word.size(), word.size(), word) == 0) {
+      const char before = low[low.size() - word.size() - 1];
+      if (before == ' ' || before == '\t') return true;
+    }
+  }
+  if (s.size() >= 2) {
+    const std::string tail = s.substr(s.size() - 2);
+    if (tail == "<<" || tail == ">>") return true;
+  }
+  const char last = s.back();
+  return last == '+' || last == '*' || last == '/' || last == '^' || last == '(' || last == '<' || last == '>' ||
+         last == '-';
+}
+
 std::string continue_operator_text(const std::string& text) {
   const std::string raw = trim_copy(text);
   if (raw == "+" || raw == "-" || raw == "*" || raw == "/" || raw == "^" || raw == "<<" || raw == ">>") {
