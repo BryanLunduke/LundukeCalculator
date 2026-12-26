@@ -29,53 +29,104 @@ std::unique_ptr<RealBuf> as_real_buf(const Value& v, int digits) {
   return buf;
 }
 
+// Half-away-from-zero, matching FIX: a discarded 5 or more rounds up.
+std::string round_digit_string(std::string digits, int keep, bool& carry_out) {
+  carry_out = false;
+  if (keep < 1) keep = 1;
+  while (static_cast<int>(digits.size()) < keep + 1) digits.push_back('0');
+  std::string kept = digits.substr(0, static_cast<std::size_t>(keep));
+  if (digits[static_cast<std::size_t>(keep)] < '5') return kept;
+  int i = keep - 1;
+  while (i >= 0 && kept[static_cast<std::size_t>(i)] == '9') {
+    kept[static_cast<std::size_t>(i)] = '0';
+    --i;
+  }
+  if (i >= 0) {
+    kept[static_cast<std::size_t>(i)] = static_cast<char>(kept[static_cast<std::size_t>(i)] + 1);
+    return kept;
+  }
+  kept.insert(kept.begin(), '1');
+  carry_out = true;
+  return kept;
+}
+
 std::string sci_from_mpfr(mpfr_srcptr x, int places, bool engineering) {
   if (!mpfr_number_p(x)) return "Not a real number";
+  if (places < 0) places = 0;
   if (mpfr_zero_p(x)) {
     if (places <= 0) return "0";
     return std::string("0.") + std::string(static_cast<std::size_t>(places), '0');
   }
-  const int digits = std::max(1, places + 1);
+  // Extra digits so the rounding decision is not taken from a pre-rounded tail.
+  const int want = std::max(24, places + 16);
   mpfr_exp_t exp10 = 0;
-  char* raw = mpfr_get_str(nullptr, &exp10, 10, static_cast<size_t>(digits + 2), x, MPFR_RNDN);
+  char* raw = mpfr_get_str(nullptr, &exp10, 10, static_cast<size_t>(want), x, MPFR_RNDN);
   if (!raw) return "Can't format that number";
   const bool neg = raw[0] == '-';
   std::string digits_s = raw + (neg ? 1 : 0);
   mpfr_free_str(raw);
-  while (digits_s.size() < static_cast<std::size_t>(digits + 2)) digits_s.push_back('0');
+  while (static_cast<int>(digits_s.size()) < want) digits_s.push_back('0');
 
   long exp = static_cast<long>(exp10) - 1;
+  int lead = 1;
   if (engineering) {
     long adj = exp % 3;
     if (adj < 0) adj += 3;
     exp -= adj;
-    // adj extra digits move into the integer part of the mantissa.
-    const int mant_digits = places + 1 + static_cast<int>(adj);
-    mpfr_exp_t exp2 = 0;
-    char* raw2 = mpfr_get_str(nullptr, &exp2, 10, static_cast<size_t>(mant_digits + 2), x, MPFR_RNDN);
-    if (raw2) {
-      digits_s = raw2 + ((raw2[0] == '-') ? 1 : 0);
-      mpfr_free_str(raw2);
+    lead = 1 + static_cast<int>(adj);
+  }
+
+  const int keep = lead + places;
+  bool carry = false;
+  std::string kept = round_digit_string(digits_s, keep, carry);
+  if (carry) {
+    if (engineering) {
+      lead += 1;
+      if (lead > 3) {
+        exp += 3;
+        lead = 1;
+      }
+    } else {
+      exp += 1;
+      lead = 1;
     }
-    while (digits_s.size() < static_cast<std::size_t>(mant_digits)) digits_s.push_back('0');
-    std::string mant;
-    const int lead = 1 + static_cast<int>(adj);
-    mant.append(digits_s, 0, static_cast<std::size_t>(lead));
-    if (places > 0) {
-      mant.push_back('.');
-      mant.append(digits_s, static_cast<std::size_t>(lead), static_cast<std::size_t>(places));
-    }
-    std::string out = (neg ? "-" : "") + mant + "e" + std::to_string(exp);
-    return out;
+    const std::size_t want_kept = static_cast<std::size_t>(lead + places);
+    if (kept.size() > want_kept) kept.resize(want_kept);
+    while (kept.size() < want_kept) kept.push_back('0');
   }
 
   std::string mant;
-  mant.push_back(digits_s[0]);
+  mant.append(kept, 0, static_cast<std::size_t>(lead));
   if (places > 0) {
     mant.push_back('.');
-    mant.append(digits_s, 1, static_cast<std::size_t>(places));
+    mant.append(kept, static_cast<std::size_t>(lead), static_cast<std::size_t>(places));
   }
   return (neg ? "-" : "") + mant + "e" + std::to_string(exp);
+}
+
+int visible_width(const std::string& text) {
+  int n = 0;
+  for (unsigned char c : text) {
+    if (c == ',') continue;
+    ++n;
+  }
+  return n;
+}
+
+std::string compact_sci_fallback(const Value& value, int digits) {
+  auto real = as_real_buf(value, std::max(digits, 16));
+  const int places = 6;
+  std::string sci = sci_from_mpfr(real->x, places, false);
+  const auto epos = sci.find('e');
+  if (epos == std::string::npos) return sci;
+  std::string mant = sci.substr(0, epos);
+  const std::string exp = sci.substr(epos);
+  const auto dot = mant.find('.');
+  if (dot != std::string::npos) {
+    while (mant.size() > dot + 1 && mant.back() == '0') mant.pop_back();
+    if (!mant.empty() && mant.back() == '.') mant.pop_back();
+  }
+  return mant + exp;
 }
 
 std::string fix_from_mpfr(mpfr_srcptr x, int places) {
@@ -130,7 +181,10 @@ std::string fix_from_mpfr(mpfr_srcptr x, int places) {
 std::string format_rpn_number(const Value& value, DisplayFormat format, int places, int digits, bool fraction) {
   if (!value.ok()) return value.error();
   if (format == DisplayFormat::Normal) {
-    return value.format(fraction, digits);
+    const std::string shown = value.format(fraction, digits);
+    // The 4-line glass cannot hold a long Normal integer such as 10^80.
+    if (visible_width(shown) > 12) return compact_sci_fallback(value, digits);
+    return shown;
   }
   if (places < 0) places = 0;
   if (places > 16) places = 16;
@@ -156,15 +210,16 @@ void RpnEngine::set_stack_mode(StackMode mode) {
   mode_ = mode;
   if (mode_ == StackMode::Classic4) {
     if (stack_.size() > 4) stack_.erase(stack_.begin() + 4, stack_.end());
+    filled_ = std::min(4, std::max(1, static_cast<int>(stack_.size())));
     ensure_classic();
   } else {
-    // Drop trailing classic zeros that were never entered, keeping at least X.
-    while (stack_.size() > 1) {
-      const Value& top = stack_.back();
-      if (top.is_rational() && top.q() == 0) stack_.pop_back();
-      else break;
-    }
+    // Keep every entered Classic level, including a typed 0, and drop only
+    // the unused padding zeros that fill T/Z/Y on a 4-level stack.
+    if (filled_ < 1) filled_ = 1;
+    if (filled_ > 4) filled_ = 4;
+    if (static_cast<int>(stack_.size()) > filled_) stack_.resize(static_cast<std::size_t>(filled_));
     if (stack_.empty()) stack_.push_back(zero());
+    filled_ = static_cast<int>(stack_.size());
   }
 }
 
@@ -214,6 +269,7 @@ RpnSnapshot RpnEngine::snapshot() const {
   s.memory = memory_;
   s.memory_set = memory_set_;
   s.used = used_;
+  s.filled = filled_;
   return s;
 }
 
@@ -229,6 +285,7 @@ void RpnEngine::restore(const RpnSnapshot& snap) {
   memory_ = snap.memory;
   memory_set_ = snap.memory_set;
   used_ = snap.used;
+  filled_ = snap.filled < 1 ? 1 : snap.filled;
   ensure_classic();
 }
 
@@ -265,11 +322,13 @@ void RpnEngine::lift_stack() {
     stack_[3] = stack_[2];
     stack_[2] = stack_[1];
     stack_[1] = stack_[0];
+    if (used_ && filled_ < 4) ++filled_;
   } else {
     if (stack_.empty()) stack_.push_back(zero());
     // The first number replaces the empty 0. Later lifts grow the stack.
     if (!used_ && stack_.size() == 1) return;
     stack_.insert(stack_.begin(), stack_.front());
+    filled_ = static_cast<int>(stack_.size());
   }
 }
 
@@ -280,10 +339,12 @@ void RpnEngine::drop_stack() {
     stack_[1] = stack_[2];
     stack_[2] = stack_[3];
     // T replicates.
+    if (filled_ > 1) --filled_;
   } else {
     if (stack_.size() > 1) stack_.erase(stack_.begin());
     else if (stack_.empty()) stack_.push_back(zero());
     else stack_.front() = zero();
+    filled_ = static_cast<int>(stack_.size());
   }
 }
 
@@ -359,19 +420,20 @@ void RpnEngine::eex() {
   if (error_) {
     push_undo();
     clear_error();
+  } else if (!entering_) {
+    push_undo();
   }
   if (!entering_) {
-    push_undo();
-    finish_entry();
-    entering_ = true;
-    entry_ = x().edit_text(false, opt_.digits);
-    if (entry_.empty()) entry_ = "1";
-    lift_ = false;
+    // Idle EEX starts a new mantissa of 1, honouring stack lift.
+    begin_entry_if_needed();
+    entry_ = "1";
+    used_ = true;
   }
   if (in_exponent()) return;
   if (entry_.empty() || entry_ == "-") entry_ = (entry_ == "-" ? "-1" : "1");
   entry_.push_back('e');
   set_x(parse_entry());
+  used_ = true;
 }
 
 void RpnEngine::chs() {
@@ -412,11 +474,11 @@ void RpnEngine::enter() {
   push_undo();
   clear_error();
   finish_entry();
+  used_ = true;
   lift_stack();
   lift_ = false;
   entering_ = false;
   entry_.clear();
-  used_ = true;
 }
 
 void RpnEngine::backspace() {
@@ -467,6 +529,7 @@ void RpnEngine::clst() {
   else stack_.push_back(zero());
   lift_ = false;
   used_ = false;
+  filled_ = 1;
 }
 
 void RpnEngine::swap_xy() {
@@ -567,8 +630,6 @@ void RpnEngine::binary(char op) {
   finish_entry();
   const Value xv = x();
   const Value yv = y();
-  lastx_ = xv;
-  has_lastx_ = true;
   Value result = zero();
   if (op == '+') result = add_values(yv, xv, opt_);
   else if (op == '-') result = sub_values(yv, xv, opt_);
@@ -583,6 +644,8 @@ void RpnEngine::binary(char op) {
     lift_ = true;
     return;
   }
+  lastx_ = xv;
+  has_lastx_ = true;
   drop_stack();
   set_x(result);
   lift_ = true;
@@ -651,6 +714,8 @@ void RpnEngine::paste_number(const std::string& text) {
   Environment env;
   EvalOutput out = engine.evaluate(text, env, opt_);
   if (!out.value.ok()) {
+    entering_ = false;
+    entry_.clear();
     error_ = true;
     error_text_ = out.value.error().empty() ? "Can't paste that" : out.value.error();
     return;
@@ -674,8 +739,8 @@ std::string RpnEngine::tape_x() const { return format_plain(x()); }
 std::vector<std::string> RpnEngine::display_rows() const {
   std::vector<std::string> rows(4, "0");
   auto shown = [&](int from_x) {
-    if (from_x == 0 && entering_) return entry_.empty() ? std::string("0") : entry_;
     if (from_x == 0 && error_) return error_text_;
+    if (from_x == 0 && entering_) return entry_.empty() ? std::string("0") : entry_;
     return format_plain(get_level(from_x));
   };
   // Top row is the deepest of the four visible levels.

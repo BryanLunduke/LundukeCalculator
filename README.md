@@ -1,7 +1,7 @@
 # Lunduke Calculator
 
 The desktop calculator for LCOS. It is a GTK 3 application with a paper
-tape, exact rational arithmetic, and three calculator modes that share
+tape, exact rational arithmetic, and four calculator modes that share
 that tape. The window wears one of three hardware faceplates.
 
 Version 1.1.0. License: GPL-3.0-or-later.

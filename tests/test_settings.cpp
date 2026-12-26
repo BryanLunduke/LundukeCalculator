@@ -50,6 +50,7 @@ int main() {
     expect(fresh.faceplate == 0, "fresh launch is Basic");
     expect(!fresh.rpn_unlimited, "fresh launch uses the classic 4-level RPN stack");
     expect(fresh.rpn_format == 0, "fresh launch uses Normal RPN display");
+    expect(fresh.rpn_places == 4, "fresh launch uses 4 RPN display places");
     expect(fresh.theme == 0, "fresh launch is Classic Dark");
     expect(fresh.width == 480 && fresh.height == 600, "fresh window hugs the face");
   }

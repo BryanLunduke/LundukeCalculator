@@ -474,8 +474,15 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
       }
       return pen + pitch * 2;
     };
-    auto paint_value = [&](const std::vector<unsigned>& codes, int scale, int y, int left) {
-      LcdFit fit = fit_lcd_glyphs(codes, scale, 1, pitch, std::max(8, inner_r - left));
+    auto paint_value = [&](const Glib::ustring& text, const std::vector<unsigned>& codes_in, int scale, int y,
+                           int left) {
+      std::vector<unsigned> codes = codes_in;
+      const int budget = std::max(8, inner_r - left);
+      const int glyph_budget = std::max(4, budget / std::max(1, kLcdAdvance * pitch));
+      if (lcd_is_wide_integer(text.raw()) && static_cast<int>(codes.size()) > glyph_budget) {
+        codes = codes_of(lcd_scientific_integer(text.raw(), digits_));
+      }
+      LcdFit fit = fit_lcd_glyphs(codes, scale, 1, pitch, budget);
       const int used = fit.scale;
       const int step = kLcdAdvance * used * pitch;
       LcdAlign align = lcd_place(fit.codes, used, pitch, x0, left, inner_r, true, false, -1, pitch);
@@ -488,11 +495,12 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
 
     const char* tags[4] = {rpn_classic_ ? "T:" : "4:", rpn_classic_ ? "Z:" : "3:", rpn_classic_ ? "Y:" : "2:",
                            rpn_classic_ ? "X:" : "1:"};
+    const Glib::ustring* texts[4] = {&rpn_t_, &rpn_z_, &rpn_y_, &rpn_x_};
     const std::vector<unsigned>* lines[4] = {&rpn_t_codes_, &rpn_z_codes_, &rpn_y_codes_, &rpn_x_codes_};
     int y = y0 + pad + ann_h + pitch * 3;
     for (int i = 0; i < 3; ++i) {
       const int left = paint_tag(tags[i], y);
-      paint_value(*lines[i], 1, y, left);
+      paint_value(*texts[i], *lines[i], 1, y, left);
       y += kRows * pitch + pitch * 3;
     }
     int x_scale = 2;
@@ -500,7 +508,7 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     int y_x = y0 + gh - pad - x_h;
     if (y_x < y) y_x = y;
     const int x_left = paint_tag(tags[3], y_x + (x_h - kRows * pitch) / 2);
-    paint_value(*lines[3], x_scale, y_x, x_left);
+    paint_value(*texts[3], *lines[3], x_scale, y_x, x_left);
     (void)rpn_error_;
     return true;
   }

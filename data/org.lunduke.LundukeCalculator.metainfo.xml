@@ -6,7 +6,7 @@
   <name>Lunduke Calculator</name>
   <summary>Exact desktop calculator with a paper tape</summary>
   <description>
-    <p>Lunduke Calculator is the desktop calculator for LCOS. It keeps an exact paper tape, understands units, dates, and percentages, and includes basic, scientific, and programmer faceplates.</p>
+    <p>Lunduke Calculator is the desktop calculator for LCOS. It keeps an exact paper tape, understands units, dates, and percentages, and includes basic, scientific, programmer, and RPN faceplates. RPN is a four-line stack with HP ENTER, LASTx, and optional unlimited stack plus FIX, SCI, or ENG display.</p>
     <p>Arithmetic stays exact when it can: one tenth plus two tenths is three tenths, and a named line can be edited later so only what depends on it recalculates.</p>
     <p>The LCOS 1.1 release adds a notebook of tapes, headings and totals, background calculation you can cancel, accounting-style results, and a programmer toolkit for floating-point bits.</p>
   </description>
