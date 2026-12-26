@@ -137,6 +137,42 @@ void LcdView::set_flags(bool memory, bool busy, bool tape) {
   queue_draw();
 }
 
+void LcdView::set_rpn(bool on) {
+  if (rpn_ == on) return;
+  rpn_ = on;
+  set_size_request(-1, on ? 172 : 122);
+  queue_resize();
+  queue_draw();
+}
+
+void LcdView::set_rpn_flags(bool lastx, const Glib::ustring& format, int depth) {
+  lastx_ = lastx;
+  rpn_format_ = format;
+  rpn_depth_ = depth;
+  queue_draw();
+}
+
+void LcdView::show_rpn(const Glib::ustring& t, const Glib::ustring& z, const Glib::ustring& y, const Glib::ustring& x,
+                       bool classic, bool error, const Glib::ustring& angle, bool focused) {
+  rpn_t_ = t;
+  rpn_z_ = z;
+  rpn_y_ = y;
+  rpn_x_ = x;
+  rpn_t_codes_ = codes_of(t);
+  rpn_z_codes_ = codes_of(z);
+  rpn_y_codes_ = codes_of(y);
+  rpn_x_codes_ = codes_of(x);
+  rpn_classic_ = classic;
+  rpn_error_ = error;
+  angle_ = angle;
+  focused_ = focused;
+  settled_ = !focused;
+  result_ = x;
+  entry_ = x;
+  describe();
+  queue_draw();
+}
+
 void LcdView::set_digits(int digits) {
   if (digits < 1) digits = 1;
   if (digits_ == digits) return;
@@ -375,6 +411,99 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
   const int inner_r = x0 + gw - pad;
   const int inner_w = std::max(kLcdAdvance * pitch, inner_r - inner_l);
   have_cursor_ = false;
+
+  if (rpn_) {
+    const int ann_h = kRows * pitch;
+    const int ann_y = y0 + pad;
+    auto lamp = [&](const Glib::ustring& text, bool on, int& x) {
+      const std::vector<unsigned> codes = codes_of(text);
+      const Rgb ink = palette().ink;
+      if (on) cr->set_source_rgb(ink.r, ink.g, ink.b);
+      else cr->set_source_rgba(ink.r, ink.g, ink.b, 0.22);
+      int pen = x;
+      const int cell = pitch;
+      for (unsigned code : codes) {
+        std::uint8_t rows[7];
+        if (lcd_glyph(code, rows)) {
+          for (int row = 0; row < kRows; ++row) {
+            for (int col = 0; col < kCols; ++col) {
+              if ((rows[row] & (1 << (4 - col))) == 0) continue;
+              fill_px(cr, pen + col * cell, ann_y + row * cell, cell);
+            }
+          }
+        }
+        pen += kLcdAdvance * cell;
+      }
+      x = pen + pitch * 2;
+    };
+    int lamp_x = inner_l;
+    lamp("RPN", true, lamp_x);
+    lamp("DEG", angle_ == "DEG", lamp_x);
+    lamp("RAD", angle_ == "RAD", lamp_x);
+    if (!rpn_format_.empty()) lamp(rpn_format_, true, lamp_x);
+    if (rpn_depth_ > 4) lamp(std::to_string(rpn_depth_), true, lamp_x);
+    int right_x = inner_r;
+    auto lamp_right = [&](const Glib::ustring& text, bool on) {
+      const int width_px = static_cast<int>(text.size()) * kLcdAdvance * pitch;
+      right_x -= width_px;
+      int x = right_x;
+      lamp(text, on, x);
+      right_x -= pitch * 2;
+    };
+    lamp_right("TAPE", tape_);
+    lamp_right("BUSY", busy_);
+    lamp_right("MEM", memory_);
+    lamp_right("LASTx", lastx_);
+
+    auto paint_tag = [&](const char* tag, int y) {
+      const std::vector<unsigned> tag_codes = codes_of(tag);
+      int pen = inner_l;
+      const int cell = pitch;
+      cr->set_source_rgba(palette().ink.r, palette().ink.g, palette().ink.b, 0.75);
+      for (unsigned code : tag_codes) {
+        std::uint8_t rows[7];
+        if (lcd_glyph(code, rows)) {
+          for (int row = 0; row < kRows; ++row) {
+            for (int col = 0; col < kCols; ++col) {
+              if ((rows[row] & (1 << (4 - col))) == 0) continue;
+              fill_px(cr, pen + col * cell, y + row * cell, cell);
+            }
+          }
+        }
+        pen += kLcdAdvance * cell;
+      }
+      return pen + pitch * 2;
+    };
+    auto paint_value = [&](const std::vector<unsigned>& codes, int scale, int y, int left) {
+      LcdFit fit = fit_lcd_glyphs(codes, scale, 1, pitch, std::max(8, inner_r - left));
+      const int used = fit.scale;
+      const int step = kLcdAdvance * used * pitch;
+      LcdAlign align = lcd_place(fit.codes, used, pitch, x0, left, inner_r, true, false, -1, pitch);
+      int origin = align.origin;
+      for (std::size_t i = 0; i < fit.codes.size(); ++i) {
+        draw_code(cr, fit.codes[i], origin, y, used, pitch, settling_);
+        origin += step;
+      }
+    };
+
+    const char* tags[4] = {rpn_classic_ ? "T:" : "4:", rpn_classic_ ? "Z:" : "3:", rpn_classic_ ? "Y:" : "2:",
+                           rpn_classic_ ? "X:" : "1:"};
+    const std::vector<unsigned>* lines[4] = {&rpn_t_codes_, &rpn_z_codes_, &rpn_y_codes_, &rpn_x_codes_};
+    int y = y0 + pad + ann_h + pitch * 3;
+    for (int i = 0; i < 3; ++i) {
+      const int left = paint_tag(tags[i], y);
+      paint_value(*lines[i], 1, y, left);
+      y += kRows * pitch + pitch * 3;
+    }
+    int x_scale = 2;
+    const int x_h = kRows * x_scale * pitch;
+    int y_x = y0 + gh - pad - x_h;
+    if (y_x < y) y_x = y;
+    const int x_left = paint_tag(tags[3], y_x + (x_h - kRows * pitch) / 2);
+    paint_value(*lines[3], x_scale, y_x, x_left);
+    (void)rpn_error_;
+    return true;
+  }
 
   auto paint = [&](const std::vector<unsigned>& codes_in, int scale, int min_scale, int y, bool right,
                    bool with_cursor, int cursor_at) {

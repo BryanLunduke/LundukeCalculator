@@ -25,10 +25,14 @@ class LcdView : public Gtk::DrawingArea {
   void set_flags(bool memory, bool busy, bool tape);
   void set_digits(int digits);
   void restyle();
+  void set_rpn(bool on);
+  void set_rpn_flags(bool lastx, const Glib::ustring& format, int depth);
   Glib::ustring result_text() const { return result_; }
   void show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
                   const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
                   bool focused, bool settled, int sel_lo = 0, int sel_hi = 0);
+  void show_rpn(const Glib::ustring& t, const Glib::ustring& z, const Glib::ustring& y, const Glib::ustring& x,
+                bool classic, bool error, const Glib::ustring& angle, bool focused);
 
  protected:
   bool on_draw(const Cairo::RefPtr<Cairo::Context>& cr) override;
@@ -59,6 +63,20 @@ class LcdView : public Gtk::DrawingArea {
   bool memory_ = false;
   bool busy_ = false;
   bool tape_ = false;
+  bool rpn_ = false;
+  bool lastx_ = false;
+  bool rpn_classic_ = true;
+  bool rpn_error_ = false;
+  int rpn_depth_ = 4;
+  Glib::ustring rpn_format_;
+  Glib::ustring rpn_t_;
+  Glib::ustring rpn_z_;
+  Glib::ustring rpn_y_;
+  Glib::ustring rpn_x_;
+  std::vector<unsigned> rpn_t_codes_;
+  std::vector<unsigned> rpn_z_codes_;
+  std::vector<unsigned> rpn_y_codes_;
+  std::vector<unsigned> rpn_x_codes_;
   bool settling_ = false;
   int digits_ = 20;
   std::int64_t active_us_ = 0;

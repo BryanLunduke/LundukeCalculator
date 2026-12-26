@@ -2702,6 +2702,14 @@ std::string format_programmer(const Value& value, int base, int bits, bool signe
   return group ? group_digits(view.dec) : view.dec;
 }
 
+Value call_named(const std::string& name, const std::vector<Value>& args, const Options& opt) {
+  return call_func(name, args, opt);
+}
+
+Value constant_pi(const Options& opt) { return make_pi(opt); }
+
+Value constant_e(const Options& opt) { return make_e(opt); }
+
 std::string literal_for_bits(const std::vector<int>& bits_lsb, int base, bool signed_mode) {
   const int bits = clamp_bits(static_cast<int>(bits_lsb.size()));
   mpz_class pattern = 0;

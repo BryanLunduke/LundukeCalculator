@@ -15,6 +15,12 @@ struct Settings {
   bool fraction = false;
   bool degrees = true;
   int faceplate = 0;
+  // RPN face: classic 4-level stack unless unlimited is on.
+  bool rpn_unlimited = false;
+  // 0 Normal, 1 FIX, 2 SCI, 3 ENG.
+  int rpn_format = 0;
+  int rpn_places = 4;
+  int paned_rpn = 320;
   // Hardware look: 0 Classic Dark, 1 Braun Light, 2 Backlit Amber.
   // Missing or invalid values stay on Classic Dark.
   int theme = 0;

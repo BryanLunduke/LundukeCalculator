@@ -70,6 +70,14 @@ CalcResult CalcWorker::run(const CalcRequest& request) {
         line.programmer = programmer;
         line.analyzed = false;
       }
+      const bool rpn = i < request.rpn_lines.size() && request.rpn_lines[i] != 0;
+      if (rpn) {
+        line.rpn = true;
+        line.kind = LineKind::Rpn;
+        line.analyzed = true;
+        if (i < request.rpn_results.size()) line.result = request.rpn_results[i];
+        if (i < request.rpn_errors.size()) line.error = request.rpn_errors[i];
+      }
     }
   };
   if (!fresh) {

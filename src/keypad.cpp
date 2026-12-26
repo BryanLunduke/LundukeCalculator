@@ -30,7 +30,7 @@ void Keypad::arm_flash(Gtk::Button* button) {
 }
 
 Keypad::Keypad(Face face) : face_(face) {
-  const int gap = face == Face::Programmer ? 1 : 4;
+  const int gap = (face == Face::Programmer || face == Face::Rpn) ? 2 : 4;
   set_row_spacing(gap);
   set_column_spacing(gap);
   set_column_homogeneous(true);
@@ -46,6 +46,7 @@ Keypad::Keypad(Face face) : face_(face) {
     button->get_style_context()->add_class("key");
     if (face == Face::Basic) button->get_style_context()->add_class("key-basic");
     else if (face == Face::Programmer) button->get_style_context()->add_class("key-prog");
+    else if (face == Face::Rpn) button->get_style_context()->add_class("key-sci");
     else button->get_style_context()->add_class("key-sci");
     button->set_relief(Gtk::RELIEF_NONE);
     if (Gtk::Widget* child = button->get_child()) child->set_no_show_all(true);
@@ -162,6 +163,54 @@ Keypad::Keypad(Face face) : face_(face) {
     key("+", "+", "", GDK_KEY_plus, 3, 6);
     key("ans", "ans", "", 0, 4, 6);
     key("=", "", "equals", GDK_KEY_Return, 5, 6);
+  } else if (face == Face::Rpn) {
+    key("sin", "", "rpn-sin", 0, 0, 0);
+    key("cos", "", "rpn-cos", 0, 1, 0);
+    key("tan", "", "rpn-tan", 0, 2, 0);
+    key("√x", "", "rpn-sqrt", 0, 3, 0);
+    key("x²", "", "rpn-sq", 0, 4, 0);
+    key("y^x", "", "rpn-pow", GDK_KEY_asciicircum, 5, 0);
+    key("asin", "", "rpn-asin", 0, 0, 1);
+    key("acos", "", "rpn-acos", 0, 1, 1);
+    key("atan", "", "rpn-atan", 0, 2, 1);
+    key("ln", "", "rpn-ln", 0, 3, 1);
+    key("log", "", "rpn-log", 0, 4, 1);
+    key("10^x", "", "rpn-pow10", 0, 5, 1);
+    key("π", "", "rpn-pi", 0, 0, 2);
+    key("e", "", "rpn-e", 0, 1, 2);
+    key("e^x", "", "rpn-exp", 0, 2, 2);
+    key("x!", "", "rpn-fact", 0, 3, 2);
+    key("1/x", "", "rpn-inv", 0, 4, 2);
+    key("%", "", "rpn-pct", GDK_KEY_percent, 5, 2);
+    key("x↔y", "", "rpn-swap", 0, 0, 3);
+    key("R↓", "", "rpn-rdn", 0, 1, 3);
+    key("R↑", "", "rpn-rup", 0, 2, 3);
+    key("DROP", "", "rpn-drop", 0, 3, 3);
+    key("CLx", "", "rpn-clx", GDK_KEY_Escape, 4, 3);
+    key("CLST", "", "rpn-clst", 0, 5, 3);
+    key("7", "", "rpn-7", GDK_KEY_7, 0, 4);
+    key("8", "", "rpn-8", GDK_KEY_8, 1, 4);
+    key("9", "", "rpn-9", GDK_KEY_9, 2, 4);
+    key("÷", "", "rpn-div", GDK_KEY_slash, 3, 4);
+    key("LASTx", "", "rpn-lastx", 0, 4, 4);
+    key("STO", "", "rpn-sto", 0, 5, 4);
+    key("4", "", "rpn-4", GDK_KEY_4, 0, 5);
+    key("5", "", "rpn-5", GDK_KEY_5, 1, 5);
+    key("6", "", "rpn-6", GDK_KEY_6, 2, 5);
+    key("×", "", "rpn-mul", GDK_KEY_asterisk, 3, 5);
+    key("RCL", "", "rpn-rcl", 0, 4, 5);
+    key("EEX", "", "rpn-eex", 0, 5, 5);
+    key("1", "", "rpn-1", GDK_KEY_1, 0, 6);
+    key("2", "", "rpn-2", GDK_KEY_2, 1, 6);
+    key("3", "", "rpn-3", GDK_KEY_3, 2, 6);
+    key("−", "", "rpn-sub", GDK_KEY_minus, 3, 6);
+    key("CHS", "", "rpn-chs", 0, 4, 6);
+    key("BS", "", "rpn-bs", GDK_KEY_BackSpace, 5, 6);
+    key("0", "", "rpn-0", GDK_KEY_0, 0, 7);
+    key(".", "", "rpn-dot", GDK_KEY_period, 1, 7);
+    auto* ent = key("ENTER", "", "rpn-enter", GDK_KEY_Return, 2, 7, 2);
+    keys_[GDK_KEY_KP_Enter] = ent;
+    key("+", "", "rpn-add", GDK_KEY_plus, 4, 7, 2);
   } else {
     key("A", "A", "", GDK_KEY_a, 0, 0);
     key("B", "B", "", GDK_KEY_b, 1, 0);

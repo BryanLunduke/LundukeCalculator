@@ -219,6 +219,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     if (tape_w < 240) return;
     if (settings_.faceplate == 1) settings_.paned_sci = tape_w;
     else if (settings_.faceplate == 2) settings_.paned_prog = tape_w;
+    else if (settings_.faceplate == 3) settings_.paned_rpn = tape_w;
     else {
       settings_.paned_basic = tape_w;
       settings_.paned = tape_w;
@@ -345,6 +346,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   if (const char* face = std::getenv("LUNDUKE_CALC_FACE")) {
     if (std::string(face) == "scientific") set_face(1);
     else if (std::string(face) == "programmer") set_face(2);
+    else if (std::string(face) == "rpn") set_face(3);
     else set_face(0);
   }
   if (const char* typed = std::getenv("LUNDUKE_CALC_ENTRY")) {
@@ -409,11 +411,23 @@ void MainWindow::build_menu() {
   auto* edit_menu = Gtk::manage(new Gtk::Menu());
   edit_menu->append(*item("_Copy Result", [this] { copy_result_or_selection(); }, GDK_KEY_c));
   mi_undo_ = Gtk::manage(new Gtk::MenuItem("_Undo", true));
-  mi_undo_->signal_activate().connect([this] { undo_tape(); });
+  mi_undo_->signal_activate().connect([this] {
+    if (in_rpn()) {
+      if (rpn_.undo()) refresh_rpn();
+      return;
+    }
+    undo_tape();
+  });
   mi_undo_->add_accelerator("activate", accel_, GDK_KEY_z, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
   edit_menu->append(*mi_undo_);
   mi_redo_ = Gtk::manage(new Gtk::MenuItem("_Redo", true));
-  mi_redo_->signal_activate().connect([this] { redo_tape(); });
+  mi_redo_->signal_activate().connect([this] {
+    if (in_rpn()) {
+      if (rpn_.redo()) refresh_rpn();
+      return;
+    }
+    redo_tape();
+  });
   mi_redo_->add_accelerator("activate", accel_, GDK_KEY_z, Gdk::CONTROL_MASK | Gdk::SHIFT_MASK,
                             Gtk::ACCEL_VISIBLE);
   mi_redo_->add_accelerator("activate", accel_, GDK_KEY_y, Gdk::CONTROL_MASK, Gtk::ACCEL_VISIBLE);
@@ -452,12 +466,13 @@ void MainWindow::build_menu() {
   });
   mi_degrees_ = Gtk::manage(new Gtk::CheckMenuItem("_Degrees", true));
   mi_degrees_->set_active(settings_.degrees);
-  mi_degrees_->signal_toggled().connect([this] {
+    mi_degrees_->signal_toggled().connect([this] {
     if (updating_) return;
     settings_.degrees = mi_degrees_->get_active();
     recalc();
     refresh_preview();
     settings_.save();
+    if (in_rpn()) refresh_rpn();
   });
   view_menu_->append(*mi_fraction_);
   view_menu_->append(*mi_degrees_);
@@ -504,6 +519,28 @@ void MainWindow::build_menu() {
   mi_basic_ = face_item("_Basic", 0, GDK_KEY_1);
   mi_sci_ = face_item("_Scientific", 1, GDK_KEY_2);
   mi_prog_ = face_item("_Programmer", 2, GDK_KEY_3);
+  mi_rpn_ = face_item("_RPN", 3, GDK_KEY_4);
+  mode_rpn_sep_ = Gtk::manage(new Gtk::SeparatorMenuItem());
+  mode_menu_->append(*mode_rpn_sep_);
+  mi_rpn_unl_ = Gtk::manage(new Gtk::CheckMenuItem("_Unlimited Stack", true));
+  mi_rpn_unl_->set_active(settings_.rpn_unlimited);
+  mi_rpn_unl_->signal_toggled().connect([this] {
+    if (!updating_) set_rpn_unlimited(mi_rpn_unl_->get_active());
+  });
+  mode_menu_->append(*mi_rpn_unl_);
+  Gtk::RadioMenuItem::Group rpn_fmt_group;
+  auto rpn_fmt = [&](const char* label, int format) {
+    auto* menu_item = Gtk::manage(new Gtk::RadioMenuItem(rpn_fmt_group, label, true));
+    menu_item->signal_toggled().connect([this, menu_item, format] {
+      if (!updating_ && menu_item->get_active()) set_rpn_format(format);
+    });
+    mode_menu_->append(*menu_item);
+    return menu_item;
+  };
+  mi_rpn_norm_ = rpn_fmt("_Normal", 0);
+  mi_rpn_fix_ = rpn_fmt("_FIX", 1);
+  mi_rpn_sci_ = rpn_fmt("_SCI", 2);
+  mi_rpn_eng_ = rpn_fmt("_ENG", 3);
   mode_base_sep_ = Gtk::manage(new Gtk::SeparatorMenuItem());
   mode_menu_->append(*mode_base_sep_);
 
@@ -784,10 +821,16 @@ void MainWindow::submit_calc(int edited) {
   request.inputs.reserve(tape().lines.size());
   request.input_bases.reserve(tape().lines.size());
   request.programmer_lines.reserve(tape().lines.size());
+  request.rpn_lines.reserve(tape().lines.size());
+  request.rpn_results.reserve(tape().lines.size());
+  request.rpn_errors.reserve(tape().lines.size());
   for (const TapeLine& line : tape().lines) {
     request.inputs.push_back(line.input);
     request.input_bases.push_back(line.input_base);
     request.programmer_lines.push_back(line.programmer ? 1 : 0);
+    request.rpn_lines.push_back(line.rpn || line.kind == LineKind::Rpn ? 1 : 0);
+    request.rpn_results.push_back(line.result);
+    request.rpn_errors.push_back(line.error);
   }
   const std::string preview = entry_.get_text();
   if (!trim_copy(preview).empty()) {
@@ -848,6 +891,7 @@ void MainWindow::on_calc_done() {
       dst.analyzed = src.analyzed;
       dst.input_base = src.input_base;
       dst.programmer = src.programmer;
+      dst.rpn = src.rpn;
     }
     tape().env = result.lines.empty() ? Environment{} : tape().environment_before(static_cast<int>(tape().lines.size()));
     if (result.have_preview && result.preview.value.ok()) preview_ = result.preview.value;
@@ -884,6 +928,10 @@ void MainWindow::on_calc_done() {
 }
 
 void MainWindow::refresh_preview() {
+  if (in_rpn()) {
+    refresh_rpn();
+    return;
+  }
   const Options opt = current_options();
   const std::string text = entry_.get_text();
   const bool heavy = text.find('!') != std::string::npos || text.size() > 300;
@@ -994,7 +1042,10 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
 }
 
 void MainWindow::refresh_status() {
-  const char* face = settings_.faceplate == 0 ? "Basic" : settings_.faceplate == 1 ? "Scientific" : "Programmer";
+  const char* face = settings_.faceplate == 0 ? "Basic"
+                     : settings_.faceplate == 1 ? "Scientific"
+                     : settings_.faceplate == 2 ? "Programmer"
+                                                : "RPN";
   std::string text = std::string(face) + "    ";
   if (settings_.faceplate == 2) {
     if (settings_.prog_base == 16) text += "Hex";
@@ -1022,7 +1073,7 @@ void MainWindow::refresh_status() {
   }
   status_.set_text(text);
   status_.set_tooltip_text(text);
-  lcd_.set_flags(memory_set_, busy_ || calc_pending_, settings_.show_tape);
+  lcd_.set_flags(in_rpn() ? rpn_.memory_set() : memory_set_, busy_ || calc_pending_, settings_.show_tape);
 }
 
 void MainWindow::set_status(const Glib::ustring& text) {
@@ -1050,7 +1101,217 @@ void MainWindow::ensure_pad(int face) {
     connect(*prog_pad_);
     prog_pad_->set_input_base(settings_.prog_base);
     prog_pad_->show_all();
+  } else if (face == 3 && !rpn_pad_) {
+    rpn_pad_ = std::make_unique<Keypad>(Keypad::Face::Rpn);
+    stack_.add(*rpn_pad_, "rpn");
+    connect(*rpn_pad_);
+    rpn_pad_->show_all();
   }
+}
+
+void MainWindow::apply_rpn_settings() {
+  rpn_.set_options(current_options());
+  rpn_.set_stack_mode(settings_.rpn_unlimited ? StackMode::Unlimited : StackMode::Classic4);
+  DisplayFormat fmt = DisplayFormat::Normal;
+  if (settings_.rpn_format == 1) fmt = DisplayFormat::Fix;
+  else if (settings_.rpn_format == 2) fmt = DisplayFormat::Sci;
+  else if (settings_.rpn_format == 3) fmt = DisplayFormat::Eng;
+  rpn_.set_format(fmt, settings_.rpn_places);
+}
+
+void MainWindow::refresh_rpn() {
+  apply_rpn_settings();
+  const auto rows = rpn_.display_rows();
+  const bool classic = !settings_.rpn_unlimited;
+  lcd_.set_rpn(true);
+  lcd_.show_rpn(rows[0], rows[1], rows[2], rows[3], classic, rpn_.has_error(),
+                settings_.degrees ? "DEG" : "RAD", true);
+  Glib::ustring fmt;
+  if (settings_.rpn_format == 1) fmt = "FIX";
+  else if (settings_.rpn_format == 2) fmt = "SCI";
+  else if (settings_.rpn_format == 3) fmt = "ENG";
+  lcd_.set_rpn_flags(rpn_.has_lastx(), fmt, rpn_.depth());
+  lcd_.set_flags(rpn_.memory_set(), busy_ || calc_pending_, settings_.show_tape);
+  refresh_status();
+}
+
+void MainWindow::log_rpn(const std::string& text) {
+  if (rpn_.has_error()) tape().add_rpn_line(text, rpn_.x(), rpn_.error_text());
+  else tape().add_rpn_line(text, rpn_.x());
+  tape_view_.refresh();
+  save_tape();
+  tape_view_.scroll_to_bottom();
+}
+
+void MainWindow::rpn_command(const std::string& action) {
+  apply_rpn_settings();
+  std::string logged;
+  if (action.size() == 5 && action.compare(0, 4, "rpn-") == 0 && action[4] >= '0' && action[4] <= '9') {
+    rpn_.digit(action[4]);
+    refresh_rpn();
+    keep_entry_caret();
+    return;
+  }
+  if (action == "rpn-dot") rpn_.decimal();
+  else if (action == "rpn-eex") rpn_.eex();
+  else if (action == "rpn-chs") rpn_.chs();
+  else if (action == "rpn-enter") {
+    const std::string shown = rpn_.entering() && !rpn_.entry().empty() ? rpn_.entry() : rpn_.tape_x();
+    rpn_.enter();
+    logged = shown + " ENTER";
+  } else if (action == "rpn-bs") rpn_.backspace();
+  else if (action == "rpn-clx" || action == "clear") {
+    rpn_.clx();
+    logged = "CLx";
+  } else if (action == "rpn-drop") {
+    rpn_.drop();
+    logged = "DROP";
+  } else if (action == "rpn-clst") {
+    rpn_.clst();
+    logged = "CLST";
+  } else if (action == "rpn-swap") {
+    rpn_.swap_xy();
+    logged = "x<>y";
+  } else if (action == "rpn-rdn") {
+    rpn_.roll_down();
+    logged = "Rdn";
+  } else if (action == "rpn-rup") {
+    rpn_.roll_up();
+    logged = "Rup";
+  } else if (action == "rpn-lastx") {
+    rpn_.recall_lastx();
+    logged = "LASTx";
+  } else if (action == "rpn-sto") {
+    rpn_.store();
+    logged = "STO";
+  } else if (action == "rpn-rcl") {
+    rpn_.recall();
+    logged = "RCL";
+  } else if (action == "rpn-add") {
+    rpn_.binary('+');
+    logged = "+";
+  } else if (action == "rpn-sub") {
+    rpn_.binary('-');
+    logged = "-";
+  } else if (action == "rpn-mul") {
+    rpn_.binary('*');
+    logged = "*";
+  } else if (action == "rpn-div") {
+    rpn_.binary('/');
+    logged = "/";
+  } else if (action == "rpn-pow") {
+    rpn_.binary('^');
+    logged = "y^x";
+  } else if (action == "rpn-sin") {
+    rpn_.unary("sin");
+    logged = "sin";
+  } else if (action == "rpn-cos") {
+    rpn_.unary("cos");
+    logged = "cos";
+  } else if (action == "rpn-tan") {
+    rpn_.unary("tan");
+    logged = "tan";
+  } else if (action == "rpn-asin") {
+    rpn_.unary("asin");
+    logged = "asin";
+  } else if (action == "rpn-acos") {
+    rpn_.unary("acos");
+    logged = "acos";
+  } else if (action == "rpn-atan") {
+    rpn_.unary("atan");
+    logged = "atan";
+  } else if (action == "rpn-ln") {
+    rpn_.unary("ln");
+    logged = "ln";
+  } else if (action == "rpn-log") {
+    rpn_.unary("log");
+    logged = "log";
+  } else if (action == "rpn-exp") {
+    rpn_.unary("exp");
+    logged = "e^x";
+  } else if (action == "rpn-pow10") {
+    rpn_.unary("pow10");
+    logged = "10^x";
+  } else if (action == "rpn-sqrt") {
+    rpn_.unary("sqrt");
+    logged = "sqrt";
+  } else if (action == "rpn-sq") {
+    rpn_.unary("sq");
+    logged = "x^2";
+  } else if (action == "rpn-inv") {
+    rpn_.unary("inv");
+    logged = "1/x";
+  } else if (action == "rpn-fact") {
+    rpn_.unary("fact");
+    logged = "x!";
+  } else if (action == "rpn-pi") {
+    rpn_.push_pi();
+    logged = "pi";
+  } else if (action == "rpn-e") {
+    rpn_.push_e();
+    logged = "e";
+  } else if (action == "rpn-pct") {
+    rpn_.percent();
+    logged = "%";
+  } else if (action == "backspace") {
+    rpn_.backspace();
+  }
+  if (!logged.empty()) log_rpn(logged);
+  refresh_rpn();
+  keep_entry_caret();
+}
+
+void MainWindow::set_rpn_unlimited(bool on) {
+  if (!in_rpn() && settings_.rpn_unlimited == on) {
+    settings_.rpn_unlimited = on;
+    settings_.save();
+    return;
+  }
+  settings_.rpn_unlimited = on;
+  apply_rpn_settings();
+  settings_.save();
+  sync_mode_menu();
+  if (in_rpn()) refresh_rpn();
+}
+
+void MainWindow::set_rpn_format(int format) {
+  if (format < 0 || format > 3) format = 0;
+  settings_.rpn_format = format;
+  apply_rpn_settings();
+  settings_.save();
+  sync_mode_menu();
+  if (in_rpn()) refresh_rpn();
+}
+
+bool MainWindow::handle_rpn_key(GdkEventKey* event) {
+  if (!event || !in_rpn()) return false;
+  const guint k = event->keyval;
+  if (event->state & GDK_CONTROL_MASK) return false;
+  if (k >= GDK_KEY_0 && k <= GDK_KEY_9) {
+    rpn_command(std::string("rpn-") + static_cast<char>('0' + (k - GDK_KEY_0)));
+    if (rpn_pad_) rpn_pad_->flash_key(k);
+    return true;
+  }
+  if (k >= GDK_KEY_KP_0 && k <= GDK_KEY_KP_9) {
+    rpn_command(std::string("rpn-") + static_cast<char>('0' + (k - GDK_KEY_KP_0)));
+    if (rpn_pad_) rpn_pad_->flash_key(k);
+    return true;
+  }
+  const char* action = nullptr;
+  if (k == GDK_KEY_period || k == GDK_KEY_KP_Decimal) action = "rpn-dot";
+  else if (k == GDK_KEY_e || k == GDK_KEY_E) action = "rpn-eex";
+  else if (k == GDK_KEY_Return || k == GDK_KEY_KP_Enter) action = "rpn-enter";
+  else if (k == GDK_KEY_plus || k == GDK_KEY_KP_Add) action = "rpn-add";
+  else if (k == GDK_KEY_minus || k == GDK_KEY_KP_Subtract) action = "rpn-sub";
+  else if (k == GDK_KEY_asterisk || k == GDK_KEY_KP_Multiply) action = "rpn-mul";
+  else if (k == GDK_KEY_slash || k == GDK_KEY_KP_Divide) action = "rpn-div";
+  else if (k == GDK_KEY_asciicircum) action = "rpn-pow";
+  else if (k == GDK_KEY_BackSpace) action = "rpn-bs";
+  else if (k == GDK_KEY_Escape) action = "rpn-clx";
+  if (!action) return false;
+  rpn_command(action);
+  if (rpn_pad_) rpn_pad_->flash_key(k);
+  return true;
 }
 
 void MainWindow::ensure_programmer() {
@@ -1216,6 +1477,7 @@ int MainWindow::tape_span() const {
   int pos = settings_.paned_basic;
   if (settings_.faceplate == 1) pos = settings_.paned_sci;
   else if (settings_.faceplate == 2) pos = settings_.paned_prog;
+  else if (settings_.faceplate == 3) pos = settings_.paned_rpn;
   if (settings_.show_tape && paned_.get_parent() == &root_) {
     int width = get_allocated_width();
     if (width < 400) width = settings_.width;
@@ -1353,6 +1615,7 @@ void MainWindow::fit_paned() {
   int tape_w = settings_.paned_basic;
   if (settings_.faceplate == 1) tape_w = settings_.paned_sci;
   else if (settings_.faceplate == 2) tape_w = settings_.paned_prog;
+  else if (settings_.faceplate == 3) tape_w = settings_.paned_rpn;
   const int min_tape = 240;
   const int min_calc = settings_.faceplate == 2 ? 500 : 400;
   if (tape_w < min_tape) tape_w = min_tape;
@@ -1443,6 +1706,7 @@ bool MainWindow::check_layout(std::string& why) {
       {2, 64, false, "programmer"},
       {2, 64, true, "programmer-bits"},
       {2, 8, true, "programmer-byte"},
+      {3, 64, false, "rpn"},
   };
   set_show_tape(true);
   settings_.width = 800;
@@ -2362,6 +2626,12 @@ void MainWindow::sync_mode_menu() {
   if (mi_basic_) mi_basic_->set_active(settings_.faceplate == 0);
   if (mi_sci_) mi_sci_->set_active(settings_.faceplate == 1);
   if (mi_prog_) mi_prog_->set_active(settings_.faceplate == 2);
+  if (mi_rpn_) mi_rpn_->set_active(settings_.faceplate == 3);
+  if (mi_rpn_unl_) mi_rpn_unl_->set_active(settings_.rpn_unlimited);
+  if (mi_rpn_norm_) mi_rpn_norm_->set_active(settings_.rpn_format == 0);
+  if (mi_rpn_fix_) mi_rpn_fix_->set_active(settings_.rpn_format == 1);
+  if (mi_rpn_sci_) mi_rpn_sci_->set_active(settings_.rpn_format == 2);
+  if (mi_rpn_eng_) mi_rpn_eng_->set_active(settings_.rpn_format == 3);
   if (mi_hex_) mi_hex_->set_active(settings_.prog_base == 16);
   if (mi_dec_) mi_dec_->set_active(settings_.prog_base == 10);
   if (mi_oct_) mi_oct_->set_active(settings_.prog_base == 8);
@@ -2395,6 +2665,20 @@ void MainWindow::sync_mode_menu() {
   reveal(mi_word_);
   reveal(mi_dword_);
   reveal(mi_qword_);
+  const bool rpn = settings_.faceplate == 3;
+  auto reveal_rpn = [rpn](Gtk::Widget* widget) {
+    if (!widget) return;
+    widget->set_no_show_all(!rpn);
+    widget->set_sensitive(rpn);
+    if (rpn) widget->show();
+    else widget->hide();
+  };
+  reveal_rpn(mode_rpn_sep_);
+  reveal_rpn(mi_rpn_unl_);
+  reveal_rpn(mi_rpn_norm_);
+  reveal_rpn(mi_rpn_fix_);
+  reveal_rpn(mi_rpn_sci_);
+  reveal_rpn(mi_rpn_eng_);
   if (mi_float_) mi_float_->set_sensitive(prog);
   if (mi_ascii_) mi_ascii_->set_sensitive(prog);
   if (mi_fields_) mi_fields_->set_sensitive(prog);
@@ -2410,6 +2694,7 @@ void MainWindow::apply_theme() {
   if (basic_pad_) basic_pad_->restyle();
   if (sci_pad_) sci_pad_->restyle();
   if (prog_pad_) prog_pad_->restyle();
+  if (rpn_pad_) rpn_pad_->restyle();
   if (prog_) prog_->queue_draw();
   queue_draw();
 }
@@ -2427,14 +2712,27 @@ void MainWindow::set_theme_choice(int theme) {
 }
 
 void MainWindow::set_face(int face) {
-  if (face < 0 || face > 2) face = 0;
+  if (face < 0 || face > 3) face = 0;
   ensure_pad(face);
   if (face == 2) ensure_programmer();
   settings_.faceplate = face;
   sync_mode_menu();
   sync_min_size();
   fit_paned();
-  stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : "prog");
+  stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : face == 2 ? "prog" : "rpn");
+  lcd_.set_rpn(face == 3);
+  if (face == 3) {
+    entry_.hide();
+    refresh_rpn();
+  } else {
+    entry_.set_no_show_all(false);
+    entry_.show();
+    entry_.grab_focus();
+  }
+  if (face == 3) {
+    set_can_focus(true);
+    grab_focus();
+  }
   if (face == 2 && prog_) {
     prog_->show_all();
     prog_->set_show_bits(settings_.show_bits);
@@ -2518,6 +2816,7 @@ void MainWindow::continue_typed_ans() {
 }
 
 bool MainWindow::on_key_press_event(GdkEventKey* event) {
+  if (in_rpn() && handle_rpn_key(event)) return true;
   // Printable keys are delivered to the window, and GtkEntry's input method
   // can swallow the entry key-press. Catch operator continuation here so a
   // keyboard + after equals matches the on-screen key.
@@ -2608,6 +2907,10 @@ void MainWindow::apply_power_key(const std::string& suffix) {
 }
 
 void MainWindow::on_action(const Glib::ustring& action) {
+  if (in_rpn()) {
+    rpn_command(action.raw());
+    return;
+  }
   if (action == "equals") {
     commit_entry();
   } else if (action == "clear") {
@@ -3102,6 +3405,11 @@ void MainWindow::redo_tape() {
 }
 
 void MainWindow::copy_result_or_selection() {
+  if (in_rpn()) {
+    Gtk::Clipboard::get()->set_text(rpn_.x().edit_text(settings_.fraction, settings_.digits));
+    set_status("Copied X");
+    return;
+  }
   int start = 0;
   int end = 0;
   if (entry_.get_selection_bounds(start, end)) {
@@ -3296,6 +3604,15 @@ void MainWindow::paste_clipboard() {
 }
 
 bool MainWindow::handle_paste() {
+  if (in_rpn()) {
+    Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
+    if (clip.empty()) return false;
+    const SmartPaste parsed = interpret_paste(clip);
+    rpn_.paste_number(parsed.single ? parsed.text : clip.raw());
+    log_rpn("paste");
+    refresh_rpn();
+    return true;
+  }
   Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
   if (clip.empty()) return false;
   while (!clip.empty() && (clip[clip.size() - 1] == '\n' || clip[clip.size() - 1] == '\r')) {
@@ -3368,7 +3685,7 @@ void MainWindow::show_whats_new() {
       "Editing a line recalculates only the lines that depend on it.\n"
       "Tapes are notebooks: headings (#), comments (//), sum above, total, and average above.\n"
       "File > New Tape opens another tape. File > Tapes switches among them.\n"
-      "Choose Basic, Scientific, or Programmer from the Mode menu.\n"
+      "Choose Basic, Scientific, Programmer, or RPN from the Mode menu.\n"
       "Hex, word size, and the tool windows appear only in Programmer mode.\n"
       "View sets fractions, degrees, the paper tape, and the hardware faceplate.\n"
       "A fresh launch uses Classic Dark and hides the tape.\n"
@@ -3413,6 +3730,9 @@ void MainWindow::show_shortcuts() {
       {"Ctrl+1", "Basic"},
       {"Ctrl+2", "Scientific"},
       {"Ctrl+3", "Programmer"},
+      {"Ctrl+4", "RPN"},
+      {"Enter", "RPN: ENTER (lift the stack)"},
+      {"Esc", "RPN: CLx"},
       {"F5", "Hexadecimal input"},
       {"F6", "Decimal input"},
       {"F7", "Octal input"},

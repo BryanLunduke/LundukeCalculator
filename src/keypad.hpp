@@ -16,7 +16,7 @@ namespace lc {
 
 class Keypad : public Gtk::Grid {
  public:
-  enum class Face { Basic, Scientific, Programmer };
+  enum class Face { Basic, Scientific, Programmer, Rpn };
 
   explicit Keypad(Face face);
   ~Keypad() override;

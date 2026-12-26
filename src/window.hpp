@@ -9,6 +9,7 @@
 #include "lcd.hpp"
 #include "pagelayout.hpp"
 #include "progface.hpp"
+#include "rpn.hpp"
 #include "settings.hpp"
 #include "tape.hpp"
 #include "tapeview.hpp"
@@ -101,6 +102,14 @@ class MainWindow : public Gtk::Window {
   Tape& tape() { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
   const Tape& tape() const { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
   void ensure_pad(int face);
+  bool in_rpn() const { return settings_.faceplate == 3; }
+  void apply_rpn_settings();
+  void refresh_rpn();
+  void log_rpn(const std::string& text);
+  bool handle_rpn_key(GdkEventKey* event);
+  void rpn_command(const std::string& action);
+  void set_rpn_unlimited(bool on);
+  void set_rpn_format(int format);
   void ensure_programmer();
   bool handle_paste();
   void paste_clipboard();
@@ -201,6 +210,8 @@ class MainWindow : public Gtk::Window {
   std::unique_ptr<Keypad> basic_pad_;
   std::unique_ptr<Keypad> sci_pad_;
   std::unique_ptr<Keypad> prog_pad_;
+  std::unique_ptr<Keypad> rpn_pad_;
+  RpnEngine rpn_;
   std::unique_ptr<FloatWindow> float_win_;
   std::unique_ptr<AsciiWindow> ascii_win_;
   std::unique_ptr<FieldWindow> field_win_;
@@ -211,6 +222,13 @@ class MainWindow : public Gtk::Window {
   Gtk::RadioMenuItem* mi_basic_ = nullptr;
   Gtk::RadioMenuItem* mi_sci_ = nullptr;
   Gtk::RadioMenuItem* mi_prog_ = nullptr;
+  Gtk::RadioMenuItem* mi_rpn_ = nullptr;
+  Gtk::CheckMenuItem* mi_rpn_unl_ = nullptr;
+  Gtk::RadioMenuItem* mi_rpn_norm_ = nullptr;
+  Gtk::RadioMenuItem* mi_rpn_fix_ = nullptr;
+  Gtk::RadioMenuItem* mi_rpn_sci_ = nullptr;
+  Gtk::RadioMenuItem* mi_rpn_eng_ = nullptr;
+  Gtk::SeparatorMenuItem* mode_rpn_sep_ = nullptr;
   Gtk::RadioMenuItem* mi_hex_ = nullptr;
   Gtk::RadioMenuItem* mi_dec_ = nullptr;
   Gtk::RadioMenuItem* mi_oct_ = nullptr;

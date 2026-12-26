@@ -191,8 +191,8 @@ void set_theme(ChassisTheme theme) { g_theme = theme_from_int(static_cast<int>(t
 ChassisTheme current_theme() { return g_theme; }
 
 KeyRole role_for_label(const Glib::ustring& label) {
-  if (label == "CE" || label == "BS") return KeyRole::Clear;
-  if (label == "=") return KeyRole::Equals;
+  if (label == "CE" || label == "BS" || label == "CLx" || label == "CLST") return KeyRole::Clear;
+  if (label == "=" || label == "ENTER") return KeyRole::Equals;
   // The decimal point belongs with the number pad. Scientific "e" is a
   // constant, like pi, and must not pick up the hex-digit number style.
   if (label == ".") return KeyRole::Number;

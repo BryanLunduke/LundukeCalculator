@@ -38,6 +38,8 @@ expect_ok() {
 
 expect_fail "unknown flag" --bogus
 expect_fail "bare export-pdf" --export-pdf
+expect_fail "bare mode" --mode
+expect_fail "bad mode" --mode algebraic
 expect_ok "help" --help
 expect_ok "version" --version
 echo "cli args ok"

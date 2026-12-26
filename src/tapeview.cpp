@@ -376,6 +376,10 @@ void TapeView::layout_rows(int width) {
     std::string shown;
     if (!line.error.empty()) shown = line.error;
     else if (line.kind == LineKind::Comment) shown.clear();
+    else if (line.kind == LineKind::Rpn && line.result.ok()) {
+      shown = line.result.format(fraction, digits);
+      if (grouping) shown = group_digits(shown);
+    }
     else if (line.result.ok()) {
       // The paper keeps the exact value. Programmer base and word size are
       // applied on the LCD and the base rows, not by rewriting the tape.
