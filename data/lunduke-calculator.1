@@ -6,6 +6,7 @@ lunduke-calculator \- exact desktop calculator with a paper tape
 [\fB\-\-version\fR]
 [\fB\-\-help\fR]
 [\fB\-\-export-pdf\fR \fIFILE\fR]
+[\fB\-\-mode\fR \fIBASIC|SCIENTIFIC|PROGRAMMER|RPN\fR]
 [\fITAPE\fR]
 .SH DESCRIPTION
 .B lunduke-calculator
@@ -16,14 +17,16 @@ onto a paper tape. Editing a line recalculates that line and the lines that
 depend on it. Long calculations run off the main thread and can be cancelled
 with Esc or Edit > Stop.
 .PP
-The same tape is shared by the Basic, Scientific, and Programmer faceplates,
-chosen from the Mode menu. In Basic and Scientific that menu is only the
-three faceplates. Programmer mode also offers the input base, the word size,
-and the Tools windows. View sets fractions, degrees, the paper tape, and the hardware faceplate:
+The same tape is shared by the Basic, Scientific, Programmer, and RPN
+faceplates, chosen from the Mode menu. In Basic and Scientific that menu
+is those modes. Programmer mode also offers the input base, the word size,
+and the Tools windows. RPN mode is a four-line stack calculator with
+HP-style ENTER, LASTx, and optional unlimited stack, FIX, SCI, or ENG
+display. View sets fractions, degrees, the paper tape, and the hardware faceplate:
 Classic Dark, Braun Light, or Backlit Amber. A fresh launch uses Classic
 Dark and hides the tape until View > Paper Tape. The calculator starts
 in Basic, and later launches restore the last mode and faceplate. Extra
-tapes stay under File > Tapes.
+tapes stay under File > Tapes. --mode selects the faceplate for this launch.
 Programmer mode adds an IEEE-754 bit inspector, an ASCII table, and named
 bit fields. Units, dates, times, percentages, and a handful of everyday
 phrases are parsed locally. Nothing in the program uses the network.
@@ -69,16 +72,22 @@ Copy the result or the selection.
 Paste. Currency amounts are rewritten, and a trailing newline is dropped.
 .TP
 .B Ctrl+Z
-Undo.
+Undo. In RPN this undoes the stack.
 .TP
 .B Ctrl+Shift+Z ", " Ctrl+Y
-Redo.
+Redo. In RPN this redoes the stack.
 .TP
 .B Ctrl+T
 Show or hide the paper tape.
 .TP
-.B Ctrl+1 ", " Ctrl+2 ", " Ctrl+3
-Basic, Scientific, or Programmer.
+.B Ctrl+1 ", " Ctrl+2 ", " Ctrl+3 ", " Ctrl+4
+Basic, Scientific, Programmer, or RPN.
+.TP
+.B Enter
+In RPN, ENTER lifts the stack. Elsewhere, write the entry onto the tape.
+.TP
+.B Esc
+In RPN, CLx. Elsewhere, stop a long calculation, cancel an edit, or clear the entry.
 .TP
 .B F5 ", " F6 ", " F7 ", " F8
 Hexadecimal, decimal, octal, or binary input in Programmer mode.
@@ -88,12 +97,6 @@ BYTE, WORD, DWORD, or QWORD.
 .TP
 .B Ctrl+Shift+F ", " Ctrl+Shift+A ", " Ctrl+Shift+E
 Float Inspector, Character Table, or Bitfield Editor.
-.TP
-.B Enter
-Write the entry onto the tape.
-.TP
-.B Esc
-Stop a long calculation, cancel an edit, or clear the entry.
 .TP
 .B Tab
 Accept a suggestion while editing a line.

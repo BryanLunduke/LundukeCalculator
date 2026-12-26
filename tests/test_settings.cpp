@@ -48,6 +48,8 @@ int main() {
     fresh.load();
     expect(!fresh.show_tape, "missing settings file hides the paper tape");
     expect(fresh.faceplate == 0, "fresh launch is Basic");
+    expect(!fresh.rpn_unlimited, "fresh launch uses the classic 4-level RPN stack");
+    expect(fresh.rpn_format == 0, "fresh launch uses Normal RPN display");
     expect(fresh.theme == 0, "fresh launch is Classic Dark");
     expect(fresh.width == 480 && fresh.height == 600, "fresh window hugs the face");
   }
@@ -74,6 +76,15 @@ int main() {
     expect(partial.faceplate == 1, "faceplate loads");
     expect(!partial.show_tape, "a file with no tape key hides the paper tape");
     expect(partial.theme == 0, "a file with no theme key stays Classic Dark");
+  }
+  write_ini("[general]\nfaceplate=3\nrpn_unlimited=true\nrpn_format=3\nrpn_places=2\n");
+  {
+    lc::Settings rpn;
+    rpn.load();
+    expect(rpn.faceplate == 3, "saved RPN mode reloads");
+    expect(rpn.rpn_unlimited, "saved unlimited stack reloads");
+    expect(rpn.rpn_format == 3, "saved ENG format reloads");
+    expect(rpn.rpn_places == 2, "saved RPN places reload");
   }
   write_ini("[general]\ntheme=1\n");
   {

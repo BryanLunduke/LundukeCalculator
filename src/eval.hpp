@@ -62,6 +62,10 @@ Value sub_values(const Value& a, const Value& b, const Options& opt);
 Value mul_values(const Value& a, const Value& b, const Options& opt);
 Value div_values(const Value& a, const Value& b, const Options& opt);
 Value pow_values(const Value& a, const Value& b, const Options& opt);
+// Named functions used by the algebraic evaluator and by RPN (sin, ln, fact, …).
+Value call_named(const std::string& name, const std::vector<Value>& args, const Options& opt);
+Value constant_pi(const Options& opt);
+Value constant_e(const Options& opt);
 
 WordView word_view(const Value& value, int bits, bool signed_mode);
 std::string format_programmer(const Value& value, int base, int bits, bool signed_mode, bool group);

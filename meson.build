@@ -37,6 +37,7 @@ engine_src = files(
   'src/floatbits.cpp',
   'src/eval.cpp',
   'src/tape.cpp',
+  'src/rpn.cpp',
 )
 
 engine = static_library(
@@ -56,6 +57,15 @@ test_engine = executable(
 )
 
 test('engine', test_engine, timeout: 180)
+
+test_rpn = executable(
+  'test_rpn',
+  'tests/test_rpn.cpp',
+  include_directories: inc,
+  link_with: engine,
+  dependencies: [gmpxx, mpfr, thread_dep],
+)
+test('rpn', test_rpn, timeout: 60)
 
 glibmm = dependency('glibmm-2.4')
 test_settings = executable(

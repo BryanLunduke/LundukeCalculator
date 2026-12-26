@@ -136,11 +136,23 @@ void Tape::add_line(const std::string& input) {
   lines.push_back(std::move(line));
 }
 
+void Tape::add_rpn_line(const std::string& input, const Value& result, const std::string& error) {
+  TapeLine line;
+  line.input = input;
+  line.result = result;
+  line.error = error;
+  line.rpn = true;
+  line.kind = LineKind::Rpn;
+  line.analyzed = true;
+  lines.push_back(std::move(line));
+}
+
 void Tape::set_line(int index, const std::string& input) {
   if (index < 0 || index >= static_cast<int>(lines.size())) return;
   TapeLine& line = lines[static_cast<std::size_t>(index)];
   line.input = input;
   line.analyzed = false;
+  line.rpn = false;
 }
 
 void Tape::remove_line(int index) {
@@ -150,6 +162,45 @@ void Tape::remove_line(int index) {
 
 void Tape::analyze_line(int index, const Options& opt) {
   TapeLine& line = lines[static_cast<std::size_t>(index)];
+  if (line.rpn) {
+    line.kind = LineKind::Rpn;
+    line.defined.clear();
+    line.refs.clear();
+    line.uses_ans = false;
+    line.uses_section = false;
+    line.in_cycle = false;
+    line.analyzed = true;
+    return;
+  }
+  const std::string trimmed = trim_copy(line.input);
+  if (trimmed.compare(0, 6, "// rpn") == 0) {
+    line.rpn = true;
+    line.kind = LineKind::Rpn;
+    line.defined.clear();
+    line.refs.clear();
+    line.uses_ans = false;
+    line.uses_section = false;
+    line.in_cycle = false;
+    line.analyzed = true;
+    const auto eq = trimmed.rfind("  =  ");
+    if (eq != std::string::npos) {
+      const std::string rhs = trim_copy(trimmed.substr(eq + 5));
+      Engine engine;
+      Environment env;
+      EvalOutput out = engine.evaluate(rhs, env, opt);
+      if (out.value.ok()) {
+        line.result = out.value;
+        line.error.clear();
+      } else if (!rhs.empty()) {
+        line.error = rhs;
+        line.result = Value::error(rhs);
+      }
+      line.input = trim_copy(trimmed.substr(6, eq - 6));
+    } else {
+      line.input = trim_copy(trimmed.substr(6));
+    }
+    return;
+  }
   const Prepared prep = prepare_line(line.input);
   line.kind = prep.kind;
   line.defined.clear();
@@ -180,6 +231,11 @@ void Tape::rebuild_graph() {
     line.in_cycle = false;
     if (line.kind == LineKind::Heading || line.kind == LineKind::Blank) {
       section.clear();
+      continue;
+    }
+    if (line.kind == LineKind::Rpn) {
+      prev = i;
+      section.push_back(i);
       continue;
     }
     if (line.kind != LineKind::Expr) continue;
@@ -263,6 +319,15 @@ void Tape::eval_dirty(const Engine& engine, const Options& opt, const std::vecto
       line.error.clear();
       line.result = Value();
       line.suggestion.clear();
+      continue;
+    }
+    if (line.kind == LineKind::Rpn) {
+      line.suggestion.clear();
+      if (line.error.empty() && line.result.ok()) {
+        env.ans = line.result;
+        env.has_ans = true;
+        if (!line.uses_section) section.push_back(line.result);
+      }
       continue;
     }
     if (line.in_cycle) {
@@ -368,7 +433,7 @@ Environment Tape::environment_before(int index) const {
       section.clear();
       continue;
     }
-    if (line.kind != LineKind::Expr || line.in_cycle) continue;
+    if ((line.kind != LineKind::Expr && line.kind != LineKind::Rpn) || line.in_cycle) continue;
     if (!line.error.empty() || !line.result.ok()) continue;
     if (!line.defined.empty()) out.vars[line.defined] = line.result;
     out.ans = line.result;
@@ -392,7 +457,14 @@ std::string Tape::serialize() const {
       if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
       os << "#lc-mode " << base << " " << (line.programmer ? 1 : 0) << "\n";
     }
-    os << sanitize_utf8(line.input) << "\n";
+    if (line.rpn || line.kind == LineKind::Rpn) {
+      os << "// rpn " << sanitize_utf8(line.input);
+      if (!line.error.empty()) os << "  =  " << sanitize_utf8(line.error);
+      else if (line.result.ok()) os << "  =  " << sanitize_utf8(line.result.edit_text(false, 20));
+      os << "\n";
+    } else {
+      os << sanitize_utf8(line.input) << "\n";
+    }
   }
   return os.str();
 }

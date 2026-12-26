@@ -92,7 +92,11 @@ void Settings::load() {
   digits = clamp_int(geti("digits", digits), 1, 100000);
   fraction = getb("fraction", fraction);
   degrees = getb("degrees", degrees);
-  faceplate = clamp_int(geti("faceplate", faceplate), 0, 2);
+  faceplate = clamp_int(geti("faceplate", faceplate), 0, 3);
+  rpn_unlimited = getb("rpn_unlimited", rpn_unlimited);
+  rpn_format = clamp_int(geti("rpn_format", rpn_format), 0, 3);
+  rpn_places = clamp_int(geti("rpn_places", rpn_places), 0, 16);
+  paned_rpn = clamp_int(geti("paned_rpn", paned_rpn), 240, 2000);
   theme = geti("theme", 0);
   if (theme != 1 && theme != 2) theme = 0;
   width = clamp_int(geti("width", width), 420, 4000);
@@ -135,6 +139,10 @@ void Settings::save() const {
   file.set_boolean("general", "fraction", fraction);
   file.set_boolean("general", "degrees", degrees);
   file.set_integer("general", "faceplate", faceplate);
+  file.set_boolean("general", "rpn_unlimited", rpn_unlimited);
+  file.set_integer("general", "rpn_format", rpn_format);
+  file.set_integer("general", "rpn_places", rpn_places);
+  file.set_integer("general", "paned_rpn", paned_rpn);
   file.set_integer("general", "theme", theme == 1 || theme == 2 ? theme : 0);
   file.set_integer("general", "width", width);
   file.set_integer("general", "height", height);

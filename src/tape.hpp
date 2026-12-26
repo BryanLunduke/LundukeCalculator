@@ -10,7 +10,7 @@
 
 namespace lc {
 
-enum class LineKind { Expr, Heading, Comment, Blank };
+enum class LineKind { Expr, Heading, Comment, Blank, Rpn };
 
 struct TapeLine {
   std::string input;
@@ -30,6 +30,8 @@ struct TapeLine {
   bool uses_section = false;
   bool in_cycle = false;
   bool analyzed = false;
+  // Logged by RPN mode. Recalculate leaves the stored result alone.
+  bool rpn = false;
 };
 
 class Tape {
@@ -41,6 +43,7 @@ class Tape {
 
   void clear();
   void add_line(const std::string& input);
+  void add_rpn_line(const std::string& input, const Value& result, const std::string& error = "");
   void set_line(int index, const std::string& input);
   void remove_line(int index);
   void recalculate(const Engine& engine, const Options& opt);
