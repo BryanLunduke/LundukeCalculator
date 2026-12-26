@@ -361,15 +361,31 @@ Value RpnEngine::parse_entry() const {
   Environment env;
   EvalOutput out = engine.evaluate(text, env, opt_);
   if (out.value.ok()) return out.value;
-  return zero();
+  if (out.incomplete) return zero();
+  return Value::error(out.value.error().empty() ? "Can't evaluate that" : out.value.error());
 }
 
-void RpnEngine::finish_entry() {
-  if (!entering_) return;
-  set_x(parse_entry());
+void RpnEngine::apply_parsed_entry() {
+  const Value parsed = parse_entry();
+  // Keep the last good X while the user is still typing. A finished entry
+  // reports the error in finish_entry instead of committing 0.
+  if (parsed.ok()) set_x(parsed);
+}
+
+bool RpnEngine::finish_entry() {
+  if (!entering_) return !error_;
+  const Value parsed = parse_entry();
   entering_ = false;
   entry_.clear();
   lift_ = true;
+  if (!parsed.ok()) {
+    error_ = true;
+    error_text_ = parsed.error().empty() ? "Can't evaluate that" : parsed.error();
+    return false;
+  }
+  set_x(parsed);
+  used_ = true;
+  return true;
 }
 
 bool RpnEngine::in_exponent() const {
@@ -397,7 +413,7 @@ void RpnEngine::digit(char d) {
   if (entry_ == "0") entry_.clear();
   if (entry_ == "-0") entry_ = "-";
   entry_.push_back(d);
-  set_x(parse_entry());
+  apply_parsed_entry();
   used_ = true;
 }
 
@@ -413,7 +429,8 @@ void RpnEngine::decimal() {
   if (entry_.find('.') != std::string::npos) return;
   if (entry_.empty() || entry_ == "-") entry_ += "0";
   entry_.push_back('.');
-  set_x(parse_entry());
+  apply_parsed_entry();
+  used_ = true;
 }
 
 void RpnEngine::eex() {
@@ -432,7 +449,7 @@ void RpnEngine::eex() {
   if (in_exponent()) return;
   if (entry_.empty() || entry_ == "-") entry_ = (entry_ == "-" ? "-1" : "1");
   entry_.push_back('e');
-  set_x(parse_entry());
+  apply_parsed_entry();
   used_ = true;
 }
 
@@ -455,11 +472,12 @@ void RpnEngine::chs() {
     } else {
       entry_.insert(entry_.begin(), '-');
     }
-    set_x(parse_entry());
+    apply_parsed_entry();
+    used_ = true;
     return;
   }
   push_undo();
-  finish_entry();
+  if (!finish_entry()) return;
   Value v = x();
   if (v.is_rational()) set_x(Value::rational(-v.q()));
   else if (v.is_real()) {
@@ -468,12 +486,13 @@ void RpnEngine::chs() {
     set_x(Value::real(std::move(buf)));
   }
   lift_ = true;
+  used_ = true;
 }
 
 void RpnEngine::enter() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   used_ = true;
   lift_stack();
   lift_ = false;
@@ -496,7 +515,7 @@ void RpnEngine::backspace() {
       lift_ = false;
       return;
     }
-    set_x(parse_entry());
+    apply_parsed_entry();
     return;
   }
   clx();
@@ -514,7 +533,7 @@ void RpnEngine::clx() {
 void RpnEngine::drop() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   drop_stack();
   lift_ = true;
 }
@@ -535,7 +554,7 @@ void RpnEngine::clst() {
 void RpnEngine::swap_xy() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   if (stack_.size() < 2) {
     if (mode_ == StackMode::Classic4) ensure_classic();
     else {
@@ -549,7 +568,7 @@ void RpnEngine::swap_xy() {
 void RpnEngine::roll_down() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   if (mode_ == StackMode::Classic4) {
     ensure_classic();
     const Value oldx = stack_[0];
@@ -568,7 +587,7 @@ void RpnEngine::roll_down() {
 void RpnEngine::roll_up() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   if (mode_ == StackMode::Classic4) {
     ensure_classic();
     const Value oldt = stack_[3];
@@ -587,16 +606,17 @@ void RpnEngine::roll_up() {
 void RpnEngine::recall_lastx() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   if (lift_) lift_stack();
   set_x(has_lastx_ ? lastx_ : zero());
   lift_ = true;
+  used_ = true;
 }
 
 void RpnEngine::store() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   memory_ = x();
   memory_set_ = true;
 }
@@ -604,10 +624,11 @@ void RpnEngine::store() {
 void RpnEngine::recall() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   if (lift_) lift_stack();
   set_x(memory_set_ ? memory_ : zero());
   lift_ = true;
+  used_ = true;
 }
 
 void RpnEngine::apply_unary_value(const Value& result, const Value& captured) {
@@ -627,7 +648,7 @@ void RpnEngine::apply_unary_value(const Value& result, const Value& captured) {
 void RpnEngine::binary(char op) {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   const Value xv = x();
   const Value yv = y();
   Value result = zero();
@@ -655,7 +676,7 @@ void RpnEngine::binary(char op) {
 void RpnEngine::unary(const std::string& name) {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   const Value captured = x();
   Value result = captured;
   if (name == "inv") result = div_values(Value::rational(1), captured, opt_);
@@ -671,25 +692,27 @@ void RpnEngine::unary(const std::string& name) {
 void RpnEngine::push_pi() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   if (lift_) lift_stack();
   set_x(constant_pi(opt_));
   lift_ = true;
+  used_ = true;
 }
 
 void RpnEngine::push_e() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   if (lift_) lift_stack();
   set_x(constant_e(opt_));
   lift_ = true;
+  used_ = true;
 }
 
 void RpnEngine::percent() {
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   const Value xv = x();
   const Value yv = y();
   lastx_ = xv;
@@ -707,6 +730,7 @@ void RpnEngine::percent() {
   // HP % replaces X and leaves Y unchanged.
   set_x(result);
   lift_ = true;
+  used_ = true;
 }
 
 void RpnEngine::paste_number(const std::string& text) {
@@ -722,10 +746,11 @@ void RpnEngine::paste_number(const std::string& text) {
   }
   push_undo();
   clear_error();
-  finish_entry();
+  if (!finish_entry()) return;
   if (lift_) lift_stack();
   set_x(out.value);
   lift_ = true;
+  used_ = true;
 }
 
 std::string RpnEngine::format_plain(const Value& value) const {

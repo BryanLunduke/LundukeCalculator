@@ -122,6 +122,32 @@ int main() {
     expect(again.theme == 2, "save writes the faceplate theme");
     expect(!again.show_tape, "save keeps the paper tape hidden");
   }
+  expect(lc::window_min_width(0, false) == 420, "basic hidden tape keeps the 420 px floor");
+  expect(lc::window_min_width(1, true) == 420, "scientific with tape keeps the 420 px floor");
+  expect(lc::window_min_width(3, true) == 420, "RPN with tape keeps the 420 px floor");
+  expect(lc::window_min_width(2, false) == 420, "programmer without tape keeps the 420 px floor");
+  expect(lc::window_min_width(2, true) == 740, "programmer with tape needs 740 px");
+  expect(lc::face_min_width(2) == 500, "programmer face is 500 px");
+  {
+    lc::Settings split;
+    split.faceplate = 3;
+    split.paned_basic = 320;
+    split.paned_rpn = 280;
+    lc::remember_tape_split(split, 360);
+    expect(split.paned_rpn == 360, "RPN quit stores paned_rpn");
+    expect(split.paned_basic == 320, "RPN quit leaves paned_basic alone");
+    split.faceplate = 0;
+    lc::remember_tape_split(split, 300);
+    expect(split.paned_basic == 300, "basic quit stores paned_basic");
+    expect(split.paned_rpn == 360, "basic quit leaves paned_rpn alone");
+  }
+  write_ini("[general]\npaned_rpn=360\npaned_basic=300\nfaceplate=3\n");
+  {
+    lc::Settings rpn_split;
+    rpn_split.load();
+    expect(rpn_split.paned_rpn == 360, "saved paned_rpn reloads");
+    expect(rpn_split.paned_basic == 300, "saved paned_basic stays independent of paned_rpn");
+  }
   write_ini("[general]\npaned_basic=210\npaned_sci=180\npaned_prog=200\n");
   {
     lc::Settings narrow;

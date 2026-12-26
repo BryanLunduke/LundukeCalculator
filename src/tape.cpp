@@ -469,6 +469,21 @@ std::string Tape::serialize() const {
   return os.str();
 }
 
+TapeMemento Tape::capture_memento() const {
+  TapeMemento memento;
+  memento.lines = lines;
+  return memento;
+}
+
+void Tape::restore_memento(const TapeMemento& memento) {
+  lines = memento.lines;
+  env = Environment{};
+  deps_.clear();
+  cycle_deps_.clear();
+  rev_.clear();
+  last_eval_count = 0;
+}
+
 void Tape::deserialize(const std::string& text) {
   lines.clear();
   env = Environment{};

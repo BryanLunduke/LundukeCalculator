@@ -34,6 +34,12 @@ struct TapeLine {
   bool rpn = false;
 };
 
+// Undo/Redo snapshot. Keeps Programmer and RPN metadata so a restore does
+// not re-parse those lines as plain algebraic expressions.
+struct TapeMemento {
+  std::vector<TapeLine> lines;
+};
+
 class Tape {
  public:
   std::vector<TapeLine> lines;
@@ -53,6 +59,8 @@ class Tape {
 
   std::string serialize() const;
   void deserialize(const std::string& text);
+  TapeMemento capture_memento() const;
+  void restore_memento(const TapeMemento& memento);
 
  private:
   void analyze_line(int index, const Options& opt);
