@@ -13,11 +13,14 @@ Version 1.1.0. License: GPL-3.0-or-later.
   and that choice is remembered. Click a line to
   edit it and that line plus anything that depends on it recalculates.
   Drag a number left or right to scrub it; dependent lines follow.
-  Click a result to copy it. The tape is saved as
-  `~/.local/share/lunduke-calculator/tape.txt` and comes back next time.
-  File > New Tape opens another tape, and File > Tapes switches among the
-  ones that are open. Save As writes a plain-text `.tape`
-  file (type `text/x-lunduke-tape`) that you can read without the program.
+  Click a result to copy it. Open tapes are saved under
+  `~/.local/share/lunduke-calculator/` (`tape.txt` plus `tape-2.tape`,
+  `tape-3.tape`, and so on) and come back next time, including the tape
+  that was active. File > New Tape opens another tape, and File > Tapes
+  switches among the ones that are open. Closing an extra tape removes
+  its session file so it does not return. Save As writes a plain-text
+  `.tape` file (type `text/x-lunduke-tape`) that you can read without
+  the program.
 * Arithmetic stays exact when it can. `0.1 + 0.2` is `0.3`, and
   `1/3 + 1/6` is `1/2`. Powers such as `2^1000` are full integers. Pi and
   other irrationals use MPFR at the precision chosen in Preferences.
