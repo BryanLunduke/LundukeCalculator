@@ -16,8 +16,10 @@
 #include <gtkmm/stylecontext.h>
 #include <gtkmm/window.h>
 
+#include <fstream>
 #include <iostream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -67,6 +69,12 @@ bool gtk_option_takes_arg(const std::string& arg) {
 int fail_cli(const std::string& message) {
   std::cerr << "lunduke-calculator: " << message << "\nTry 'lunduke-calculator --help'.\n";
   return 1;
+}
+
+bool readable_tape_file(const std::string& path) {
+  if (path.empty() || access(path.c_str(), R_OK) != 0) return false;
+  std::ifstream in(path);
+  return in.good();
 }
 
 }  // namespace
@@ -121,6 +129,10 @@ int main(int argc, char** argv) {
                    "  --export-pdf FILE\n  --layout-check\n  [TAPE-FILE]\n";
       return 0;
     } else if (!arg.empty() && arg[0] != '-') {
+      if (!readable_tape_file(arg)) {
+        std::cerr << "lunduke-calculator: cannot open tape file " << arg << "\n";
+        return 1;
+      }
       g_setenv("LUNDUKE_CALC_OPEN", arg.c_str(), TRUE);
     } else if (gtk_option(arg)) {
       args.push_back(argv[i]);

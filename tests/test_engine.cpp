@@ -207,6 +207,27 @@ void test_programmer() {
   expect_eq(w.oct, "377", "oct");
   expect_eq(w.dec, "255", "dec");
   expect_eq(w.bin, "1111 1111", "bin");
+  lc::Options copy_opt;
+  copy_opt.programmer = true;
+  copy_opt.word_bits = 64;
+  copy_opt.word_signed = false;
+  const lc::Value copied_word = run("255", copy_opt).value;
+  expect_eq(lc::programmer_copy_text(copied_word, 16, 64, false), "0xFF", "HEX copy uses 0x prefix");
+  expect_eq(lc::programmer_copy_text(copied_word, 8, 64, false), "0o377", "OCT copy uses 0o prefix");
+  expect_eq(lc::programmer_copy_text(copied_word, 2, 64, false), "0b11111111", "BIN copy uses 0b prefix");
+  expect_eq(lc::programmer_copy_text(copied_word, 10, 64, false), "255", "DEC copy stays decimal");
+  lc::Options hex_in = copy_opt;
+  hex_in.input_base = 16;
+  hex_in.bare_hex = true;
+  expect_eq(fmt("0xFF", hex_in), "255", "pasted 0xFF evaluates in HEX");
+  expect_eq(fmt("0xFF"), "255", "pasted 0xFF evaluates in algebraic mode");
+  lc::Options oct_in = copy_opt;
+  oct_in.input_base = 8;
+  expect_eq(fmt("0o377", oct_in), "255", "pasted 0o377 evaluates in OCT");
+  lc::Options bin_in = copy_opt;
+  bin_in.input_base = 2;
+  expect_eq(fmt("0b11111111", bin_in), "255", "pasted 0b11111111 evaluates in BIN");
+  expect_eq(fmt("255", copy_opt), "255", "pasted decimal evaluates in DEC");
   expect(w.bits.size() == 8 && w.bits[0] == 1 && w.bits[7] == 1, "bits set");
 
   lc::WordView s = lc::word_view(run("-1").value, 8, true);

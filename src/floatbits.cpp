@@ -7,6 +7,7 @@
 #include "value.hpp"
 
 #include <cstring>
+#include <mpfr.h>
 #include <vector>
 
 namespace lc {
@@ -159,6 +160,42 @@ std::uint64_t ieee_from_float_bits(float value) {
   static_assert(sizeof(float) == 4, "IEEE-754 binary32");
   std::memcpy(&bits, &value, sizeof(bits));
   return bits;
+}
+
+std::uint64_t ieee_bits_from_value(const Value& value, int width) {
+  width = clamp_width(width);
+  if (!value.ok() || !value.dimensionless() || value.is_percent || value.is_date) return 0;
+  if (value.is_rational() && mpz_cmp_ui(value.q().get_den_mpz_t(), 1) == 0) {
+    mpz_class n;
+    mpz_set(n.get_mpz_t(), value.q().get_num_mpz_t());
+    if (n < 0) {
+      mpz_class mod;
+      mpz_ui_pow_ui(mod.get_mpz_t(), 2, static_cast<unsigned long>(width));
+      n += mod;
+    }
+    mpz_class mask;
+    mpz_ui_pow_ui(mask.get_mpz_t(), 2, static_cast<unsigned long>(width));
+    mask -= 1;
+    n &= mask;
+    if (width == 32) return static_cast<std::uint64_t>(n.get_ui()) & 0xffffffffULL;
+    if (n.fits_ulong_p()) return n.get_ui();
+    mpz_class low = n;
+    mpz_class low_mask;
+    mpz_ui_pow_ui(low_mask.get_mpz_t(), 2, 64);
+    low_mask -= 1;
+    low &= low_mask;
+    return low.fits_ulong_p() ? low.get_ui() : 0;
+  }
+  double converted = 0;
+  if (value.is_rational()) {
+    converted = mpq_get_d(value.q().get_mpq_t());
+  } else if (value.is_real() && value.real_ptr()) {
+    converted = mpfr_get_d(value.real_ptr(), MPFR_RNDN);
+  } else {
+    return 0;
+  }
+  if (width == 32) return ieee_from_float_bits(static_cast<float>(converted));
+  return ieee_from_double_bits(converted);
 }
 
 mpz_class extract_field(const mpz_class& word, int lo, int hi) {

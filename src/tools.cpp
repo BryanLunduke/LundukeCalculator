@@ -222,8 +222,7 @@ void FloatWindow::show_value(const Value& value, int bits, bool signed_mode) {
   (void)bits;
   (void)signed_mode;
   const int width = f64_.get_active() ? 64 : 32;
-  const mpz_class word = low_bits(value, width);
-  const IeeeView view = decode_ieee(low64(word), width);
+  const IeeeView view = decode_ieee(ieee_bits_from_value(value, width), width);
   updating_ = true;
   sign_.set_active(view.sign != 0);
   exponent_.set_text(std::to_string(view.exponent));

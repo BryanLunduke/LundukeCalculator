@@ -70,5 +70,7 @@ Value constant_e(const Options& opt);
 WordView word_view(const Value& value, int bits, bool signed_mode);
 std::string format_programmer(const Value& value, int base, int bits, bool signed_mode, bool group);
 std::string literal_for_bits(const std::vector<int>& bits_lsb, int base, bool signed_mode);
+// Parseable programmer literal for Copy Result: 0x/0o/0b prefixes, decimal otherwise.
+std::string programmer_copy_text(const Value& value, int base, int bits, bool signed_mode);
 
 }  // namespace lc
