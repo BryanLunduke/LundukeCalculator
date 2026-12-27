@@ -4,9 +4,11 @@
 #include "editops.hpp"
 #include "eval.hpp"
 #include "floatbits.hpp"
+#include "parse.hpp"
 #include "paste.hpp"
 #include "suggest.hpp"
 #include "tape.hpp"
+#include "text.hpp"
 
 #include <atomic>
 #include <chrono>
@@ -232,6 +234,11 @@ void test_suggest_paste_bits() {
   lc::SmartPaste money_nl = lc::interpret_paste("$1,234.56\n");
   expect(money_nl.single, "currency paste still rewrites after a trailing newline");
   expect_eq(money_nl.text, "1234.56", "currency paste text after newline");
+  lc::SmartPaste nbsp = lc::interpret_paste("1\xC2\xA0" "234");
+  expect(nbsp.single, "NBSP thousands grouping is rewritten");
+  expect_eq(nbsp.text, "1234", "1 NBSP 234 becomes 1234");
+  lc::SmartPaste nbsp_space = lc::interpret_paste("1 234");
+  expect_eq(nbsp_space.text, "1234", "ASCII space grouping still becomes 1234");
 
   expect(lc::power_needs_wrap("-3"), "leading unary minus needs wrap");
   expect(lc::power_needs_wrap("2+3"), "sum needs wrap");
@@ -280,6 +287,21 @@ void test_suggest_paste_bits() {
   expect(lc::ieee_bits_from_value(lc::Value::rational(0), 32) == 0, "integer 0 stays zero bits");
   const lc::IeeeView tenth = lc::decode_ieee(0x3dcccccdULL, 32);
   expect_eq(tenth.exact, "0.100000001490116119384765625", "exact float32 0.1");
+  auto rational_bits = [](long num, long den, int width) {
+    return lc::ieee_bits_from_value(lc::Value::rational(lc::q_make(num, den)), width);
+  };
+  expect(rational_bits(1, 10, 64) == 0x3FB999999999999AULL, "float64 bits of 0.1 round to nearest");
+  expect(rational_bits(1, 5, 64) == 0x3FC999999999999AULL, "float64 bits of 0.2 round to nearest");
+  expect(rational_bits(2, 5, 64) == 0x3FD999999999999AULL, "float64 bits of 0.4 round to nearest");
+  expect(rational_bits(4, 5, 64) == 0x3FE999999999999AULL, "float64 bits of 0.8 round to nearest");
+  expect(rational_bits(9, 10, 64) == 0x3FECCCCCCCCCCCCDULL, "float64 bits of 0.9 round to nearest");
+  expect(rational_bits(11, 10, 64) == 0x3FF199999999999AULL, "float64 bits of 1.1 round to nearest");
+  expect(rational_bits(1, 100, 64) == 0x3F847AE147AE147BULL, "float64 bits of 0.01 round to nearest");
+  expect(rational_bits(-1, 10, 64) == 0xBFB999999999999AULL, "float64 bits of -0.1 round to nearest");
+  expect(rational_bits(1, 10, 32) == 0x3DCCCCCDULL, "float32 bits of 0.1 round to nearest");
+  const lc::IeeeView tenth64 = lc::decode_ieee(rational_bits(1, 10, 64), 64);
+  expect(tenth64.mantissa == 0x999999999999AULL, "float64 0.1 mantissa is 0x999999999999A");
+  expect(tenth64.exact.find("0.10000000000000000555") == 0, "float64 0.1 exact decimal");
   expect(lc::encode_ieee(one.sign, one.exponent, one.mantissa, 32) == 0x3f800000ULL, "encode round-trip");
   const lc::IeeeView neg = lc::decode_ieee(lc::ieee_from_float_bits(-2.0f), 32);
   expect_eq(neg.exact, "-2", "float32 -2");
@@ -330,6 +352,23 @@ void test_cancel() {
 
 }  // namespace
 
+void test_round6() {
+  expect_eq(fmt("α"), "ERR:Unknown character 'α'", "unknown alpha keeps the UTF-8 character");
+  expect_eq(fmt("€"), "ERR:Unknown character '€'", "unknown euro keeps the UTF-8 character");
+  std::string bad = "1+";
+  bad.push_back(static_cast<char>(0xFF));
+  expect_eq(fmt(bad), "ERR:Unknown byte 0xFF", "invalid UTF-8 is reported as a hex byte");
+  expect_eq(lc::sanitize_utf8(std::string("a") + static_cast<char>(0xFF) + "b"), "a\xEF\xBF\xBD" "b",
+            "sanitize replaces an invalid byte");
+  lc::Tape tape;
+  tape.deserialize(std::string("# lunduke-calculator tape 1\n") + static_cast<char>(0xFF) + "2+2\n");
+  expect(!tape.lines.empty(), "invalid UTF-8 tape still loads");
+  expect(tape.lines.front().input.find('\xFF') == std::string::npos, "loaded tape drops raw invalid bytes");
+  lc::ParseOutput parsed = lc::parse_expression("α");
+  expect(!parsed.ok(), "alpha does not parse");
+  expect_eq(parsed.error, "Unknown character 'α'", "parse error names alpha");
+}
+
 void test_release_12_impl(int& passed, int& failed) {
   g_passed = &passed;
   g_failed = &failed;
@@ -339,4 +378,5 @@ void test_release_12_impl(int& passed, int& failed) {
   test_dependencies();
   test_suggest_paste_bits();
   test_cancel();
+  test_round6();
 }

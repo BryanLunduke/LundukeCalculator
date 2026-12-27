@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -72,7 +73,11 @@ int fail_cli(const std::string& message) {
 }
 
 bool readable_tape_file(const std::string& path) {
-  if (path.empty() || access(path.c_str(), R_OK) != 0) return false;
+  if (path.empty()) return false;
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0) return false;
+  if (S_ISDIR(st.st_mode)) return false;
+  if (access(path.c_str(), R_OK) != 0) return false;
   std::ifstream in(path);
   return in.good();
 }
@@ -168,6 +173,7 @@ int main(int argc, char** argv) {
   // saved size once styles have settled so an 800x600 screen is not clipped.
   Glib::signal_timeout().connect_once([&window] { window.refit(); }, 200);
   bool layout_ok = true;
+  bool pdf_ok = true;
   if (layout_check) {
     Glib::signal_idle().connect([&window, &layout_ok] {
       std::string why;
@@ -178,12 +184,13 @@ int main(int argc, char** argv) {
       return false;
     });
   } else if (!pdf.empty() || self_test) {
-    Glib::signal_idle().connect([&window, pdf, self_test] {
-      if (!pdf.empty()) window.export_pdf(pdf);
+    Glib::signal_idle().connect([&window, pdf, self_test, &pdf_ok] {
+      if (!pdf.empty()) pdf_ok = window.export_pdf(pdf);
       if (self_test || !pdf.empty()) Gtk::Main::quit();
       return false;
     });
   }
   Gtk::Main::run(window);
+  if (!pdf_ok) return 1;
   return layout_ok ? 0 : 1;
 }

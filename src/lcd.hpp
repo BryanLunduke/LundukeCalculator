@@ -9,6 +9,7 @@
 #include <sigc++/connection.h>
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 namespace lc {
@@ -28,10 +29,10 @@ class LcdView : public Gtk::DrawingArea {
   void set_rpn(bool on);
   void set_rpn_flags(bool lastx, const Glib::ustring& format, int depth);
   Glib::ustring result_text() const { return result_; }
-  void show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
+  void show_state(const std::string& entry, int cursor, const std::string& result, bool error,
                   const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
                   bool focused, bool settled, int sel_lo = 0, int sel_hi = 0);
-  void show_rpn(const Glib::ustring& t, const Glib::ustring& z, const Glib::ustring& y, const Glib::ustring& x,
+  void show_rpn(const std::string& t, const std::string& z, const std::string& y, const std::string& x,
                 bool classic, bool error, const Glib::ustring& angle, bool focused);
 
  protected:

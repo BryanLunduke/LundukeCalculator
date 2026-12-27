@@ -182,15 +182,15 @@ void Tape::clear() {
 
 void Tape::add_line(const std::string& input) {
   TapeLine line;
-  line.input = input;
+  line.input = sanitize_utf8(input);
   lines.push_back(std::move(line));
 }
 
 void Tape::add_rpn_line(const std::string& input, const Value& result, const std::string& error) {
   TapeLine line;
-  line.input = input;
+  line.input = sanitize_utf8(input);
   line.result = result;
-  line.error = error;
+  line.error = sanitize_utf8(error);
   line.rpn = true;
   line.kind = LineKind::Rpn;
   line.analyzed = true;
@@ -201,7 +201,7 @@ void Tape::set_line(int index, const std::string& input) {
   if (index < 0 || index >= static_cast<int>(lines.size())) return;
   TapeLine& line = lines[static_cast<std::size_t>(index)];
   const bool keep_rpn = line.rpn && trim_copy(input) == trim_copy(line.input);
-  line.input = input;
+  line.input = sanitize_utf8(input);
   line.analyzed = false;
   if (!keep_rpn) line.rpn = false;
 }

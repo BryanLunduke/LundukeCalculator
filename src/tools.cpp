@@ -195,10 +195,18 @@ FloatWindow::FloatWindow(Gtk::Window& parent) {
   add(*grid);
 
   auto restrip = [this] {
+    if (updating_) return;
     const int width = f64_.get_active() ? 64 : 32;
     strip_.set_fields(sign_.get_active() ? 1 : 0, width == 32 ? 8 : 11, width == 32 ? 23 : 52);
   };
-  f32_.signal_toggled().connect(restrip);
+  f32_.signal_toggled().connect([this] {
+    if (updating_) return;
+    if (have_shown_) refresh_fields();
+    else {
+      const int width = f64_.get_active() ? 64 : 32;
+      strip_.set_fields(sign_.get_active() ? 1 : 0, width == 32 ? 8 : 11, width == 32 ? 23 : 52);
+    }
+  });
   sign_.signal_toggled().connect(restrip);
   unbiased_.signal_activate().connect([this] {
     if (updating_ || unbiased_.get_text() == "—") return;
@@ -221,8 +229,14 @@ bool FloatWindow::on_delete_event(GdkEventAny*) {
 void FloatWindow::show_value(const Value& value, int bits, bool signed_mode) {
   (void)bits;
   (void)signed_mode;
+  shown_ = value;
+  have_shown_ = true;
+  refresh_fields();
+}
+
+void FloatWindow::refresh_fields() {
   const int width = f64_.get_active() ? 64 : 32;
-  const IeeeView view = decode_ieee(ieee_bits_from_value(value, width), width);
+  const IeeeView view = decode_ieee(ieee_bits_from_value(shown_, width), width);
   updating_ = true;
   sign_.set_active(view.sign != 0);
   exponent_.set_text(std::to_string(view.exponent));

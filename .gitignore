@@ -1,4 +1,6 @@
 build/
+build-rel/
+build-asan/
 builddir/
 obj-*/
 .cache/
