@@ -52,6 +52,13 @@ struct TapeDoc {
   std::string title = "Tape";
   std::string path;
   Tape tape;
+  std::vector<TapeMemento> undo;
+  std::vector<TapeMemento> redo;
+  // RPN stack history for this tab, kept in step with the tape snapshots.
+  std::vector<RpnSnapshot> rpn_undo;
+  std::vector<RpnSnapshot> rpn_redo;
+  std::vector<TapeMemento> rpn_tape_undo;
+  std::vector<TapeMemento> rpn_tape_redo;
 };
 
 class MainWindow : public Gtk::Window {
@@ -97,6 +104,12 @@ class MainWindow : public Gtk::Window {
   void rebuild_recent_menu();
   Tape& tape() { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
   const Tape& tape() const { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
+  TapeDoc& doc() { return docs_[static_cast<std::size_t>(active_doc_)]; }
+  const TapeDoc& doc() const { return docs_[static_cast<std::size_t>(active_doc_)]; }
+  Options preview_options() const;
+  void note_rpn_history();
+  void undo_rpn();
+  void redo_rpn();
   void ensure_pad(int face);
   bool in_rpn() const { return settings_.faceplate == 3; }
   bool active_memory_set() const { return in_rpn() ? rpn_.memory_set() : memory_set_; }
@@ -171,6 +184,12 @@ class MainWindow : public Gtk::Window {
   std::string edit_original_;
   int edit_base_ = 10;
   bool edit_programmer_ = false;
+  int edit_word_bits_ = 64;
+  bool edit_word_signed_ = false;
+  bool edit_rpn_ = false;
+  LineKind edit_kind_ = LineKind::Expr;
+  Value edit_result_;
+  std::string edit_error_;
   Value preview_;
   Value memory_ = Value::rational(0);
   bool memory_set_ = false;
@@ -255,8 +274,6 @@ class MainWindow : public Gtk::Window {
   Gtk::MenuItem* mi_undo_ = nullptr;
   Gtk::MenuItem* mi_redo_ = nullptr;
   Gtk::Menu* recent_menu_ = nullptr;
-  std::vector<TapeMemento> undo_;
-  std::vector<TapeMemento> redo_;
   bool history_lock_ = false;
   bool edit_saved_ = false;
   bool scrub_saved_ = false;

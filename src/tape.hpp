@@ -15,9 +15,12 @@ enum class LineKind { Expr, Heading, Comment, Blank, Rpn };
 struct TapeLine {
   std::string input;
   // Base this line was entered in. A later change of the programmer base or
-  // word size does not re-parse it. The word mask is a display concern.
+  // word size does not re-parse it. Word width and signedness are stored with
+  // the line so a later BYTE/QWORD switch cannot rewrite an earlier result.
   int input_base = 10;
   bool programmer = false;
+  int word_bits = 64;
+  bool word_signed = false;
   Value result;
   std::string error;
   int error_begin = -1;

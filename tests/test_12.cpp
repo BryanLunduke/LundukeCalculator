@@ -243,6 +243,9 @@ void test_suggest_paste_bits() {
   expect_eq(lc::complete_ans_operator("NOT"), "NOT ans", "typed NOT applies to ans");
   expect_eq(lc::complete_ans_operator("!"), "ans!", "typed ! applies to ans");
   expect(lc::complete_ans_operator("A").empty(), "HEX A does not complete an operator");
+  expect(lc::complete_typed_ans_operator("NOT").empty(), "keyboard NOT does not insert ans");
+  expect_eq(lc::complete_typed_ans_operator("AND"), "ans AND ", "keyboard AND still continues from ans");
+  expect(lc::incomplete_operand("1+"), "1+ is incomplete so a bit click can ignore it");
 
   const lc::IeeeView one = lc::decode_ieee(0x3f800000ULL, 32);
   expect_eq(one.exact, "1", "float32 one");

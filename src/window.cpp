@@ -118,6 +118,8 @@ bool unary_minus_site(const std::string& text, int at) {
   return ends_with_word_op(text, j);
 }
 
+bool same_tape_memento(const TapeMemento& a, const TapeMemento& b);
+
 }  // namespace
 
 MainWindow::MainWindow(gint64 started_us, bool self_test)
@@ -407,8 +409,7 @@ void MainWindow::build_menu() {
   mi_undo_ = Gtk::manage(new Gtk::MenuItem("_Undo", true));
   mi_undo_->signal_activate().connect([this] {
     if (in_rpn()) {
-      if (rpn_.undo()) refresh_rpn();
-      else update_history_menu();
+      undo_rpn();
       return;
     }
     undo_tape();
@@ -418,8 +419,7 @@ void MainWindow::build_menu() {
   mi_redo_ = Gtk::manage(new Gtk::MenuItem("_Redo", true));
   mi_redo_->signal_activate().connect([this] {
     if (in_rpn()) {
-      if (rpn_.redo()) refresh_rpn();
-      else update_history_menu();
+      redo_rpn();
       return;
     }
     redo_tape();
@@ -832,6 +832,8 @@ void MainWindow::submit_calc(int edited) {
   request.inputs.reserve(tape().lines.size());
   request.input_bases.reserve(tape().lines.size());
   request.programmer_lines.reserve(tape().lines.size());
+  request.word_bits_lines.reserve(tape().lines.size());
+  request.word_signed_lines.reserve(tape().lines.size());
   request.rpn_lines.reserve(tape().lines.size());
   request.rpn_results.reserve(tape().lines.size());
   request.rpn_errors.reserve(tape().lines.size());
@@ -839,10 +841,13 @@ void MainWindow::submit_calc(int edited) {
     request.inputs.push_back(line.input);
     request.input_bases.push_back(line.input_base);
     request.programmer_lines.push_back(line.programmer ? 1 : 0);
+    request.word_bits_lines.push_back(line.word_bits);
+    request.word_signed_lines.push_back(line.word_signed ? 1 : 0);
     request.rpn_lines.push_back(line.rpn || line.kind == LineKind::Rpn ? 1 : 0);
     request.rpn_results.push_back(line.result);
     request.rpn_errors.push_back(line.error);
   }
+  request.opt = preview_options();
   const std::string preview = entry_.get_text();
   if (!trim_copy(preview).empty()) {
     request.preview = preview;
@@ -887,7 +892,10 @@ void MainWindow::on_calc_done() {
     for (std::size_t i = 0; i < result.lines.size(); ++i) {
       TapeLine& dst = tape().lines[i];
       const TapeLine& src = result.lines[i];
-      if (dst.input != src.input) continue;
+      if (dst.input != src.input) {
+        if (!(src.rpn || src.kind == LineKind::Rpn)) continue;
+        dst.input = src.input;
+      }
       dst.result = src.result;
       dst.error = src.error;
       dst.error_begin = src.error_begin;
@@ -902,6 +910,8 @@ void MainWindow::on_calc_done() {
       dst.analyzed = src.analyzed;
       dst.input_base = src.input_base;
       dst.programmer = src.programmer;
+      dst.word_bits = src.word_bits;
+      dst.word_signed = src.word_signed;
       dst.rpn = src.rpn;
     }
     tape().env = result.lines.empty() ? Environment{} : tape().environment_before(static_cast<int>(tape().lines.size()));
@@ -938,12 +948,29 @@ void MainWindow::on_calc_done() {
   }
 }
 
+Options MainWindow::preview_options() const {
+  Options opt = current_options();
+  if (editing_ < 0 || editing_ >= static_cast<int>(tape().lines.size())) return opt;
+  const TapeLine& line = tape().lines[static_cast<std::size_t>(editing_)];
+  if (!line.programmer) return opt;
+  opt.programmer = true;
+  int base = line.input_base;
+  if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
+  opt.input_base = base;
+  opt.bare_hex = base == 16;
+  if (line.word_bits == 8 || line.word_bits == 16 || line.word_bits == 32 || line.word_bits == 64) {
+    opt.word_bits = line.word_bits;
+  }
+  opt.word_signed = line.word_signed;
+  return opt;
+}
+
 void MainWindow::refresh_preview() {
   if (in_rpn()) {
     refresh_rpn();
     return;
   }
-  const Options opt = current_options();
+  const Options opt = preview_options();
   const std::string text = entry_.get_text();
   const bool heavy = text.find('!') != std::string::npos || text.size() > 300;
   if (heavy) {
@@ -953,7 +980,7 @@ void MainWindow::refresh_preview() {
     return;
   }
   Environment env = editing_ >= 0 ? tape().environment_before(editing_) : tape().env;
-  ParseOutput parsed = engine_.parse(text, current_options());
+  ParseOutput parsed = engine_.parse(text, opt);
   EvalOutput ev = engine_.preview(text, env, opt);
   preview_ = ev.value;
   entry_truncated_ = ev.truncated;
@@ -981,6 +1008,11 @@ void MainWindow::stamp_line_mode(TapeLine& line) {
   if (settings_.faceplate == 2) {
     line.programmer = true;
     line.input_base = settings_.prog_base;
+    line.word_bits = settings_.word_bits;
+    line.word_signed = settings_.word_signed;
+  } else if (line.programmer) {
+    // Keep a Programmer line's base and word size when it is edited from
+    // Basic or Scientific. Overwriting those fields drops wrapping and NOT.
   } else {
     line.programmer = false;
     line.input_base = 10;
@@ -1158,6 +1190,7 @@ void MainWindow::refresh_rpn() {
 }
 
 void MainWindow::log_rpn(const std::string& text) {
+  push_undo();
   if (rpn_.has_error()) tape().add_rpn_line(text, rpn_.x(), rpn_.error_text());
   else tape().add_rpn_line(text, rpn_.x());
   tape_view_.refresh();
@@ -1165,8 +1198,78 @@ void MainWindow::log_rpn(const std::string& text) {
   tape_view_.scroll_to_bottom();
 }
 
+void MainWindow::note_rpn_history() {
+  if (history_lock_) return;
+  TapeDoc& current = doc();
+  current.rpn_undo.push_back(rpn_.snapshot());
+  current.rpn_tape_undo.push_back(capture_tape());
+  if (current.rpn_undo.size() > 200) {
+    current.rpn_undo.erase(current.rpn_undo.begin());
+    current.rpn_tape_undo.erase(current.rpn_tape_undo.begin());
+  }
+  current.rpn_redo.clear();
+  current.rpn_tape_redo.clear();
+}
+
+void MainWindow::undo_rpn() {
+  TapeDoc& current = doc();
+  if (current.rpn_undo.empty()) {
+    update_history_menu();
+    return;
+  }
+  history_lock_ = true;
+  current.rpn_redo.push_back(rpn_.snapshot());
+  current.rpn_tape_redo.push_back(capture_tape());
+  rpn_.restore(current.rpn_undo.back());
+  current.rpn_undo.pop_back();
+  TapeMemento tape_before = current.rpn_tape_undo.back();
+  current.rpn_tape_undo.pop_back();
+  const bool tape_changed = !same_tape_memento(tape_before, capture_tape());
+  if (tape_changed) {
+    if (!current.undo.empty()) current.undo.pop_back();
+    current.redo.push_back(capture_tape());
+    tape().restore_memento(tape_before);
+    recalc();
+    save_tape();
+  }
+  history_lock_ = false;
+  refresh_rpn();
+  tape_view_.refresh();
+  update_history_menu();
+  set_status("Undone");
+}
+
+void MainWindow::redo_rpn() {
+  TapeDoc& current = doc();
+  if (current.rpn_redo.empty()) {
+    update_history_menu();
+    return;
+  }
+  history_lock_ = true;
+  current.rpn_undo.push_back(rpn_.snapshot());
+  current.rpn_tape_undo.push_back(capture_tape());
+  rpn_.restore(current.rpn_redo.back());
+  current.rpn_redo.pop_back();
+  TapeMemento tape_after = current.rpn_tape_redo.back();
+  current.rpn_tape_redo.pop_back();
+  const bool tape_changed = !same_tape_memento(tape_after, capture_tape());
+  if (tape_changed) {
+    current.undo.push_back(capture_tape());
+    if (!current.redo.empty()) current.redo.pop_back();
+    tape().restore_memento(tape_after);
+    recalc();
+    save_tape();
+  }
+  history_lock_ = false;
+  refresh_rpn();
+  tape_view_.refresh();
+  update_history_menu();
+  set_status("Redone");
+}
+
 void MainWindow::rpn_command(const std::string& action) {
   apply_rpn_settings();
+  note_rpn_history();
   std::string logged;
   if (action.size() == 5 && action.compare(0, 4, "rpn-") == 0 && action[4] >= '0' && action[4] <= '9') {
     rpn_.digit(action[4]);
@@ -2664,6 +2767,164 @@ bool MainWindow::check_layout(std::string& why) {
     return false;
   }
 
+  // Round 3: per-tab undo, programmer width history, NOT 0 typing, RPN undo sync.
+  set_face(0);
+  while (docs_.size() > 1) close_tape_tab();
+  tape().clear();
+  doc().undo.clear();
+  doc().redo.clear();
+  entry_.set_text("2+2");
+  commit_entry();
+  wait_ok(1);
+  new_tape_tab();
+  pump();
+  undo_tape();
+  if (!tape().lines.empty()) {
+    why = "Undo on a fresh tape pulled another tab's lines";
+    return false;
+  }
+  notebook_.set_current_page(0);
+  pump();
+  wait_ok(1);
+  if (tape().lines.empty() || tape().lines.back().result.format(false, 20) != "4") {
+    why = "Tape 1 lost 2+2 after switching back";
+    return false;
+  }
+  notebook_.set_current_page(1);
+  pump();
+  close_tape_tab();
+
+  set_face(2);
+  set_prog_width(8);
+  set_prog_base(10);
+  tape().clear();
+  doc().undo.clear();
+  entry_.set_text("NOT 0");
+  commit_entry();
+  wait_ok(1);
+  entry_.set_text("1 shl 8");
+  commit_entry();
+  wait_ok(2);
+  if (tape().lines.size() < 2 || tape().lines[0].result.format(false, 20) != "255" ||
+      tape().lines[1].result.format(false, 20) != "0") {
+    why = "BYTE NOT 0 / 1 shl 8 did not store 255 and 0";
+    return false;
+  }
+  set_prog_width(64);
+  entry_.set_text("1+1");
+  commit_entry();
+  wait_ok(3);
+  if (tape().lines[0].result.format(false, 20) != "255" || tape().lines[1].result.format(false, 20) != "0") {
+    why = "QWORD recalc rewrote earlier BYTE results";
+    return false;
+  }
+  set_prog_width(64);
+  tape().clear();
+  entry_.set_text("NOT 0");
+  commit_entry();
+  wait_ok(1);
+  entry_.set_text("1 shl 8");
+  commit_entry();
+  wait_ok(2);
+  set_face(0);
+  begin_edit(0);
+  commit_entry();
+  wait_ok(2);
+  if (!tape().lines[0].programmer || !tape().lines[0].error.empty()) {
+    why = "editing a Programmer NOT 0 line in Basic dropped word size, " + tape().lines[0].error;
+    return false;
+  }
+  begin_edit(1);
+  commit_entry();
+  wait_ok(2);
+  if (!tape().lines[1].programmer || tape().lines[1].result.format(false, 20) != "256") {
+    why = "editing a Programmer shift in Basic dropped wrapping, result is " +
+          (tape().lines[1].error.empty() ? tape().lines[1].result.format(false, 20) : tape().lines[1].error);
+    return false;
+  }
+
+  set_face(2);
+  set_prog_width(64);
+  tape().clear();
+  entry_.set_text("8");
+  commit_entry();
+  wait_ok(1);
+  continue_ans_ = true;
+  entry_.set_text("NOT 0");
+  continue_typed_ans();
+  if (entry_.get_text() != "NOT 0") {
+    why = "typed NOT 0 became " + entry_.get_text();
+    return false;
+  }
+  commit_entry();
+  wait_ok(2);
+  if (tape().lines.back().input.find("ans") != std::string::npos || !tape().lines.back().error.empty()) {
+    why = "NOT 0 after a Programmer result failed, " + tape().lines.back().error;
+    return false;
+  }
+
+  set_face(3);
+  tape().clear();
+  doc().undo.clear();
+  doc().redo.clear();
+  doc().rpn_undo.clear();
+  doc().rpn_redo.clear();
+  doc().rpn_tape_undo.clear();
+  doc().rpn_tape_redo.clear();
+  rpn_ = RpnEngine{};
+  apply_rpn_settings();
+  rpn_command("rpn-3");
+  rpn_command("rpn-enter");
+  rpn_command("rpn-4");
+  rpn_command("rpn-add");
+  if (tape().lines.size() < 2) {
+    why = "RPN 3 ENTER 4 + did not log two tape lines";
+    return false;
+  }
+  undo_rpn();
+  pump();
+  if (rpn_.format_value(rpn_.y()) != "3" || rpn_.format_value(rpn_.x()) != "4") {
+    why = "RPN undo did not restore Y=3 X=4, Y=" + rpn_.format_value(rpn_.y()) +
+          " X=" + rpn_.format_value(rpn_.x());
+    return false;
+  }
+  if (tape().lines.size() != 1 || tape().lines[0].input.find("ENTER") == std::string::npos) {
+    why = "RPN undo left the 4 + tape line in place";
+    return false;
+  }
+  redo_rpn();
+  pump();
+  if (tape().lines.size() < 2 || rpn_.format_value(rpn_.x()) != "7") {
+    why = "RPN redo did not restore the 4 + line and X=7";
+    return false;
+  }
+
+  rpn_command("rpn-1");
+  rpn_command("rpn-enter");
+  rpn_command("rpn-0");
+  rpn_command("rpn-div");
+  if (!rpn_.has_error()) {
+    why = "1 ENTER 0 / did not raise a stack error";
+    return false;
+  }
+  Gtk::Clipboard::get()->set_text("keep-me");
+  copy_result_or_selection();
+  if (Gtk::Clipboard::get()->wait_for_text() != "keep-me") {
+    why = "RPN Copy Result overwrote the clipboard after a stack error";
+    return false;
+  }
+
+  set_face(2);
+  set_prog_width(64);
+  set_prog_base(10);
+  entry_.set_text("1+");
+  refresh_preview();
+  toggle_bit(0);
+  if (entry_.get_text() != "1+") {
+    why = "bit click wiped an incomplete entry, entry is " + entry_.get_text();
+    return false;
+  }
+
   set_face(0);
   sync_min_size();
   return true;
@@ -2802,8 +3063,16 @@ void MainWindow::set_face(int face) {
 }
 
 void MainWindow::toggle_bit(int bit) {
+  const std::string typed = trim_copy(entry_.get_text().raw());
+  if (!typed.empty()) {
+    if (incomplete_operand(typed)) return;
+    Environment env = editing_ >= 0 ? tape().environment_before(editing_) : tape().env;
+    EvalOutput ev = engine_.preview(typed, env, preview_options());
+    if (ev.incomplete || !ev.value.ok()) return;
+  }
   WordView view = word_view(active_result(), settings_.word_bits, settings_.word_signed);
   if (!view.ok) {
+    if (!typed.empty()) return;
     view = word_view(Value::rational(0), settings_.word_bits, settings_.word_signed);
   }
   if (bit < 0 || bit >= static_cast<int>(view.bits.size())) return;
@@ -2858,7 +3127,7 @@ void MainWindow::continue_typed_ans() {
     return;
   }
   const std::string typed = entry_.get_text().raw();
-  const std::string next = complete_ans_operator(typed);
+  const std::string next = complete_typed_ans_operator(typed);
   if (!next.empty()) {
     updating_ = true;
     entry_.set_text(next);
@@ -3131,12 +3400,19 @@ void MainWindow::begin_edit(int index) {
   if (in_rpn()) return;
   if (index < 0 || index >= static_cast<int>(tape().lines.size())) return;
   editing_ = index;
-  edit_original_ = tape().lines[static_cast<std::size_t>(index)].input;
-  edit_base_ = tape().lines[static_cast<std::size_t>(index)].input_base;
-  edit_programmer_ = tape().lines[static_cast<std::size_t>(index)].programmer;
-  const auto undo_before = undo_.size();
+  const TapeLine& edited = tape().lines[static_cast<std::size_t>(index)];
+  edit_original_ = edited.input;
+  edit_base_ = edited.input_base;
+  edit_programmer_ = edited.programmer;
+  edit_word_bits_ = edited.word_bits;
+  edit_word_signed_ = edited.word_signed;
+  edit_rpn_ = edited.rpn || edited.kind == LineKind::Rpn;
+  edit_kind_ = edited.kind;
+  edit_result_ = edited.result;
+  edit_error_ = edited.error;
+  const auto undo_before = doc().undo.size();
   push_undo();
-  edit_saved_ = undo_.size() != undo_before;
+  edit_saved_ = doc().undo.size() != undo_before;
   updating_ = true;
   entry_.set_text(edit_original_);
   entry_.set_position(static_cast<int>(edit_original_.size()));
@@ -3150,9 +3426,17 @@ void MainWindow::begin_edit(int index) {
 void MainWindow::cancel_edit() {
   if (editing_ < 0) return;
   tape().set_line(editing_, edit_original_);
-  tape().lines[static_cast<std::size_t>(editing_)].input_base = edit_base_;
-  tape().lines[static_cast<std::size_t>(editing_)].programmer = edit_programmer_;
-  if (edit_saved_ && !undo_.empty()) undo_.pop_back();
+  TapeLine& line = tape().lines[static_cast<std::size_t>(editing_)];
+  line.input_base = edit_base_;
+  line.programmer = edit_programmer_;
+  line.word_bits = edit_word_bits_;
+  line.word_signed = edit_word_signed_;
+  line.rpn = edit_rpn_;
+  line.kind = edit_kind_;
+  line.result = edit_result_;
+  line.error = edit_error_;
+  line.analyzed = edit_rpn_;
+  if (edit_saved_ && !doc().undo.empty()) doc().undo.pop_back();
   edit_saved_ = false;
   editing_ = -1;
   tape_view_.set_editing(-1);
@@ -3428,8 +3712,9 @@ bool same_tape_memento(const TapeMemento& a, const TapeMemento& b) {
   for (std::size_t i = 0; i < a.lines.size(); ++i) {
     const TapeLine& x = a.lines[i];
     const TapeLine& y = b.lines[i];
-    if (x.input != y.input || x.input_base != y.input_base || x.programmer != y.programmer || x.rpn != y.rpn ||
-        x.kind != y.kind || x.error != y.error) {
+    if (x.input != y.input || x.input_base != y.input_base || x.programmer != y.programmer ||
+        x.word_bits != y.word_bits || x.word_signed != y.word_signed || x.rpn != y.rpn || x.kind != y.kind ||
+        x.error != y.error) {
       return false;
     }
   }
@@ -3442,21 +3727,21 @@ TapeMemento MainWindow::capture_tape() const { return tape().capture_memento(); 
 
 void MainWindow::update_history_menu() {
   if (in_rpn()) {
-    if (mi_undo_) mi_undo_->set_sensitive(rpn_.can_undo());
-    if (mi_redo_) mi_redo_->set_sensitive(rpn_.can_redo());
+    if (mi_undo_) mi_undo_->set_sensitive(!doc().rpn_undo.empty());
+    if (mi_redo_) mi_redo_->set_sensitive(!doc().rpn_redo.empty());
     return;
   }
-  if (mi_undo_) mi_undo_->set_sensitive(!undo_.empty());
-  if (mi_redo_) mi_redo_->set_sensitive(!redo_.empty());
+  if (mi_undo_) mi_undo_->set_sensitive(!doc().undo.empty());
+  if (mi_redo_) mi_redo_->set_sensitive(!doc().redo.empty());
 }
 
 void MainWindow::push_undo() {
   if (history_lock_) return;
   TapeMemento now = capture_tape();
-  if (!undo_.empty() && same_tape_memento(undo_.back(), now)) return;
-  undo_.push_back(std::move(now));
-  if (undo_.size() > 100) undo_.erase(undo_.begin());
-  redo_.clear();
+  if (!doc().undo.empty() && same_tape_memento(doc().undo.back(), now)) return;
+  doc().undo.push_back(std::move(now));
+  if (doc().undo.size() > 100) doc().undo.erase(doc().undo.begin());
+  doc().redo.clear();
   update_history_menu();
 }
 
@@ -3476,29 +3761,30 @@ void MainWindow::restore_tape(const TapeMemento& m) {
   sync_tools();
   history_lock_ = false;
   update_history_menu();
-  set_status(undo_.empty() ? "Nothing to undo" : "Tape restored");
+  set_status(doc().undo.empty() ? "Nothing to undo" : "Tape restored");
 }
 
 void MainWindow::undo_tape() {
-  if (undo_.empty()) return;
-  redo_.push_back(capture_tape());
-  TapeMemento m = undo_.back();
-  undo_.pop_back();
+  if (doc().undo.empty()) return;
+  doc().redo.push_back(capture_tape());
+  TapeMemento m = doc().undo.back();
+  doc().undo.pop_back();
   restore_tape(m);
   set_status("Undone");
 }
 
 void MainWindow::redo_tape() {
-  if (redo_.empty()) return;
-  undo_.push_back(capture_tape());
-  TapeMemento m = redo_.back();
-  redo_.pop_back();
+  if (doc().redo.empty()) return;
+  doc().undo.push_back(capture_tape());
+  TapeMemento m = doc().redo.back();
+  doc().redo.pop_back();
   restore_tape(m);
   set_status("Redone");
 }
 
 void MainWindow::copy_result_or_selection() {
   if (in_rpn()) {
+    if (rpn_.has_error()) return;
     Gtk::Clipboard::get()->set_text(rpn_.x().edit_text(settings_.fraction, settings_.digits));
     set_status("Copied X");
     return;
@@ -3604,6 +3890,7 @@ void MainWindow::new_tape_tab() {
   tape_view_.refresh();
   recalc();
   rebuild_tapes_menu();
+  update_history_menu();
   if (!settings_.show_tape) set_show_tape(true);
 }
 
@@ -3630,6 +3917,7 @@ void MainWindow::close_tape_tab() {
   tape_view_.bind(&tape(), &settings_);
   recalc();
   rebuild_tapes_menu();
+  update_history_menu();
 }
 
 void MainWindow::switch_doc(int index) {
@@ -3644,6 +3932,7 @@ void MainWindow::switch_doc(int index) {
   const std::string& title = docs_[static_cast<std::size_t>(index)].title;
   notebook_.set_tab_label_text(tape_view_, title);
   recalc();
+  update_history_menu();
 }
 
 void MainWindow::remember_recent(const std::string& path) {
@@ -3701,6 +3990,7 @@ bool MainWindow::handle_paste() {
     Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
     if (clip.empty()) return false;
     const SmartPaste parsed = interpret_paste(clip);
+    note_rpn_history();
     rpn_.paste_number(parsed.single ? parsed.text : clip.raw());
     log_rpn("paste");
     refresh_rpn();

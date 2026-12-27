@@ -22,4 +22,8 @@ bool ans_operator_prefix(const std::string& typed);
 // If typed text is a complete post-equals operator, return the ans continuation.
 std::string complete_ans_operator(const std::string& typed);
 
+// Keyboard continuation after equals. Prefix NOT is left alone so "NOT 0"
+// stays a new expression; the NOT keypad button still uses complete_ans_operator.
+std::string complete_typed_ans_operator(const std::string& typed);
+
 }  // namespace lc

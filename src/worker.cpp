@@ -62,12 +62,19 @@ CalcResult CalcWorker::run(const CalcRequest& request) {
     for (std::size_t i = 0; i < tape.lines.size(); ++i) {
       int base = 10;
       bool programmer = false;
+      int bits = 64;
+      bool signed_mode = false;
       if (i < request.input_bases.size()) base = request.input_bases[i];
       if (i < request.programmer_lines.size()) programmer = request.programmer_lines[i] != 0;
+      if (i < request.word_bits_lines.size()) bits = request.word_bits_lines[i];
+      if (i < request.word_signed_lines.size()) signed_mode = request.word_signed_lines[i] != 0;
       TapeLine& line = tape.lines[i];
-      if (line.input_base != base || line.programmer != programmer) {
+      if (line.input_base != base || line.programmer != programmer || line.word_bits != bits ||
+          line.word_signed != signed_mode) {
         line.input_base = base;
         line.programmer = programmer;
+        line.word_bits = bits;
+        line.word_signed = signed_mode;
         line.analyzed = false;
       }
       const bool rpn = i < request.rpn_lines.size() && request.rpn_lines[i] != 0;
