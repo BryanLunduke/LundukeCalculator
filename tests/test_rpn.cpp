@@ -379,8 +379,30 @@ int main() {
     expect(saved.find("rpn") != std::string::npos, "saved tape records the RPN line");
     lc::Tape loaded;
     loaded.deserialize(saved);
+    expect(loaded.lines[0].rpn && loaded.lines[0].kind == lc::LineKind::Rpn, "reload keeps the RPN flag");
+    expect(loaded.lines[0].input.find("//") == std::string::npos, "reload strips the // rpn prefix");
+    expect(loaded.lines[0].result.ok() && loaded.lines[0].result.q() == 7, "reload keeps the stored 7");
     loaded.recalculate(lc::Engine{}, lc::Options{});
     expect(!loaded.lines.empty(), "RPN tape reloads");
+    expect(loaded.lines[0].kind == lc::LineKind::Rpn, "reloaded RPN line is not a grey comment");
+    expect(loaded.lines[0].error.empty(), "reloaded RPN line has no error, " + loaded.lines[0].error);
+    expect(loaded.lines[0].result.ok() && loaded.lines[0].result.q() == 7, "reloaded RPN line still shows 7");
+  }
+  {
+    lc::Tape tape;
+    tape.add_rpn_line("3 ENTER", lc::Value::rational(3));
+    tape.add_rpn_line("4 +", lc::Value::rational(7));
+    const std::string saved = tape.serialize();
+    lc::Tape loaded;
+    loaded.deserialize(saved);
+    loaded.recalculate(lc::Engine{}, lc::Options{});
+    expect(loaded.lines.size() == 2, "two RPN lines reload");
+    expect(loaded.lines[0].input == "3 ENTER" && loaded.lines[0].result.ok() && loaded.lines[0].result.q() == 3,
+           "ENTER line reloads with 3");
+    expect(loaded.lines[1].input == "4 +" && loaded.lines[1].result.ok() && loaded.lines[1].result.q() == 7,
+           "plus line reloads with 7");
+    loaded.set_line(1, loaded.lines[1].input);
+    expect(loaded.lines[1].rpn, "rewriting the same RPN text keeps the RPN flag");
   }
   {
     lc::RpnEngine r;

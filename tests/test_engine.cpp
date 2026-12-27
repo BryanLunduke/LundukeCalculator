@@ -526,6 +526,53 @@ void test_preview_and_bindings() {
   expect_eq(fmt("2(3+4)"), "14", "implicit paren");
 }
 
+void test_round3_fixes() {
+  lc::Engine engine;
+  lc::Options qword;
+  qword.programmer = true;
+  qword.word_bits = 64;
+  qword.digits = 20;
+
+  lc::Tape tape;
+  tape.add_line("NOT 0");
+  tape.lines[0].programmer = true;
+  tape.lines[0].input_base = 10;
+  tape.lines[0].word_bits = 8;
+  tape.lines[0].word_signed = false;
+  tape.add_line("1 shl 8");
+  tape.lines[1].programmer = true;
+  tape.lines[1].input_base = 10;
+  tape.lines[1].word_bits = 8;
+  tape.lines[1].word_signed = false;
+  tape.recalculate(engine, qword);
+  expect(tape.lines[0].error.empty(), "BYTE NOT 0 evaluates under a QWORD recalc, " + tape.lines[0].error);
+  expect_eq(tape.lines[0].result.format(false, 20), "255", "BYTE NOT 0 stays 255 after QWORD recalc");
+  expect(tape.lines[1].error.empty(), "BYTE 1 shl 8 evaluates under a QWORD recalc, " + tape.lines[1].error);
+  expect_eq(tape.lines[1].result.format(false, 20), "0", "BYTE 1 shl 8 stays 0 after QWORD recalc");
+
+  const lc::TapeMemento snap = tape.capture_memento();
+  expect(snap.lines[0].word_bits == 8 && !snap.lines[0].word_signed, "memento keeps BYTE width");
+  tape.lines[0].word_bits = 64;
+  tape.restore_memento(snap);
+  expect(tape.lines[0].word_bits == 8, "restore puts BYTE width back");
+
+  const std::string saved = tape.serialize();
+  expect(saved.find("#lc-mode 10 1 8 0") != std::string::npos, "BYTE width is stored on the tape");
+  lc::Tape loaded;
+  loaded.deserialize(saved);
+  expect(loaded.lines.size() == 2, "width metadata is not a tape row");
+  expect(loaded.lines[0].programmer && loaded.lines[0].word_bits == 8, "BYTE width reloads");
+  loaded.recalculate(engine, qword);
+  expect_eq(loaded.lines[0].result.format(false, 20), "255", "reloaded BYTE NOT 0 stays 255");
+  expect_eq(loaded.lines[1].result.format(false, 20), "0", "reloaded BYTE shift stays 0");
+
+  lc::Tape legacy;
+  legacy.deserialize("# lunduke-calculator tape 2\n#lc-mode 16 1\nFF\n");
+  expect(legacy.lines.size() == 1 && legacy.lines[0].programmer && legacy.lines[0].input_base == 16,
+         "legacy mode line without width still loads");
+  expect(legacy.lines[0].word_bits == 64, "legacy programmer line defaults to QWORD");
+}
+
 }  // namespace
 
 void test_release_12_impl(int& passed, int& failed);
@@ -1066,6 +1113,7 @@ int main() {
   test_release_1106();
   test_audit_round();
   test_deep_percent_chain();
+  test_round3_fixes();
   std::cout << g_passed << " passed, " << g_failed << " failed\n";
   return g_failed == 0 ? 0 : 1;
 }

@@ -94,4 +94,12 @@ std::string complete_ans_operator(const std::string& typed) {
   return {};
 }
 
+std::string complete_typed_ans_operator(const std::string& typed) {
+  const std::string low = lower_ascii(trim_copy(typed));
+  // NOT is a prefix operator. Completing it to "NOT ans" as soon as the
+  // third letter lands would turn a typed "NOT 0" into "NOT ans 0".
+  if (low == "not") return {};
+  return complete_ans_operator(typed);
+}
+
 }  // namespace lc

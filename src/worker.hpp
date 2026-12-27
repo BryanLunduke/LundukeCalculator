@@ -24,6 +24,8 @@ struct CalcRequest {
   // Parallel to inputs. Empty means every line was entered in decimal.
   std::vector<int> input_bases;
   std::vector<char> programmer_lines;
+  std::vector<int> word_bits_lines;
+  std::vector<char> word_signed_lines;
   std::vector<char> rpn_lines;
   std::vector<Value> rpn_results;
   std::vector<std::string> rpn_errors;

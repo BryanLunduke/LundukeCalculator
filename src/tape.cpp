@@ -76,16 +76,6 @@ bool stopped(const Options& opt) {
   return opt.cancel && opt.cancel->load(std::memory_order_relaxed);
 }
 
-Options options_for_line(const TapeLine& line, const Options& opt) {
-  Options out = opt;
-  int base = line.input_base;
-  if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
-  out.input_base = base;
-  out.programmer = line.programmer;
-  out.bare_hex = line.programmer && base == 16;
-  return out;
-}
-
 void apply_output(TapeLine& line, const EvalOutput& out, int lead) {
   line.result = out.value;
   line.error_begin = -1;
@@ -105,12 +95,64 @@ void apply_output(TapeLine& line, const EvalOutput& out, int lead) {
 
 }  // namespace
 
+int clamp_word_bits(int bits, int fallback) {
+  if (bits == 8 || bits == 16 || bits == 32 || bits == 64) return bits;
+  if (fallback == 8 || fallback == 16 || fallback == 32 || fallback == 64) return fallback;
+  return 64;
+}
+
+Options options_for_line(const TapeLine& line, const Options& opt) {
+  Options out = opt;
+  int base = line.input_base;
+  if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
+  out.input_base = base;
+  out.programmer = line.programmer;
+  out.bare_hex = line.programmer && base == 16;
+  if (line.programmer) {
+    out.word_bits = clamp_word_bits(line.word_bits, opt.word_bits);
+    out.word_signed = line.word_signed;
+  }
+  return out;
+}
+
+void restore_rpn_payload(TapeLine& line, const Options& opt) {
+  const std::string trimmed = trim_copy(line.input);
+  line.rpn = true;
+  line.kind = LineKind::Rpn;
+  line.defined.clear();
+  line.refs.clear();
+  line.uses_ans = false;
+  line.uses_section = false;
+  line.in_cycle = false;
+  line.analyzed = true;
+  std::string body = trimmed;
+  if (trimmed.compare(0, 6, "// rpn") == 0) body = trim_copy(trimmed.substr(6));
+  const auto eq = body.rfind("  =  ");
+  if (eq != std::string::npos) {
+    const std::string rhs = trim_copy(body.substr(eq + 5));
+    line.input = trim_copy(body.substr(0, eq));
+    if (rhs.empty()) return;
+    Engine engine;
+    Environment env;
+    EvalOutput out = engine.evaluate(rhs, env, opt);
+    if (out.value.ok()) {
+      line.result = out.value;
+      line.error.clear();
+    } else {
+      line.error = rhs;
+      line.result = Value::error(rhs);
+    }
+    return;
+  }
+  line.input = body;
+}
+
 bool magic_tape_line(const std::string& trimmed) {
   return trimmed == "# lunduke-calculator tape 1" || trimmed == "# lunduke-calculator tape 2";
 }
 
-bool parse_mode_line(const std::string& trimmed, int& base, bool& programmer) {
-  // "#lc-mode <base> <0|1>" applies to the following tape line.
+bool parse_mode_line(const std::string& trimmed, int& base, bool& programmer, int& bits, bool& signed_mode) {
+  // "#lc-mode <base> <0|1> [bits signed]" applies to the following tape line.
   const std::string prefix = "#lc-mode ";
   if (trimmed.compare(0, prefix.size(), prefix) != 0) return false;
   std::istringstream in(trimmed.substr(prefix.size()));
@@ -118,6 +160,14 @@ bool parse_mode_line(const std::string& trimmed, int& base, bool& programmer) {
   if (!(in >> base >> flag)) return false;
   if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
   programmer = flag != 0;
+  bits = 64;
+  signed_mode = false;
+  int extra_bits = 0;
+  int extra_signed = 0;
+  if (in >> extra_bits) {
+    bits = clamp_word_bits(extra_bits, 64);
+    if (in >> extra_signed) signed_mode = extra_signed != 0;
+  }
   return true;
 }
 
@@ -150,9 +200,10 @@ void Tape::add_rpn_line(const std::string& input, const Value& result, const std
 void Tape::set_line(int index, const std::string& input) {
   if (index < 0 || index >= static_cast<int>(lines.size())) return;
   TapeLine& line = lines[static_cast<std::size_t>(index)];
+  const bool keep_rpn = line.rpn && trim_copy(input) == trim_copy(line.input);
   line.input = input;
   line.analyzed = false;
-  line.rpn = false;
+  if (!keep_rpn) line.rpn = false;
 }
 
 void Tape::remove_line(int index) {
@@ -174,31 +225,7 @@ void Tape::analyze_line(int index, const Options& opt) {
   }
   const std::string trimmed = trim_copy(line.input);
   if (trimmed.compare(0, 6, "// rpn") == 0) {
-    line.rpn = true;
-    line.kind = LineKind::Rpn;
-    line.defined.clear();
-    line.refs.clear();
-    line.uses_ans = false;
-    line.uses_section = false;
-    line.in_cycle = false;
-    line.analyzed = true;
-    const auto eq = trimmed.rfind("  =  ");
-    if (eq != std::string::npos) {
-      const std::string rhs = trim_copy(trimmed.substr(eq + 5));
-      Engine engine;
-      Environment env;
-      EvalOutput out = engine.evaluate(rhs, env, opt);
-      if (out.value.ok()) {
-        line.result = out.value;
-        line.error.clear();
-      } else if (!rhs.empty()) {
-        line.error = rhs;
-        line.result = Value::error(rhs);
-      }
-      line.input = trim_copy(trimmed.substr(6, eq - 6));
-    } else {
-      line.input = trim_copy(trimmed.substr(6));
-    }
+    restore_rpn_payload(line, opt);
     return;
   }
   const Prepared prep = prepare_line(line.input);
@@ -455,7 +482,11 @@ std::string Tape::serialize() const {
     if (modes && (line.programmer || line.input_base != 10)) {
       int base = line.input_base;
       if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
-      os << "#lc-mode " << base << " " << (line.programmer ? 1 : 0) << "\n";
+      os << "#lc-mode " << base << " " << (line.programmer ? 1 : 0);
+      if (line.programmer) {
+        os << " " << clamp_word_bits(line.word_bits, 64) << " " << (line.word_signed ? 1 : 0);
+      }
+      os << "\n";
     }
     if (line.rpn || line.kind == LineKind::Rpn) {
       os << "// rpn " << sanitize_utf8(line.input);
@@ -493,6 +524,8 @@ void Tape::deserialize(const std::string& text) {
   bool tape2 = false;
   int pending_base = 10;
   bool pending_programmer = false;
+  int pending_bits = 64;
+  bool pending_signed = false;
   bool have_mode = false;
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
@@ -506,9 +539,13 @@ void Tape::deserialize(const std::string& text) {
     }
     int base = 10;
     bool programmer = false;
-    if (tape2 && parse_mode_line(trimmed, base, programmer)) {
+    int bits = 64;
+    bool signed_mode = false;
+    if (tape2 && parse_mode_line(trimmed, base, programmer, bits, signed_mode)) {
       pending_base = base;
       pending_programmer = programmer;
+      pending_bits = bits;
+      pending_signed = signed_mode;
       have_mode = true;
       continue;
     }
@@ -516,9 +553,16 @@ void Tape::deserialize(const std::string& text) {
     if (have_mode) {
       lines.back().input_base = pending_base;
       lines.back().programmer = pending_programmer;
+      lines.back().word_bits = pending_bits;
+      lines.back().word_signed = pending_signed;
       have_mode = false;
       pending_base = 10;
       pending_programmer = false;
+      pending_bits = 64;
+      pending_signed = false;
+    }
+    if (trim_copy(lines.back().input).compare(0, 6, "// rpn") == 0) {
+      restore_rpn_payload(lines.back(), Options{});
     }
   }
 }
