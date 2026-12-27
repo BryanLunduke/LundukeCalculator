@@ -369,6 +369,58 @@ void test_round6() {
   expect_eq(parsed.error, "Unknown character 'α'", "parse error names alpha");
 }
 
+void test_round7() {
+  lc::SmartPaste thin = lc::interpret_paste("1\xE2\x80\x89" "234");
+  expect(thin.single, "thin space thousands grouping is rewritten");
+  expect_eq(thin.text, "1234", "1 thin-space 234 becomes 1234");
+  lc::SmartPaste narrow = lc::interpret_paste("1\xE2\x80\xAF" "234");
+  expect(narrow.single, "narrow NBSP thousands grouping is rewritten");
+  expect_eq(narrow.text, "1234", "1 narrow-NBSP 234 becomes 1234");
+
+  std::string nul = "2+2";
+  nul.push_back('\0');
+  nul += "+9";
+  expect_eq(lc::sanitize_utf8(nul), "2+2\xEF\xBF\xBD+9", "sanitize replaces a NUL byte");
+  expect_eq(lc::unknown_input_message(std::string(1, '\0'), 0), "Unknown character '\xEF\xBF\xBD'",
+            "NUL error text stays a complete C string");
+
+  lc::Engine engine;
+  lc::Environment env;
+  lc::Options opt;
+  lc::Tape bom;
+  bom.deserialize(std::string("\xEF\xBB\xBF") + "# lunduke-calculator tape 1\n2+2\n3+3\n");
+  expect(bom.lines.size() == 2, "BOM tape header is not kept as a line");
+  expect_eq(bom.lines[0].input, "2+2", "BOM tape first expression");
+  bom.recalculate(engine, opt);
+  expect(bom.lines[0].error.empty() && bom.lines[1].error.empty(), "BOM tape evaluates cleanly");
+  expect_eq(bom.lines[0].result.format(false, 12), "4", "BOM tape 2+2");
+  expect_eq(bom.lines[1].result.format(false, 12), "6", "BOM tape 3+3");
+  expect(bom.serialize().find("# lunduke-calculator tape 1") == 0, "BOM tape serializes one header");
+  expect(bom.serialize().find("# lunduke-calculator tape 1", 1) == std::string::npos,
+         "BOM tape does not duplicate the header");
+
+  lc::Tape plain;
+  plain.deserialize(std::string("\xEF\xBB\xBF") + "2+2\n");
+  expect(plain.lines.size() == 1, "BOM plain-text file loads one line");
+  expect_eq(plain.lines[0].input, "2+2", "BOM is stripped from a plain expression file");
+  plain.recalculate(engine, opt);
+  expect(plain.lines[0].error.empty(), "BOM plain expression evaluates");
+
+  lc::Tape nultape;
+  std::string raw = "# lunduke-calculator tape 1\n2+2";
+  raw.push_back('\0');
+  raw += "+9\n";
+  nultape.deserialize(raw);
+  expect(nultape.lines.size() == 1, "NUL tape keeps one expression line");
+  expect(nultape.lines[0].input.find('\0') == std::string::npos, "loaded tape drops the raw NUL");
+  expect(nultape.lines[0].input.find("\xEF\xBF\xBD") != std::string::npos, "NUL becomes the replacement character");
+  expect_eq(nultape.lines[0].input, "2+2\xEF\xBF\xBD+9", "NUL tape line stays complete");
+  nultape.recalculate(engine, opt);
+  expect(!nultape.lines[0].error.empty(), "NUL tape line reports an error");
+  expect(nultape.lines[0].error.find('\0') == std::string::npos, "NUL error text is not truncated");
+  expect(nultape.lines[0].error.find("Unknown character") != std::string::npos, "NUL error names the character");
+}
+
 void test_release_12_impl(int& passed, int& failed) {
   g_passed = &passed;
   g_failed = &failed;
@@ -379,4 +431,5 @@ void test_release_12_impl(int& passed, int& failed) {
   test_suggest_paste_bits();
   test_cancel();
   test_round6();
+  test_round7();
 }

@@ -152,10 +152,14 @@ FloatWindow::FloatWindow(Gtk::Window& parent) {
   f32_.set_active(true);
   value_.set_xalign(0);
   value_.set_selectable(true);
+  value_.set_line_wrap(true);
+  value_.set_line_wrap_mode(Pango::WRAP_CHAR);
+  value_.set_max_width_chars(42);
   kind_.set_xalign(0);
   exact_.set_xalign(0);
   exact_.set_selectable(true);
   exact_.set_line_wrap(true);
+  exact_.set_line_wrap_mode(Pango::WRAP_CHAR);
   exact_.set_max_width_chars(42);
   exponent_.set_width_chars(8);
   unbiased_.set_width_chars(8);
@@ -232,6 +236,12 @@ void FloatWindow::show_value(const Value& value, int bits, bool signed_mode) {
   shown_ = value;
   have_shown_ = true;
   refresh_fields();
+}
+
+void FloatWindow::set_float64(bool on) {
+  if (on) f64_.set_active(true);
+  else f32_.set_active(true);
+  if (have_shown_) refresh_fields();
 }
 
 void FloatWindow::refresh_fields() {

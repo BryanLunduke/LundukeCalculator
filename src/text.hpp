@@ -38,6 +38,15 @@ inline bool starts_with(const std::string& s, const std::string& p) {
   return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
 }
 
+// Drop a leading UTF-8 BOM so a saved tape header is still recognized.
+inline std::string strip_utf8_bom(std::string s) {
+  if (s.size() >= 3 && static_cast<unsigned char>(s[0]) == 0xEF && static_cast<unsigned char>(s[1]) == 0xBB &&
+      static_cast<unsigned char>(s[2]) == 0xBF) {
+    s.erase(0, 3);
+  }
+  return s;
+}
+
 inline std::string encode_utf8(unsigned int cp) {
   if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return "";
   std::string out;
@@ -102,6 +111,8 @@ inline std::string unknown_input_message(const std::string& in, std::size_t i) {
   std::size_t len = 1;
   unsigned int cp = 0;
   if (decode_utf8_at(in, i, len, cp)) {
+    // A raw NUL would truncate GTK/Pango C strings, so name the replacement.
+    if (cp == 0) return "Unknown character '\xEF\xBF\xBD'";
     return std::string("Unknown character '") + encode_utf8(cp) + "'";
   }
   const unsigned char b = i < in.size() ? static_cast<unsigned char>(in[i]) : 0;
@@ -134,7 +145,9 @@ inline std::string sanitize_utf8(const std::string& in) {
   while (i < n) {
     const unsigned char c = p[i];
     if (c < 0x80) {
-      out.push_back(static_cast<char>(c));
+      // NUL is valid in std::string but truncates GTK/Pango C-string APIs.
+      if (c == 0) replacement();
+      else out.push_back(static_cast<char>(c));
       ++i;
       continue;
     }

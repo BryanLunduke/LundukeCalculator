@@ -75,17 +75,25 @@ printf '%s\n' "$out" | grep -F "session_last2=4+4" >/dev/null || {
 # Close the active extra tape with Ctrl+W, then quit so the session is rewritten.
 close_log=$(mktemp)
 HOME="$home" xvfb-run -a env LUNDUKE_CALC_TAPE=1 LUNDUKE_CALC_NOANIM=1 \
-  timeout 12 sh -c '
+  timeout 20 sh -c '
     matchbox-window-manager >/dev/null 2>&1 &
     wm=$!
     "$1" >"$2" 2>&1 &
     app=$!
-    sleep 0.8
+    n=0
+    while [ "$n" -lt 25 ]; do
+      if timeout 1 xdotool search --name "Lunduke Calculator" >/dev/null 2>&1; then
+        break
+      fi
+      n=$((n + 1))
+      sleep 0.2
+    done
     timeout 4 xdotool search --name "Lunduke Calculator" windowactivate --sync
-    timeout 4 xdotool key --clearmodifiers ctrl+w
     sleep 0.3
-    timeout 4 xdotool key --clearmodifiers ctrl+q
+    timeout 4 xdotool key --clearmodifiers ctrl+w
     sleep 0.4
+    timeout 4 xdotool key --clearmodifiers ctrl+q
+    sleep 0.5
     kill "$app" 2>/dev/null || true
     wait "$app" 2>/dev/null || true
     kill "$wm" 2>/dev/null || true

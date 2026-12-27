@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -263,6 +264,25 @@ bool same_tape_path(const std::string& a, const std::string& b) {
   return canon_tape_path(a) == canon_tape_path(b);
 }
 
+// Follow symlinks, then require a regular file so FIFOs and device nodes
+// cannot hang Glib::file_get_contents.
+bool regular_tape_file(const std::string& path) {
+  if (path.empty()) return false;
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0) return false;
+  return S_ISREG(st.st_mode);
+}
+
+bool read_regular_file(const std::string& path, std::string& text) {
+  if (!regular_tape_file(path)) return false;
+  try {
+    text = Glib::file_get_contents(path);
+    return true;
+  } catch (const Glib::Error&) {
+    return false;
+  }
+}
+
 }  // namespace
 
 MainWindow::MainWindow(gint64 started_us, bool self_test)
@@ -469,11 +489,11 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
         }
       }
       if (const char* extra = std::getenv("LUNDUKE_CALC_TAPE2")) {
-        try {
+        std::string text;
+        if (read_regular_file(extra, text)) {
           new_tape_tab();
-          tape().deserialize(Glib::file_get_contents(extra));
+          tape().deserialize(text);
           recalc();
-        } catch (const Glib::Error&) {
         }
       }
       if (std::getenv("LUNDUKE_CALC_PASTE_PROMPT")) {
@@ -951,18 +971,14 @@ void MainWindow::load_session() {
   settings_.load();
   const bool demo = std::getenv("LUNDUKE_CALC_DEMO") != nullptr;
   if (!demo && Glib::file_test(tape_path(), Glib::FILE_TEST_EXISTS)) {
-    try {
-      docs_[0].tape.deserialize(Glib::file_get_contents(tape_path()));
-    } catch (const Glib::Error&) {
-      docs_[0].tape.clear();
-    }
+    std::string text;
+    if (read_regular_file(tape_path(), text)) docs_[0].tape.deserialize(text);
+    else docs_[0].tape.clear();
   }
   if (!demo && Glib::file_test(session_rpn_file(0), Glib::FILE_TEST_EXISTS)) {
-    try {
-      if (deserialize_rpn(engine_, Glib::file_get_contents(session_rpn_file(0)), docs_[0].rpn)) {
-        docs_[0].have_rpn = true;
-      }
-    } catch (const Glib::Error&) {
+    std::string text;
+    if (read_regular_file(session_rpn_file(0), text) && deserialize_rpn(engine_, text, docs_[0].rpn)) {
+      docs_[0].have_rpn = true;
     }
   }
   if (const char* open_path = std::getenv("LUNDUKE_CALC_OPEN")) {
@@ -1012,24 +1028,18 @@ void MainWindow::load_session() {
       }
       const std::string tape_file = session_tape_file(i);
       if (Glib::file_test(tape_file, Glib::FILE_TEST_EXISTS)) {
-        try {
-          extra.tape.deserialize(Glib::file_get_contents(tape_file));
-        } catch (const Glib::Error&) {
-          extra.tape.clear();
-        }
+        std::string text;
+        if (read_regular_file(tape_file, text)) extra.tape.deserialize(text);
+        else extra.tape.clear();
       } else if (!extra.path.empty() && Glib::file_test(extra.path, Glib::FILE_TEST_EXISTS)) {
-        try {
-          extra.tape.deserialize(Glib::file_get_contents(extra.path));
-        } catch (const Glib::Error&) {
-          extra.tape.clear();
-        }
+        std::string text;
+        if (read_regular_file(extra.path, text)) extra.tape.deserialize(text);
+        else extra.tape.clear();
       }
       if (Glib::file_test(session_rpn_file(i), Glib::FILE_TEST_EXISTS)) {
-        try {
-          if (deserialize_rpn(engine_, Glib::file_get_contents(session_rpn_file(i)), extra.rpn)) {
-            extra.have_rpn = true;
-          }
-        } catch (const Glib::Error&) {
+        std::string text;
+        if (read_regular_file(session_rpn_file(i), text) && deserialize_rpn(engine_, text, extra.rpn)) {
+          extra.have_rpn = true;
         }
       }
       docs_.push_back(std::move(extra));
@@ -2917,6 +2927,25 @@ bool MainWindow::check_layout(std::string& why) {
     return false;
   }
 
+  // Thin space and narrow no-break space are thousands separators.
+  set_face(0);
+  entry_.set_text("");
+  Gtk::Clipboard::get()->set_text("1\xE2\x80\x89" "234");
+  paste_clipboard();
+  pump();
+  if (entry_.get_text() != "1234") {
+    why = "thin-space paste did not become 1234, entry is " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("");
+  Gtk::Clipboard::get()->set_text("1\xE2\x80\xAF" "234");
+  paste_clipboard();
+  pump();
+  if (entry_.get_text() != "1234") {
+    why = "narrow NBSP paste did not become 1234, entry is " + entry_.get_text();
+    return false;
+  }
+
   // Finding 5: HEX does not rewrite currency into a decimal token.
   set_face(2);
   set_prog_base(16);
@@ -2965,6 +2994,38 @@ bool MainWindow::check_layout(std::string& why) {
     return false;
   }
   if (field_win_) field_win_->hide();
+
+  // A float64 subnormal has a huge exact decimal; the inspector must stay compact.
+  set_face(2);
+  set_prog_width(64);
+  set_prog_base(16);
+  tape().clear();
+  entry_.set_text("116C2");
+  commit_entry();
+  wait_ok(1);
+  open_tool("float");
+  pump();
+  if (!float_win_ || !float_win_->get_visible()) {
+    why = "Float Inspector did not open for a subnormal";
+    return false;
+  }
+  float_win_->set_float64(true);
+  pump();
+  {
+    Gtk::Requisition tmin;
+    Gtk::Requisition tnat;
+    float_win_->get_preferred_size(tmin, tnat);
+    const int tw = float_win_->get_allocated_width();
+    const int th = float_win_->get_allocated_height();
+    if (tmin.width > 640 || tnat.width > 640 || tw > 640) {
+      why = "Float Inspector grew too wide on a subnormal: natural " + std::to_string(tnat.width) +
+            " allocated " + std::to_string(tw) + "x" + std::to_string(th);
+      float_win_->hide();
+      return false;
+    }
+  }
+  float_win_->hide();
+  set_prog_base(10);
 
   // Findings 15-16: postfix keys need a value, and x^2 ignores a trailing operator.
   set_face(1);
@@ -3921,9 +3982,15 @@ bool MainWindow::save_all_tapes() {
   save_error_.clear();
   ensure_directories();
   stash_rpn();
-  try {
-    for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
-      TapeDoc& item = docs_[static_cast<std::size_t>(i)];
+  bool ok = true;
+  auto note_save_error = [this, &ok](const std::string& message) {
+    ok = false;
+    if (save_error_.empty()) save_error_ = message;
+    std::cerr << "lunduke-calculator: " << message << "\n";
+  };
+  for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
+    TapeDoc& item = docs_[static_cast<std::size_t>(i)];
+    try {
       const std::string text = item.tape.serialize();
       Glib::file_set_contents(session_tape_file(i), text);
       if (!item.path.empty() && item.path != session_tape_file(i) && item.path != tape_path()) {
@@ -3931,7 +3998,13 @@ bool MainWindow::save_all_tapes() {
       }
       if (item.have_rpn) Glib::file_set_contents(session_rpn_file(i), serialize_rpn(item.rpn));
       else remove_session_file(session_rpn_file(i));
+    } catch (const Glib::Error& err) {
+      note_save_error(err.what());
+    } catch (const std::exception& err) {
+      note_save_error(err.what());
     }
+  }
+  try {
     Glib::KeyFile file;
     file.set_integer("session", "count", static_cast<int>(docs_.size()));
     file.set_integer("session", "active", active_doc_);
@@ -3941,15 +4014,22 @@ bool MainWindow::save_all_tapes() {
       file.set_string("session", "path" + std::to_string(i), item.path);
     }
     file.save_to_file(session_manifest_path());
+  } catch (const Glib::Error& err) {
+    note_save_error(err.what());
+  } catch (const std::exception& err) {
+    note_save_error(err.what());
+  }
+  try {
     for (int i = static_cast<int>(docs_.size()); i < 64; ++i) {
       remove_session_file(session_tape_file(i));
       remove_session_file(session_rpn_file(i));
     }
   } catch (const Glib::Error& err) {
-    save_error_ = err.what();
-    return false;
+    note_save_error(err.what());
+  } catch (const std::exception& err) {
+    note_save_error(err.what());
   }
-  return true;
+  return ok;
 }
 
 void MainWindow::save_state() {
@@ -3989,6 +4069,14 @@ void MainWindow::dump_session() const {
     if (!item.tape.lines.empty()) {
       std::cerr << "session_first" << i << "=" << item.tape.lines.front().input << "\n";
       std::cerr << "session_last" << i << "=" << item.tape.lines.back().input << "\n";
+    }
+    int errors = 0;
+    for (const TapeLine& line : item.tape.lines) {
+      if (!line.error.empty()) ++errors;
+    }
+    std::cerr << "session_errors" << i << "=" << errors << "\n";
+    if (!item.tape.lines.empty() && !item.tape.lines.back().error.empty()) {
+      std::cerr << "session_lasterr" << i << "=" << item.tape.lines.back().error << "\n";
     }
     if (item.have_rpn && !item.rpn.stack.empty()) {
       std::cerr << "session_rpnx" << i << "=" << item.rpn.stack.front().format(false, 12) << "\n";
@@ -4077,6 +4165,13 @@ bool MainWindow::open_tape_path(const std::string& path, bool cli) {
     remember_recent(path);
     if (!settings_.show_tape) set_show_tape(true);
     return true;
+  }
+  struct stat st;
+  if (stat(path.c_str(), &st) == 0 && !S_ISREG(st.st_mode)) {
+    const std::string message = "cannot open tape file " + path + ": not a regular file";
+    if (cli) std::cerr << "lunduke-calculator: " << message << "\n";
+    set_status(message);
+    return false;
   }
   try {
     const std::string text = Glib::file_get_contents(path);

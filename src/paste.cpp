@@ -107,6 +107,12 @@ std::string ascii_group_spaces(const std::string& in) {
       i += 2;
       continue;
     }
+    // Thin space and narrow no-break space are also used as thousands marks.
+    if (starts_utf8(in, i, "\xE2\x80\x89", 3) || starts_utf8(in, i, "\xE2\x80\xAF", 3)) {
+      out.push_back(' ');
+      i += 3;
+      continue;
+    }
     out.push_back(in[i]);
     ++i;
   }
