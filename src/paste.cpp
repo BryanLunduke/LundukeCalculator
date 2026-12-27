@@ -216,6 +216,13 @@ bool rewrite_one(const std::string& raw_in, std::string& out, bool& rewrote) {
     rewrote = currency;
     return true;
   }
+  // A single comma plus exactly three digits is thousands grouping: 1,234
+  // and 12,345 become 1234 and 12345. Two-digit 1,23 stays a decimal rewrite.
+  if (sep == ',' && groups_of_three(compact, ',')) {
+    out = sign + digits_only(compact);
+    rewrote = true;
+    return true;
+  }
   if (!currency) return false;
   out = sign + ip + fp;
   rewrote = true;

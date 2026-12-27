@@ -2724,4 +2724,10 @@ std::string literal_for_bits(const std::vector<int>& bits_lsb, int base, bool si
   return from_pattern(pattern, bits, signed_mode).get_str(10);
 }
 
+std::string programmer_copy_text(const Value& value, int base, int bits, bool signed_mode) {
+  const WordView view = word_view(value, bits, signed_mode);
+  if (!view.ok) return value.edit_text(false, 20);
+  return literal_for_bits(view.bits, base, signed_mode);
+}
+
 }  // namespace lc

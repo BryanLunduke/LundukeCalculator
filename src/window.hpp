@@ -40,6 +40,8 @@
 #include <gtkmm/printcontext.h>
 #include <gtkmm/window.h>
 
+#include <sigc++/connection.h>
+
 #include <cstdint>
 #include <deque>
 #include <memory>
@@ -67,6 +69,7 @@ struct TapeDoc {
 class MainWindow : public Gtk::Window {
  public:
   MainWindow(gint64 started_us, bool self_test);
+  ~MainWindow() override;
   void export_pdf(const std::string& path);
   void refit();
   bool check_layout(std::string& why);
@@ -113,6 +116,10 @@ class MainWindow : public Gtk::Window {
   void show_active_tape();
   void remember_recent(const std::string& path);
   void rebuild_recent_menu();
+  int find_open_path(const std::string& path) const;
+  bool open_tape_path(const std::string& path, bool cli);
+  void wait_for_eval();
+  std::string copy_text_for(const Value& value) const;
   Tape& tape() { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
   const Tape& tape() const { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
   TapeDoc& doc() { return docs_[static_cast<std::size_t>(active_doc_)]; }
@@ -210,7 +217,13 @@ class MainWindow : public Gtk::Window {
   Engine engine_;
   std::deque<TapeDoc> docs_;
   int active_doc_ = 0;
+  // Keep the live RPN machine with the tape documents so a notebook teardown
+  // during destruction cannot snapshot a machine that has already gone away.
+  RpnEngine rpn_;
   CalcWorker worker_;
+  bool destroying_ = false;
+  sigc::connection switch_page_conn_;
+  std::string pending_open_path_;
   std::uint64_t generation_ = 0;
   bool busy_ = false;
   bool calc_pending_ = false;
@@ -238,7 +251,6 @@ class MainWindow : public Gtk::Window {
   std::unique_ptr<Keypad> sci_pad_;
   std::unique_ptr<Keypad> prog_pad_;
   std::unique_ptr<Keypad> rpn_pad_;
-  RpnEngine rpn_;
   std::unique_ptr<FloatWindow> float_win_;
   std::unique_ptr<AsciiWindow> ascii_win_;
   std::unique_ptr<FieldWindow> field_win_;

@@ -196,8 +196,22 @@ void test_suggest_paste_bits() {
   expect_eq(money.text, "1234.56", "grouped dollars");
   lc::SmartPaste euro = lc::interpret_paste("1.234,56 EUR");
   expect_eq(euro.text, "1234.56", "European grouping");
-  lc::SmartPaste ambiguous = lc::interpret_paste("1,234");
-  expect(!ambiguous.single && !ambiguous.column, "a lone 1,234 is left alone");
+  lc::SmartPaste thousands = lc::interpret_paste("1,234");
+  expect(thousands.single, "a lone 1,234 is thousands grouping");
+  expect_eq(thousands.text, "1234", "1,234 strips the thousands comma");
+  lc::SmartPaste grouped = lc::interpret_paste("12,345.67");
+  expect(grouped.single, "12,345.67 is grouped thousands with a decimal");
+  expect_eq(grouped.text, "12345.67", "12,345.67 drops the thousands comma");
+  lc::SmartPaste millions = lc::interpret_paste("1,234,567");
+  expect(millions.single, "1,234,567 is thousands grouping");
+  expect_eq(millions.text, "1234567", "1,234,567 drops grouping commas");
+  lc::SmartPaste euro_decimal = lc::interpret_paste("1,23");
+  expect(euro_decimal.single, "1,23 stays a decimal rewrite");
+  expect_eq(euro_decimal.text, "1.23", "two-digit comma is a decimal mark");
+  lc::SmartPaste max_call = lc::interpret_paste("max(1,234)");
+  expect(!max_call.single && !max_call.column, "max(1,234) is not rewritten");
+  lc::SmartPaste gcd_call = lc::interpret_paste("gcd(12,345)");
+  expect(!gcd_call.single && !gcd_call.column, "gcd(12,345) is not rewritten");
   lc::SmartPaste hinted = lc::interpret_paste("$1,234");
   expect_eq(hinted.text, "1234", "currency makes 1,234 thousands");
   lc::SmartPaste col = lc::interpret_paste("1.25\n2.50\n3\n");
@@ -250,6 +264,20 @@ void test_suggest_paste_bits() {
   const lc::IeeeView one = lc::decode_ieee(0x3f800000ULL, 32);
   expect_eq(one.exact, "1", "float32 one");
   expect(one.sign == 0 && one.exponent == 127 && one.mantissa == 0, "float32 fields of 1");
+  const lc::Value half = lc::Value::rational(lc::q_make(3, 2));
+  const lc::IeeeView half32 = lc::decode_ieee(lc::ieee_bits_from_value(half, 32), 32);
+  expect_eq(half32.exact, "1.5", "float32 inspects rational 1.5");
+  expect(half32.kind == "normal" && half32.exponent == 127 && half32.mantissa == 0x400000ULL,
+         "float32 1.5 fields");
+  expect(lc::ieee_bits_from_value(half, 32) == 0x3FC00000ULL, "float32 bits of 1.5");
+  const lc::IeeeView half64 = lc::decode_ieee(lc::ieee_bits_from_value(half, 64), 64);
+  expect_eq(half64.exact, "1.5", "float64 inspects rational 1.5");
+  expect(half64.kind == "normal" && half64.exponent == 1023 && half64.mantissa == 0x8000000000000ULL,
+         "float64 1.5 fields");
+  expect(lc::ieee_bits_from_value(half, 64) == 0x3FF8000000000000ULL, "float64 bits of 1.5");
+  const lc::Value word255 = lc::Value::rational(255);
+  expect(lc::ieee_bits_from_value(word255, 32) == 255, "integer 255 keeps raw word bits");
+  expect(lc::ieee_bits_from_value(lc::Value::rational(0), 32) == 0, "integer 0 stays zero bits");
   const lc::IeeeView tenth = lc::decode_ieee(0x3dcccccdULL, 32);
   expect_eq(tenth.exact, "0.100000001490116119384765625", "exact float32 0.1");
   expect(lc::encode_ieee(one.sign, one.exponent, one.mantissa, 32) == 0x3f800000ULL, "encode round-trip");

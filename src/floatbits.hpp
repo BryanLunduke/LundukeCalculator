@@ -11,6 +11,8 @@
 
 namespace lc {
 
+class Value;
+
 struct IeeeView {
   int width = 32;
   int sign = 0;
@@ -27,6 +29,9 @@ IeeeView decode_ieee(std::uint64_t bits, int width);
 std::uint64_t encode_ieee(int sign, std::uint64_t exponent, std::uint64_t mantissa, int width);
 std::uint64_t ieee_from_double_bits(double value);
 std::uint64_t ieee_from_float_bits(float value);
+// Integer rationals keep their raw word bits. Non-integers and reals convert
+// to IEEE-754 binary32/binary64 so 1.5 inspects as 1.5 rather than 0.
+std::uint64_t ieee_bits_from_value(const Value& value, int width);
 
 struct BitField {
   std::string name;

@@ -171,6 +171,14 @@ test(
   is_parallel: false,
   env: [lsan],
 )
+test(
+  'round5',
+  find_program('sh'),
+  args: [meson.current_source_dir() / 'tests/round5.sh', calculator.full_path()],
+  timeout: 90,
+  is_parallel: false,
+  env: [lsan],
+)
 
 install_data(
   'data/org.lunduke.LundukeCalculator.desktop',

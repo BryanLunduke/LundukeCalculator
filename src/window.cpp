@@ -213,6 +213,21 @@ void remove_session_file(const std::string& path) {
   if (Glib::file_test(path, Glib::FILE_TEST_EXISTS)) unlink(path.c_str());
 }
 
+std::string canon_tape_path(const std::string& path) {
+  if (path.empty()) return path;
+  try {
+    return Glib::canonicalize_filename(path);
+  } catch (const Glib::Error&) {
+    return path;
+  }
+}
+
+bool same_tape_path(const std::string& a, const std::string& b) {
+  if (a.empty() || b.empty()) return false;
+  if (a == b) return true;
+  return canon_tape_path(a) == canon_tape_path(b);
+}
+
 }  // namespace
 
 MainWindow::MainWindow(gint64 started_us, bool self_test)
@@ -294,8 +309,8 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   notebook_.set_show_tabs(false);
   notebook_.set_show_border(false);
   attach_loaded_tapes();
-  notebook_.signal_switch_page().connect([this](Gtk::Widget*, guint page) {
-    if (updating_) return;
+  switch_page_conn_ = notebook_.signal_switch_page().connect([this](Gtk::Widget*, guint page) {
+    if (destroying_ || updating_) return;
     switch_doc(static_cast<int>(page));
   });
   paned_.pack1(right_, true, true);
@@ -351,6 +366,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   }
   load_rpn();
   wire();
+  if (!pending_open_path_.empty()) open_tape_path(pending_open_path_, true);
   if (settings_.faceplate == 0) set_face(0);
   tape_view_.refresh();
 
@@ -458,6 +474,11 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   if (std::getenv("LUNDUKE_CALC_TIMING")) {
     std::cerr << "after_window_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
   }
+}
+
+MainWindow::~MainWindow() {
+  destroying_ = true;
+  if (switch_page_conn_.connected()) switch_page_conn_.disconnect();
 }
 
 void MainWindow::build_menu_shell() {
@@ -905,12 +926,7 @@ void MainWindow::load_session() {
     }
   }
   if (const char* open_path = std::getenv("LUNDUKE_CALC_OPEN")) {
-    try {
-      docs_[0].tape.deserialize(Glib::file_get_contents(open_path));
-      docs_[0].path = open_path;
-      docs_[0].title = Glib::path_get_basename(open_path);
-    } catch (const Glib::Error&) {
-    }
+    pending_open_path_ = open_path;
   }
   if (!demo) {
     int count = 1;
@@ -3929,7 +3945,9 @@ void MainWindow::dump_session() const {
     const TapeDoc& item = docs_[static_cast<std::size_t>(i)];
     std::cerr << "session_title" << i << "=" << item.title << "\n";
     std::cerr << "session_lines" << i << "=" << item.tape.lines.size() << "\n";
+    std::cerr << "session_path" << i << "=" << item.path << "\n";
     if (!item.tape.lines.empty()) {
+      std::cerr << "session_first" << i << "=" << item.tape.lines.front().input << "\n";
       std::cerr << "session_last" << i << "=" << item.tape.lines.back().input << "\n";
     }
     if (item.have_rpn && !item.rpn.stack.empty()) {
@@ -3952,6 +3970,7 @@ void MainWindow::reset_draft() {
 }
 
 void MainWindow::stash_rpn() {
+  if (destroying_) return;
   if (active_doc_ < 0 || active_doc_ >= static_cast<int>(docs_.size())) return;
   TapeDoc& current = docs_[static_cast<std::size_t>(active_doc_)];
   current.rpn = rpn_.snapshot();
@@ -4002,20 +4021,27 @@ void MainWindow::clear_tape() {
   save_tape();
 }
 
-void MainWindow::open_tape() {
-  Gtk::FileChooserDialog dlg(*this, "Open a tape", Gtk::FILE_CHOOSER_ACTION_OPEN);
-  auto filter = Gtk::FileFilter::create();
-  filter->set_name("Lunduke tapes");
-  filter->add_pattern("*.tape");
-  filter->add_pattern("*.txt");
-  dlg.add_filter(filter);
-  dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
-  dlg.add_button("_Open", Gtk::RESPONSE_ACCEPT);
-  if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
-  const std::string path = dlg.get_filename();
+int MainWindow::find_open_path(const std::string& path) const {
+  if (path.empty()) return -1;
+  for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
+    if (same_tape_path(docs_[static_cast<std::size_t>(i)].path, path)) return i;
+  }
+  return -1;
+}
+
+bool MainWindow::open_tape_path(const std::string& path, bool cli) {
+  if (path.empty()) return false;
+  const int existing = find_open_path(path);
+  if (existing >= 0) {
+    if (existing != active_doc_) switch_doc(existing);
+    remember_recent(path);
+    if (!settings_.show_tape) set_show_tape(true);
+    return true;
+  }
   try {
     const std::string text = Glib::file_get_contents(path);
-    if (!tape().lines.empty() || !docs_[static_cast<std::size_t>(active_doc_)].path.empty()) new_tape_tab();
+    const bool empty_home = docs_.size() == 1 && tape().lines.empty() && doc().path.empty();
+    if (!empty_home) new_tape_tab();
     tape().deserialize(text);
     docs_[static_cast<std::size_t>(active_doc_)].path = path;
     docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
@@ -4026,9 +4052,26 @@ void MainWindow::open_tape() {
     recalc();
     tape_view_.scroll_to_bottom();
     if (!settings_.show_tape) set_show_tape(true);
+    save_all_tapes();
+    return true;
   } catch (const Glib::Error& err) {
+    if (cli) std::cerr << "lunduke-calculator: cannot open tape file " << path << "\n";
     set_status(err.what());
+    return false;
   }
+}
+
+void MainWindow::open_tape() {
+  Gtk::FileChooserDialog dlg(*this, "Open a tape", Gtk::FILE_CHOOSER_ACTION_OPEN);
+  auto filter = Gtk::FileFilter::create();
+  filter->set_name("Lunduke tapes");
+  filter->add_pattern("*.tape");
+  filter->add_pattern("*.txt");
+  dlg.add_filter(filter);
+  dlg.add_button("_Cancel", Gtk::RESPONSE_CANCEL);
+  dlg.add_button("_Open", Gtk::RESPONSE_ACCEPT);
+  if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
+  open_tape_path(dlg.get_filename(), false);
 }
 
 void MainWindow::save_tape_as() {
@@ -4075,16 +4118,21 @@ void MainWindow::draw_tape_page(const Glib::RefPtr<Gtk::PrintContext>& ctx, int 
     layout->set_text(line.input);
     cr->move_to(40, y);
     layout->show_in_cairo_context(cr);
-    const std::string result = line.error.empty() ? line.result.edit_text(settings_.fraction, settings_.digits)
-                                                  : line.error;
-    layout->set_text("    = " + result);
-    cr->move_to(40, y + 14);
-    layout->show_in_cairo_context(cr);
+    const bool evaluated = line.kind == LineKind::Expr || line.kind == LineKind::Rpn;
+    const bool has_result = evaluated && (!line.error.empty() || line.result.ok());
+    if (has_result) {
+      const std::string result = line.error.empty() ? line.result.edit_text(settings_.fraction, settings_.digits)
+                                                    : line.error;
+      layout->set_text("    = " + result);
+      cr->move_to(40, y + 14);
+      layout->show_in_cairo_context(cr);
+    }
     y += plan.row;
   }
 }
 
 void MainWindow::print_tape() {
+  wait_for_eval();
   auto op = Gtk::PrintOperation::create();
   op->set_job_name("Lunduke Calculator tape");
   auto plan = std::make_shared<PagePlan>();
@@ -4098,7 +4146,25 @@ void MainWindow::print_tape() {
   op->run(Gtk::PRINT_OPERATION_ACTION_PRINT_DIALOG, *this);
 }
 
+void MainWindow::wait_for_eval() {
+  bool needs_eval = false;
+  for (const TapeLine& line : tape().lines) {
+    if (!line.analyzed) {
+      needs_eval = true;
+      break;
+    }
+  }
+  if (needs_eval && !calc_pending_) submit_calc(-1);
+  const gint64 deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+  while ((calc_pending_ || busy_) && g_get_monotonic_time() < deadline) {
+    if (Gtk::Main::events_pending()) Gtk::Main::iteration(false);
+    else g_usleep(1000);
+  }
+  on_calc_done();
+}
+
 void MainWindow::export_pdf(const std::string& path) {
+  wait_for_eval();
   auto op = Gtk::PrintOperation::create();
   op->set_export_filename(path);
   op->set_job_name("Lunduke Calculator tape");
@@ -4282,10 +4348,17 @@ void MainWindow::redo_tape() {
   set_status("Redone");
 }
 
+std::string MainWindow::copy_text_for(const Value& value) const {
+  if (settings_.faceplate == 2) {
+    return programmer_copy_text(value, settings_.prog_base, settings_.word_bits, settings_.word_signed);
+  }
+  return value.edit_text(settings_.fraction, settings_.digits);
+}
+
 void MainWindow::copy_result_or_selection() {
   if (in_rpn()) {
     if (rpn_.has_error()) return;
-    Gtk::Clipboard::get()->set_text(rpn_.x().edit_text(settings_.fraction, settings_.digits));
+    Gtk::Clipboard::get()->set_text(copy_text_for(rpn_.x()));
     set_status("Copied X");
     return;
   }
@@ -4297,14 +4370,14 @@ void MainWindow::copy_result_or_selection() {
     return;
   }
   if (preview_.ok() && !trim_copy(entry_.get_text()).empty()) {
-    Gtk::Clipboard::get()->set_text(preview_.edit_text(settings_.fraction, settings_.digits));
+    Gtk::Clipboard::get()->set_text(copy_text_for(preview_));
     set_status("Copied the current result");
     return;
   }
   if (editing_ < 0 && !tape().lines.empty()) {
     const TapeLine& line = tape().lines.back();
     if (line.error.empty() && line.result.ok()) {
-      Gtk::Clipboard::get()->set_text(line.result.edit_text(settings_.fraction, settings_.digits));
+      Gtk::Clipboard::get()->set_text(copy_text_for(line.result));
       set_status("Copied the result");
     }
   }
@@ -4432,6 +4505,7 @@ void MainWindow::close_tape_tab() {
 }
 
 void MainWindow::switch_doc(int index) {
+  if (destroying_) return;
   if (index < 0 || index >= static_cast<int>(docs_.size()) || index == active_doc_) return;
   ++generation_;
   worker_.cancel();
@@ -4473,19 +4547,7 @@ void MainWindow::rebuild_recent_menu() {
   }
   for (const std::string& path : settings_.recent) {
     auto* item = Gtk::manage(new Gtk::MenuItem(Glib::path_get_basename(path)));
-    item->signal_activate().connect([this, path] {
-      try {
-        new_tape_tab();
-        tape().deserialize(Glib::file_get_contents(path));
-        docs_[static_cast<std::size_t>(active_doc_)].path = path;
-        docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
-        set_tape_tab_title(docs_[static_cast<std::size_t>(active_doc_)].title);
-        rebuild_tapes_menu();
-        recalc();
-      } catch (const Glib::Error& err) {
-        set_status(err.what());
-      }
-    });
+    item->signal_activate().connect([this, path] { open_tape_path(path, false); });
     recent_menu_->append(*item);
   }
   recent_menu_->show_all();
