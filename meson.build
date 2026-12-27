@@ -163,6 +163,14 @@ test(
   args: [meson.current_source_dir() / 'tests/cli_args.sh', calculator.full_path()],
   timeout: 15,
 )
+test(
+  'session-tapes',
+  find_program('sh'),
+  args: [meson.current_source_dir() / 'tests/session_tapes.sh', calculator.full_path()],
+  timeout: 40,
+  is_parallel: false,
+  env: [lsan],
+)
 
 install_data(
   'data/org.lunduke.LundukeCalculator.desktop',

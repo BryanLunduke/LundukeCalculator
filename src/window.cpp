@@ -20,6 +20,7 @@
 
 #include <gdk/gdkkeysyms.h>
 #include <glibmm/fileutils.h>
+#include <glibmm/keyfile.h>
 #include <glibmm/main.h>
 #include <gtkmm/aboutdialog.h>
 #include <gtkmm/dialog.h>
@@ -36,6 +37,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
@@ -120,6 +122,97 @@ bool unary_minus_site(const std::string& text, int at) {
 
 bool same_tape_memento(const TapeMemento& a, const TapeMemento& b);
 
+std::string session_manifest_path() {
+  return Glib::build_filename(data_directory(), "session.ini");
+}
+
+std::string session_tape_file(int index) {
+  if (index <= 0) return tape_path();
+  return Glib::build_filename(data_directory(), "tape-" + std::to_string(index + 1) + ".tape");
+}
+
+std::string session_rpn_file(int index) {
+  if (index <= 0) return Glib::build_filename(data_directory(), "tape.rpn");
+  return Glib::build_filename(data_directory(), "tape-" + std::to_string(index + 1) + ".rpn");
+}
+
+Value parse_saved_value(const Engine& engine, const std::string& text) {
+  if (text.empty()) return Value::rational(0);
+  Environment env;
+  Options opt;
+  opt.digits = 1000;
+  EvalOutput ev = engine.preview(text, env, opt);
+  if (ev.value.ok()) return ev.value;
+  return Value::rational(0);
+}
+
+std::string serialize_rpn(const RpnSnapshot& snap) {
+  std::ostringstream out;
+  out << "# lunduke-calculator rpn 1\n";
+  out << "filled " << snap.filled << "\n";
+  out << "lift " << (snap.lift_enabled ? 1 : 0) << "\n";
+  out << "entering " << (snap.entering ? 1 : 0) << "\n";
+  out << "used " << (snap.used ? 1 : 0) << "\n";
+  out << "has_lastx " << (snap.has_lastx ? 1 : 0) << "\n";
+  out << "lastx " << snap.lastx.edit_text(false, 1000) << "\n";
+  out << "memory_set " << (snap.memory_set ? 1 : 0) << "\n";
+  out << "memory " << snap.memory.edit_text(false, 1000) << "\n";
+  out << "error " << (snap.error ? 1 : 0) << "\n";
+  out << "error_text " << snap.error_text << "\n";
+  out << "entry " << snap.entry << "\n";
+  out << "stack " << snap.stack.size() << "\n";
+  for (const Value& value : snap.stack) out << value.edit_text(false, 1000) << "\n";
+  return out.str();
+}
+
+bool deserialize_rpn(const Engine& engine, const std::string& text, RpnSnapshot& snap) {
+  snap = RpnSnapshot{};
+  std::istringstream in(text);
+  std::string line;
+  if (!std::getline(in, line)) return false;
+  if (!line.empty() && line.back() == '\r') line.pop_back();
+  if (line != "# lunduke-calculator rpn 1") return false;
+  int stack_n = -1;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const auto split = line.find(' ');
+    const std::string key = split == std::string::npos ? line : line.substr(0, split);
+    const std::string value = split == std::string::npos ? std::string() : line.substr(split + 1);
+    if (key == "filled") snap.filled = std::max(1, std::atoi(value.c_str()));
+    else if (key == "lift") snap.lift_enabled = value != "0";
+    else if (key == "entering") snap.entering = value != "0";
+    else if (key == "used") snap.used = value != "0";
+    else if (key == "has_lastx") snap.has_lastx = value != "0";
+    else if (key == "lastx") snap.lastx = parse_saved_value(engine, value);
+    else if (key == "memory_set") snap.memory_set = value != "0";
+    else if (key == "memory") snap.memory = parse_saved_value(engine, value);
+    else if (key == "error") snap.error = value != "0";
+    else if (key == "error_text") snap.error_text = value;
+    else if (key == "entry") snap.entry = value;
+    else if (key == "stack") stack_n = std::atoi(value.c_str());
+  }
+  if (stack_n < 0) return false;
+  snap.stack.clear();
+  // Values were consumed with the header keys above; re-read the stack block.
+  std::istringstream again(text);
+  bool in_stack = false;
+  while (std::getline(again, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (!in_stack) {
+      if (line.compare(0, 6, "stack ") == 0) in_stack = true;
+      continue;
+    }
+    if (static_cast<int>(snap.stack.size()) >= stack_n) break;
+    snap.stack.push_back(parse_saved_value(engine, line));
+  }
+  return true;
+}
+
+void remove_session_file(const std::string& path) {
+  if (path.empty()) return;
+  if (Glib::file_test(path, Glib::FILE_TEST_EXISTS)) unlink(path.c_str());
+}
+
 }  // namespace
 
 MainWindow::MainWindow(gint64 started_us, bool self_test)
@@ -200,6 +293,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   notebook_.append_page(*first_page, docs_[0].title);
   notebook_.set_show_tabs(false);
   notebook_.set_show_border(false);
+  attach_loaded_tapes();
   notebook_.signal_switch_page().connect([this](Gtk::Widget*, guint page) {
     if (updating_) return;
     switch_doc(static_cast<int>(page));
@@ -248,6 +342,14 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   add(root_);
 
   tape_view_.bind(&tape(), &settings_);
+  if (active_doc_ != 0) {
+    updating_ = true;
+    notebook_.set_current_page(active_doc_);
+    reparent_tape();
+    tape_view_.bind(&tape(), &settings_);
+    updating_ = false;
+  }
+  load_rpn();
   wire();
   if (settings_.faceplate == 0) set_face(0);
   tape_view_.refresh();
@@ -349,8 +451,9 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     entry_.set_text(typed);
   }
   apply_tape_visibility();
-  if (std::getenv("LUNDUKE_CALC_SHOW")) {
+  if (std::getenv("LUNDUKE_CALC_SHOW") || self_test_) {
     std::cerr << "tape_visible=" << (settings_.show_tape ? "1" : "0") << "\n";
+    dump_session();
   }
   if (std::getenv("LUNDUKE_CALC_TIMING")) {
     std::cerr << "after_window_ms=" << (g_get_monotonic_time() - started_us_) / 1000.0 << "\n";
@@ -788,26 +891,105 @@ void MainWindow::load_session() {
   const bool demo = std::getenv("LUNDUKE_CALC_DEMO") != nullptr;
   if (!demo && Glib::file_test(tape_path(), Glib::FILE_TEST_EXISTS)) {
     try {
-      tape().deserialize(Glib::file_get_contents(tape_path()));
+      docs_[0].tape.deserialize(Glib::file_get_contents(tape_path()));
     } catch (const Glib::Error&) {
-      tape().clear();
+      docs_[0].tape.clear();
+    }
+  }
+  if (!demo && Glib::file_test(session_rpn_file(0), Glib::FILE_TEST_EXISTS)) {
+    try {
+      if (deserialize_rpn(engine_, Glib::file_get_contents(session_rpn_file(0)), docs_[0].rpn)) {
+        docs_[0].have_rpn = true;
+      }
+    } catch (const Glib::Error&) {
     }
   }
   if (const char* open_path = std::getenv("LUNDUKE_CALC_OPEN")) {
     try {
-      tape().deserialize(Glib::file_get_contents(open_path));
+      docs_[0].tape.deserialize(Glib::file_get_contents(open_path));
       docs_[0].path = open_path;
       docs_[0].title = Glib::path_get_basename(open_path);
     } catch (const Glib::Error&) {
     }
   }
+  if (!demo) {
+    int count = 1;
+    int active = 0;
+    const bool have_manifest = Glib::file_test(session_manifest_path(), Glib::FILE_TEST_EXISTS);
+    if (have_manifest) {
+      Glib::KeyFile file;
+      try {
+        if (file.load_from_file(session_manifest_path(), Glib::KEY_FILE_NONE)) {
+          if (file.has_key("session", "count")) count = file.get_integer("session", "count");
+          if (file.has_key("session", "active")) active = file.get_integer("session", "active");
+          if (file.has_key("session", "title0")) docs_[0].title = file.get_string("session", "title0");
+          if (file.has_key("session", "path0")) docs_[0].path = file.get_string("session", "path0");
+        }
+      } catch (const Glib::Error&) {
+        count = 1;
+        active = 0;
+      }
+    } else {
+      // Older sessions wrote extra tapes as tape-2.tape, tape-3.tape, …
+      // without a manifest. Restore a contiguous run of those files.
+      for (int i = 1; i < 64; ++i) {
+        if (!Glib::file_test(session_tape_file(i), Glib::FILE_TEST_EXISTS)) break;
+        count = i + 1;
+      }
+    }
+    if (count < 1) count = 1;
+    if (count > 64) count = 64;
+    for (int i = 1; i < count; ++i) {
+      TapeDoc extra;
+      extra.title = "Tape " + std::to_string(i + 1);
+      if (have_manifest) {
+        Glib::KeyFile file;
+        try {
+          if (file.load_from_file(session_manifest_path(), Glib::KEY_FILE_NONE)) {
+            const std::string title_key = "title" + std::to_string(i);
+            const std::string path_key = "path" + std::to_string(i);
+            if (file.has_key("session", title_key)) extra.title = file.get_string("session", title_key);
+            if (file.has_key("session", path_key)) extra.path = file.get_string("session", path_key);
+          }
+        } catch (const Glib::Error&) {
+        }
+      }
+      const std::string tape_file = session_tape_file(i);
+      if (Glib::file_test(tape_file, Glib::FILE_TEST_EXISTS)) {
+        try {
+          extra.tape.deserialize(Glib::file_get_contents(tape_file));
+        } catch (const Glib::Error&) {
+          extra.tape.clear();
+        }
+      } else if (!extra.path.empty() && Glib::file_test(extra.path, Glib::FILE_TEST_EXISTS)) {
+        try {
+          extra.tape.deserialize(Glib::file_get_contents(extra.path));
+        } catch (const Glib::Error&) {
+          extra.tape.clear();
+        }
+      }
+      if (Glib::file_test(session_rpn_file(i), Glib::FILE_TEST_EXISTS)) {
+        try {
+          if (deserialize_rpn(engine_, Glib::file_get_contents(session_rpn_file(i)), extra.rpn)) {
+            extra.have_rpn = true;
+          }
+        } catch (const Glib::Error&) {
+        }
+      }
+      docs_.push_back(std::move(extra));
+    }
+    if (active < 0 || active >= static_cast<int>(docs_.size())) active = 0;
+    active_doc_ = active;
+  }
   if (demo) {
-    tape().clear();
+    docs_[0].tape.clear();
+    docs_[0].have_rpn = false;
+    active_doc_ = 0;
     const char* lines[] = {
         "rent = 1450", "rent * 12", "0.1 + 0.2", "1/3 + 1/6",
         "5 ft 11 in in cm", "3h 40m + 2h 35m", "15% of 84.20", "84.20 + 15%",
         "2^10", "100 km/h in mph"};
-    for (const char* line : lines) tape().add_line(line);
+    for (const char* line : lines) docs_[0].tape.add_line(line);
   }
 }
 
@@ -1816,6 +1998,16 @@ bool widget_inside(Gtk::Widget& root, Gtk::Widget& widget, const char* name, std
 }  // namespace
 
 bool MainWindow::check_layout(std::string& why) {
+  int tab_label_criticals = 0;
+  const guint gtk_handler = g_log_set_handler(
+      "Gtk", static_cast<GLogLevelFlags>(G_LOG_LEVEL_CRITICAL | G_LOG_LEVEL_WARNING),
+      [](const gchar* domain, GLogLevelFlags level, const gchar* message, gpointer data) {
+        if (message && std::string(message).find("gtk_notebook_set_tab_label") != std::string::npos) {
+          ++*static_cast<int*>(data);
+        }
+        g_log_default_handler(domain, level, message, nullptr);
+      },
+      &tab_label_criticals);
   const int opened = get_allocated_width();
   if (opened < 420 || opened > 560) {
     why = "fresh window is " + std::to_string(opened) + " wide; it should hug the calculator";
@@ -2925,7 +3117,222 @@ bool MainWindow::check_layout(std::string& why) {
     return false;
   }
 
+  // Round 4: multi-tab draft isolation, visible switch, RPN stacks, tab labels.
   set_face(0);
+  while (docs_.size() > 1) close_tape_tab();
+  tape().clear();
+  doc().undo.clear();
+  reset_draft();
+  entry_.set_text("2+2");
+  commit_entry();
+  wait_ok(1);
+  entry_.set_text("3+3");
+  commit_entry();
+  wait_ok(2);
+  begin_edit(0);
+  entry_.set_text("7+7");
+  new_tape_tab();
+  pump();
+  if (editing_ >= 0 || !entry_.get_text().empty()) {
+    why = "New Tape kept the previous tape's edit or entry";
+    return false;
+  }
+  notebook_.set_current_page(0);
+  pump();
+  wait_ok(2);
+  if (tape().lines.size() < 2 || tape().lines[0].input != "2+2") {
+    why = "cancelling a mid-edit New Tape did not restore the original line";
+    return false;
+  }
+  notebook_.set_current_page(1);
+  pump();
+  close_tape_tab();
+  pump();
+
+  tape().clear();
+  reset_draft();
+  entry_.set_text("4+4");
+  commit_entry();
+  wait_ok(1);
+  entry_.set_text("5+5");
+  commit_entry();
+  wait_ok(2);
+  begin_edit(1);
+  entry_.set_text("1+0");
+  new_tape_tab();
+  pump();
+  entry_.set_text("6+6");
+  commit_entry();
+  wait_ok(1);
+  begin_edit(0);
+  entry_.set_text("0+0");
+  close_tape_tab();
+  pump();
+  wait_ok(2);
+  if (editing_ >= 0 || !entry_.get_text().empty()) {
+    why = "closing a tape mid-edit left the surviving tape in edit mode";
+    return false;
+  }
+  if (tape().lines.size() != 2 || tape().lines[0].input != "4+4" || tape().lines[1].input != "5+5") {
+    why = "closing a tape mid-edit changed the surviving tape";
+    return false;
+  }
+  // A leaked edit would still be sitting in the entry; Enter must not rewrite
+  // line 2 of the surviving tape.
+  if (!entry_.get_text().empty()) {
+    why = "closing a tape mid-edit left entry text " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("0+0");
+  commit_entry();
+  wait_ok(3);
+  if (tape().lines.size() != 3 || tape().lines[0].input != "4+4" || tape().lines[1].input != "5+5" ||
+      tape().lines[1].result.format(false, 20) != "10" || tape().lines[2].input != "0+0") {
+    why = "Enter after closing a tape mid-edit overwrote the surviving tape";
+    return false;
+  }
+  if (lcd_.result_text() != "0") {
+    why = "LCD after closing a tape is " + lcd_.result_text() + ", expected 0";
+    return false;
+  }
+
+  tape().clear();
+  reset_draft();
+  entry_.set_text("11+11");
+  commit_entry();
+  wait_ok(1);
+  entry_.set_text("draft-from-tape-a");
+  refresh_preview();
+  new_tape_tab();
+  pump();
+  if (!entry_.get_text().empty()) {
+    why = "uncommitted entry leaked onto a new tape: " + entry_.get_text();
+    return false;
+  }
+  insert_text("1");
+  if (entry_.get_text() != "1") {
+    why = "typing on a new tape appended to leaked text, entry is " + entry_.get_text();
+    return false;
+  }
+  entry_.set_text("12+12");
+  commit_entry();
+  wait_ok(1);
+  switch_doc(0);
+  pump();
+  wait_ok(1);
+  if (!entry_.get_text().empty()) {
+    why = "switching tapes left an uncommitted entry";
+    return false;
+  }
+  if (!tape_view_.get_mapped() || tape_view_.get_parent() != notebook_.get_nth_page(0)) {
+    why = "File → Tapes switch left the paper tape on a hidden page";
+    return false;
+  }
+  if (tape().lines.empty() || tape().lines.back().input != "11+11") {
+    why = "File → Tapes switch did not show the destination tape";
+    return false;
+  }
+  if (lcd_.result_text() != "22") {
+    why = "LCD after File → Tapes switch is " + lcd_.result_text() + ", expected 22";
+    return false;
+  }
+  switch_doc(1);
+  pump();
+  wait_ok(1);
+  if (!tape_view_.get_mapped() || tape_view_.get_parent() != notebook_.get_nth_page(1)) {
+    why = "switching back left the paper tape on a hidden page";
+    return false;
+  }
+  if (tape().lines.empty() || tape().lines.back().result.format(false, 20) != "24") {
+    why = "second tape lost 12+12 after switching";
+    return false;
+  }
+
+  set_tape_tab_title("Renamed");
+  docs_[static_cast<std::size_t>(active_doc_)].title = "Renamed";
+  set_tape_tab_title(docs_[static_cast<std::size_t>(active_doc_)].title);
+
+  set_face(3);
+  rpn_ = RpnEngine{};
+  apply_rpn_settings();
+  rpn_command("rpn-8");
+  rpn_command("rpn-enter");
+  rpn_command("rpn-9");
+  if (rpn_.format_value(rpn_.y()) != "8" || rpn_.format_value(rpn_.x()) != "9") {
+    why = "RPN tape 2 did not hold 8 ENTER 9";
+    return false;
+  }
+  switch_doc(0);
+  pump();
+  if (rpn_.format_value(rpn_.x()) != "0" && rpn_.depth() > 0 && rpn_.format_value(rpn_.x()) == "9") {
+    why = "RPN stack leaked from tape 2 onto tape 1, X=" + rpn_.format_value(rpn_.x());
+    return false;
+  }
+  rpn_command("rpn-2");
+  rpn_command("rpn-enter");
+  rpn_command("rpn-3");
+  switch_doc(1);
+  pump();
+  if (rpn_.format_value(rpn_.y()) != "8" || rpn_.format_value(rpn_.x()) != "9") {
+    why = "RPN stack for tape 2 was not restored, Y=" + rpn_.format_value(rpn_.y()) +
+          " X=" + rpn_.format_value(rpn_.x());
+    return false;
+  }
+  rpn_command("rpn-clst");
+  if (rpn_.format_value(rpn_.x()) != "0") {
+    why = "CLST on tape 2 did not clear X";
+    return false;
+  }
+  switch_doc(0);
+  pump();
+  if (rpn_.format_value(rpn_.y()) != "2" || rpn_.format_value(rpn_.x()) != "3") {
+    why = "CLST on tape 2 cleared tape 1, Y=" + rpn_.format_value(rpn_.y()) +
+          " X=" + rpn_.format_value(rpn_.x());
+    return false;
+  }
+  undo_rpn();
+  pump();
+  switch_doc(1);
+  pump();
+  if (rpn_.format_value(rpn_.x()) != "0") {
+    why = "tape 2 RPN stack changed after undoing tape 1";
+    return false;
+  }
+  set_rpn_unlimited(true);
+  rpn_command("rpn-4");
+  rpn_command("rpn-enter");
+  rpn_command("rpn-5");
+  rpn_command("rpn-enter");
+  rpn_command("rpn-6");
+  switch_doc(0);
+  pump();
+  set_rpn_unlimited(false);
+  switch_doc(1);
+  pump();
+  set_rpn_unlimited(true);
+  if (rpn_.format_value(rpn_.x()) != "6") {
+    why = "unlimited RPN stack for tape 2 was not restored, X=" + rpn_.format_value(rpn_.x());
+    return false;
+  }
+  set_rpn_unlimited(false);
+  close_tape_tab();
+  pump();
+  // Tape 1's last RPN undo stepped back from the typed 3, so X is 2 again.
+  if (rpn_.format_value(rpn_.y()) != "2" || rpn_.format_value(rpn_.x()) != "2") {
+    why = "closing tape 2 did not restore tape 1 RPN stack, Y=" + rpn_.format_value(rpn_.y()) +
+          " X=" + rpn_.format_value(rpn_.x());
+    return false;
+  }
+
+  set_face(0);
+  while (docs_.size() > 1) close_tape_tab();
+  tape().clear();
+  reset_draft();
+  g_log_remove_handler("Gtk", gtk_handler);
+  if (tab_label_criticals != 0) {
+    why = "gtk_notebook_set_tab_label CRITICAL warnings: " + std::to_string(tab_label_criticals);
+    return false;
+  }
   sync_min_size();
   return true;
 }
@@ -3451,16 +3858,36 @@ Environment MainWindow::env_before(int index) const {
 }
 
 bool MainWindow::save_tape() {
+  return save_all_tapes();
+}
+
+bool MainWindow::save_all_tapes() {
   save_error_.clear();
   ensure_directories();
-  const std::string text = tape().serialize();
+  stash_rpn();
   try {
-    if (active_doc_ == 0) Glib::file_set_contents(tape_path(), text);
-    const std::string& path = docs_[static_cast<std::size_t>(active_doc_)].path;
-    if (!path.empty()) Glib::file_set_contents(path, text);
-    else if (active_doc_ != 0) {
-      const std::string fallback = Glib::build_filename(data_directory(), "tape-" + std::to_string(active_doc_ + 1) + ".tape");
-      Glib::file_set_contents(fallback, text);
+    for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
+      TapeDoc& item = docs_[static_cast<std::size_t>(i)];
+      const std::string text = item.tape.serialize();
+      Glib::file_set_contents(session_tape_file(i), text);
+      if (!item.path.empty() && item.path != session_tape_file(i) && item.path != tape_path()) {
+        Glib::file_set_contents(item.path, text);
+      }
+      if (item.have_rpn) Glib::file_set_contents(session_rpn_file(i), serialize_rpn(item.rpn));
+      else remove_session_file(session_rpn_file(i));
+    }
+    Glib::KeyFile file;
+    file.set_integer("session", "count", static_cast<int>(docs_.size()));
+    file.set_integer("session", "active", active_doc_);
+    for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
+      const TapeDoc& item = docs_[static_cast<std::size_t>(i)];
+      file.set_string("session", "title" + std::to_string(i), item.title);
+      file.set_string("session", "path" + std::to_string(i), item.path);
+    }
+    file.save_to_file(session_manifest_path());
+    for (int i = static_cast<int>(docs_.size()); i < 64; ++i) {
+      remove_session_file(session_tape_file(i));
+      remove_session_file(session_rpn_file(i));
     }
   } catch (const Glib::Error& err) {
     save_error_ = err.what();
@@ -3484,7 +3911,80 @@ void MainWindow::save_state() {
     if (tape_w >= 240) remember_tape_split(settings_, tape_w);
   }
   settings_.save();
-  save_tape();
+  save_all_tapes();
+}
+
+void MainWindow::attach_loaded_tapes() {
+  for (int i = 1; i < static_cast<int>(docs_.size()); ++i) {
+    auto* page = Gtk::manage(new Gtk::Box(Gtk::ORIENTATION_VERTICAL));
+    tape_pages_.push_back(page);
+    notebook_.append_page(*page, docs_[static_cast<std::size_t>(i)].title);
+  }
+}
+
+void MainWindow::dump_session() const {
+  std::cerr << "session_docs=" << docs_.size() << "\n";
+  std::cerr << "session_active=" << active_doc_ << "\n";
+  for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
+    const TapeDoc& item = docs_[static_cast<std::size_t>(i)];
+    std::cerr << "session_title" << i << "=" << item.title << "\n";
+    std::cerr << "session_lines" << i << "=" << item.tape.lines.size() << "\n";
+    if (!item.tape.lines.empty()) {
+      std::cerr << "session_last" << i << "=" << item.tape.lines.back().input << "\n";
+    }
+    if (item.have_rpn && !item.rpn.stack.empty()) {
+      std::cerr << "session_rpnx" << i << "=" << item.rpn.stack.front().format(false, 12) << "\n";
+    }
+  }
+}
+
+void MainWindow::reset_draft() {
+  if (editing_ >= 0) cancel_edit();
+  editing_ = -1;
+  edit_saved_ = false;
+  tape_view_.set_editing(-1);
+  updating_ = true;
+  entry_.set_text("");
+  updating_ = false;
+  preview_ = Value();
+  continue_ans_ = false;
+  entry_truncated_ = false;
+}
+
+void MainWindow::stash_rpn() {
+  if (active_doc_ < 0 || active_doc_ >= static_cast<int>(docs_.size())) return;
+  TapeDoc& current = docs_[static_cast<std::size_t>(active_doc_)];
+  current.rpn = rpn_.snapshot();
+  current.have_rpn = true;
+}
+
+void MainWindow::load_rpn() {
+  rpn_ = RpnEngine{};
+  if (active_doc_ >= 0 && active_doc_ < static_cast<int>(docs_.size()) &&
+      docs_[static_cast<std::size_t>(active_doc_)].have_rpn) {
+    rpn_.restore(docs_[static_cast<std::size_t>(active_doc_)].rpn);
+  }
+  apply_rpn_settings();
+  if (in_rpn()) refresh_rpn();
+}
+
+void MainWindow::set_tape_tab_title(const std::string& title) {
+  if (active_doc_ < 0 || active_doc_ >= notebook_.get_n_pages()) return;
+  Gtk::Widget* page = notebook_.get_nth_page(active_doc_);
+  if (!page) return;
+  notebook_.set_tab_label_text(*page, title);
+}
+
+void MainWindow::show_active_tape() {
+  tape_view_.bind(&tape(), &settings_);
+  tape_view_.refresh();
+  tape_view_.scroll_to_bottom();
+  if (in_rpn()) refresh_rpn();
+  else {
+    recalc();
+    refresh_preview();
+  }
+  refresh_status();
 }
 
 void MainWindow::clear_tape() {
@@ -3519,7 +4019,7 @@ void MainWindow::open_tape() {
     tape().deserialize(text);
     docs_[static_cast<std::size_t>(active_doc_)].path = path;
     docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
-    notebook_.set_tab_label_text(tape_view_, docs_[static_cast<std::size_t>(active_doc_)].title);
+    set_tape_tab_title(docs_[static_cast<std::size_t>(active_doc_)].title);
     rebuild_tapes_menu();
     remember_recent(path);
     editing_ = -1;
@@ -3548,10 +4048,10 @@ void MainWindow::save_tape_as() {
     Glib::file_set_contents(path, tape().serialize());
     docs_[static_cast<std::size_t>(active_doc_)].path = path;
     docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
-    notebook_.set_tab_label_text(tape_view_, docs_[static_cast<std::size_t>(active_doc_)].title);
+    set_tape_tab_title(docs_[static_cast<std::size_t>(active_doc_)].title);
     rebuild_tapes_menu();
     remember_recent(path);
-    if (active_doc_ == 0) Glib::file_set_contents(tape_path(), tape().serialize());
+    save_all_tapes();
     set_status("Wrote " + path);
   } catch (const Glib::Error& err) {
     set_status(err.what());
@@ -3873,6 +4373,9 @@ void MainWindow::reparent_tape() {
 }
 
 void MainWindow::new_tape_tab() {
+  reset_draft();
+  stash_rpn();
+  save_all_tapes();
   TapeDoc doc;
   doc.title = "Tape " + std::to_string(docs_.size() + 1);
   docs_.push_back(std::move(doc));
@@ -3885,21 +4388,28 @@ void MainWindow::new_tape_tab() {
   page->show_all();
   notebook_.set_current_page(active_doc_);
   updating_ = false;
-  editing_ = -1;
-  tape_view_.bind(&tape(), &settings_);
-  tape_view_.refresh();
-  recalc();
+  load_rpn();
+  show_active_tape();
   rebuild_tapes_menu();
   update_history_menu();
+  save_all_tapes();
   if (!settings_.show_tape) set_show_tape(true);
 }
 
 void MainWindow::close_tape_tab() {
+  reset_draft();
   if (docs_.size() <= 1) {
     clear_tape();
+    if (!tape().lines.empty()) return;
     docs_[0].path.clear();
     docs_[0].title = "Tape";
-    notebook_.set_tab_label_text(tape_view_, "Tape");
+    docs_[0].have_rpn = false;
+    docs_[0].rpn = RpnSnapshot{};
+    rpn_ = RpnEngine{};
+    apply_rpn_settings();
+    set_tape_tab_title("Tape");
+    show_active_tape();
+    save_all_tapes();
     return;
   }
   const int closing = active_doc_;
@@ -3914,24 +4424,29 @@ void MainWindow::close_tape_tab() {
   notebook_.set_current_page(active_doc_);
   reparent_tape();
   updating_ = false;
-  tape_view_.bind(&tape(), &settings_);
-  recalc();
+  load_rpn();
+  show_active_tape();
   rebuild_tapes_menu();
   update_history_menu();
+  save_all_tapes();
 }
 
 void MainWindow::switch_doc(int index) {
   if (index < 0 || index >= static_cast<int>(docs_.size()) || index == active_doc_) return;
   ++generation_;
   worker_.cancel();
+  reset_draft();
+  stash_rpn();
+  save_all_tapes();
   active_doc_ = index;
-  editing_ = -1;
-  tape_view_.set_editing(-1);
+  updating_ = true;
+  notebook_.set_current_page(active_doc_);
   reparent_tape();
-  tape_view_.bind(&tape(), &settings_);
+  updating_ = false;
   const std::string& title = docs_[static_cast<std::size_t>(index)].title;
-  notebook_.set_tab_label_text(tape_view_, title);
-  recalc();
+  set_tape_tab_title(title);
+  load_rpn();
+  show_active_tape();
   update_history_menu();
 }
 
@@ -3964,7 +4479,7 @@ void MainWindow::rebuild_recent_menu() {
         tape().deserialize(Glib::file_get_contents(path));
         docs_[static_cast<std::size_t>(active_doc_)].path = path;
         docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
-        notebook_.set_tab_label_text(tape_view_, docs_[static_cast<std::size_t>(active_doc_)].title);
+        set_tape_tab_title(docs_[static_cast<std::size_t>(active_doc_)].title);
         rebuild_tapes_menu();
         recalc();
       } catch (const Glib::Error& err) {

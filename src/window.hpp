@@ -54,6 +54,9 @@ struct TapeDoc {
   Tape tape;
   std::vector<TapeMemento> undo;
   std::vector<TapeMemento> redo;
+  // Live RPN machine for this tab. Restored on switch, close, and relaunch.
+  RpnSnapshot rpn;
+  bool have_rpn = false;
   // RPN stack history for this tab, kept in step with the tape snapshots.
   std::vector<RpnSnapshot> rpn_undo;
   std::vector<RpnSnapshot> rpn_redo;
@@ -90,6 +93,9 @@ class MainWindow : public Gtk::Window {
   void load_session();
   void save_state();
   bool save_tape();
+  bool save_all_tapes();
+  void attach_loaded_tapes();
+  void dump_session() const;
   void recalc();
   void recalc_from(int index);
   void submit_calc(int edited);
@@ -100,6 +106,11 @@ class MainWindow : public Gtk::Window {
   void close_tape_tab();
   void switch_doc(int index);
   void reparent_tape();
+  void reset_draft();
+  void stash_rpn();
+  void load_rpn();
+  void set_tape_tab_title(const std::string& title);
+  void show_active_tape();
   void remember_recent(const std::string& path);
   void rebuild_recent_menu();
   Tape& tape() { return docs_[static_cast<std::size_t>(active_doc_)].tape; }
