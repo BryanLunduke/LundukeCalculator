@@ -98,9 +98,24 @@ bool groups_of_three(const std::string& digits_and_sep, char sep) {
   return true;
 }
 
+std::string ascii_group_spaces(const std::string& in) {
+  std::string out;
+  out.reserve(in.size());
+  for (std::size_t i = 0; i < in.size();) {
+    if (starts_utf8(in, i, "\xC2\xA0", 2)) {
+      out.push_back(' ');
+      i += 2;
+      continue;
+    }
+    out.push_back(in[i]);
+    ++i;
+  }
+  return out;
+}
+
 bool rewrite_one(const std::string& raw_in, std::string& out, bool& rewrote) {
   rewrote = false;
-  std::string s = trim_copy(raw_in);
+  std::string s = trim_copy(ascii_group_spaces(raw_in));
   if (s.empty()) return false;
   const bool currency = strip_currency(s);
   s = trim_copy(s);
@@ -258,7 +273,7 @@ SmartPaste interpret_paste(const std::string& raw) {
       std::string one;
       bool rewrote = false;
       if (!rewrite_one(line, one, rewrote)) {
-        std::string plain = trim_copy(line);
+        std::string plain = trim_copy(ascii_group_spaces(line));
         // A column line is one number: optional leading sign, then digits and
         // grouping or decimal marks. A binary operator inside the line, as in
         // 2+3, is an expression and is left as ordinary paste text.

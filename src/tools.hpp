@@ -48,7 +48,11 @@ class FloatWindow : public Gtk::Window {
   void apply();
   bool on_delete_event(GdkEventAny* event) override;
 
+  void refresh_fields();
+
   bool updating_ = false;
+  bool have_shown_ = false;
+  Value shown_;
   Gtk::RadioButton f32_{"float32"};
   Gtk::RadioButton f64_{"float64"};
   Gtk::Label value_;

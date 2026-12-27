@@ -4,6 +4,7 @@
 #include "lcd.hpp"
 
 #include "lcdfont.hpp"
+#include "text.hpp"
 #include "theme.hpp"
 
 #include <gdkmm/rgba.h>
@@ -152,23 +153,23 @@ void LcdView::set_rpn_flags(bool lastx, const Glib::ustring& format, int depth) 
   queue_draw();
 }
 
-void LcdView::show_rpn(const Glib::ustring& t, const Glib::ustring& z, const Glib::ustring& y, const Glib::ustring& x,
+void LcdView::show_rpn(const std::string& t, const std::string& z, const std::string& y, const std::string& x,
                        bool classic, bool error, const Glib::ustring& angle, bool focused) {
-  rpn_t_ = t;
-  rpn_z_ = z;
-  rpn_y_ = y;
-  rpn_x_ = x;
-  rpn_t_codes_ = codes_of(t);
-  rpn_z_codes_ = codes_of(z);
-  rpn_y_codes_ = codes_of(y);
-  rpn_x_codes_ = codes_of(x);
+  rpn_t_ = Glib::ustring(sanitize_utf8(t));
+  rpn_z_ = Glib::ustring(sanitize_utf8(z));
+  rpn_y_ = Glib::ustring(sanitize_utf8(y));
+  rpn_x_ = Glib::ustring(sanitize_utf8(x));
+  rpn_t_codes_ = codes_of(rpn_t_);
+  rpn_z_codes_ = codes_of(rpn_z_);
+  rpn_y_codes_ = codes_of(rpn_y_);
+  rpn_x_codes_ = codes_of(rpn_x_);
   rpn_classic_ = classic;
   rpn_error_ = error;
   angle_ = angle;
   focused_ = focused;
   settled_ = !focused;
-  result_ = x;
-  entry_ = x;
+  result_ = rpn_x_;
+  entry_ = rpn_x_;
   describe();
   queue_draw();
 }
@@ -258,14 +259,16 @@ void LcdView::set_selection(int lo, int hi) {
   queue_draw();
 }
 
-void LcdView::show_state(const Glib::ustring& entry, int cursor, const Glib::ustring& result, bool error,
+void LcdView::show_state(const std::string& entry, int cursor, const std::string& result, bool error,
                          const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
                          bool focused, bool settled, int sel_lo, int sel_hi) {
-  const bool entry_changed = entry != entry_;
-  const bool result_changed = result != result_;
-  note_activity(entry, cursor);
-  entry_ = entry;
-  result_ = result;
+  const Glib::ustring safe_entry = Glib::ustring(sanitize_utf8(entry));
+  const Glib::ustring safe_result = Glib::ustring(sanitize_utf8(result));
+  const bool entry_changed = safe_entry != entry_;
+  const bool result_changed = safe_result != result_;
+  note_activity(safe_entry, cursor);
+  entry_ = safe_entry;
+  result_ = safe_result;
   if (entry_changed || result_changed) {
     cache_codes();
     begin_settle();

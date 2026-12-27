@@ -186,16 +186,23 @@ std::uint64_t ieee_bits_from_value(const Value& value, int width) {
     low &= low_mask;
     return low.fits_ulong_p() ? low.get_ui() : 0;
   }
-  double converted = 0;
+  // Convert with IEEE round-to-nearest-even. mpq_get_d truncates toward zero
+  // and leaves values such as 0.1 one ULP low.
   if (value.is_rational()) {
-    converted = mpq_get_d(value.q().get_mpq_t());
-  } else if (value.is_real() && value.real_ptr()) {
-    converted = mpfr_get_d(value.real_ptr(), MPFR_RNDN);
-  } else {
-    return 0;
+    mpfr_t rounded;
+    mpfr_init2(rounded, width == 32 ? 24 : 53);
+    mpfr_set_q(rounded, value.q().get_mpq_t(), MPFR_RNDN);
+    std::uint64_t bits = 0;
+    if (width == 32) bits = ieee_from_float_bits(mpfr_get_flt(rounded, MPFR_RNDN));
+    else bits = ieee_from_double_bits(mpfr_get_d(rounded, MPFR_RNDN));
+    mpfr_clear(rounded);
+    return bits;
   }
-  if (width == 32) return ieee_from_float_bits(static_cast<float>(converted));
-  return ieee_from_double_bits(converted);
+  if (value.is_real() && value.real_ptr()) {
+    if (width == 32) return ieee_from_float_bits(mpfr_get_flt(value.real_ptr(), MPFR_RNDN));
+    return ieee_from_double_bits(mpfr_get_d(value.real_ptr(), MPFR_RNDN));
+  }
+  return 0;
 }
 
 mpz_class extract_field(const mpz_class& word, int lo, int hi) {

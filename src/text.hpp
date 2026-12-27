@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cctype>
+#include <cstdio>
 #include <string>
 
 namespace lc {
@@ -35,6 +36,78 @@ inline std::string trim_copy(const std::string& s) {
 
 inline bool starts_with(const std::string& s, const std::string& p) {
   return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
+}
+
+inline std::string encode_utf8(unsigned int cp) {
+  if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) return "";
+  std::string out;
+  if (cp < 0x80) {
+    out.push_back(static_cast<char>(cp));
+  } else if (cp < 0x800) {
+    out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  } else if (cp < 0x10000) {
+    out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  } else {
+    out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+    out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+    out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+  }
+  return out;
+}
+
+// Decode one UTF-8 scalar at i. Returns false for a truncated or ill-formed
+// sequence so callers can report the raw byte instead of embedding it.
+inline bool decode_utf8_at(const std::string& in, std::size_t i, std::size_t& len, unsigned int& cp) {
+  len = 1;
+  cp = 0;
+  if (i >= in.size()) return false;
+  const auto* p = reinterpret_cast<const unsigned char*>(in.data());
+  const unsigned char c = p[i];
+  if (c < 0x80) {
+    cp = c;
+    return true;
+  }
+  int need = 0;
+  unsigned int value = 0;
+  if ((c & 0xE0) == 0xC0) {
+    need = 1;
+    value = c & 0x1F;
+  } else if ((c & 0xF0) == 0xE0) {
+    need = 2;
+    value = c & 0x0F;
+  } else if ((c & 0xF8) == 0xF0) {
+    need = 3;
+    value = c & 0x07;
+  } else {
+    return false;
+  }
+  if (i + static_cast<std::size_t>(need) >= in.size()) return false;
+  for (int k = 1; k <= need; ++k) {
+    const unsigned char cc = p[i + static_cast<std::size_t>(k)];
+    if ((cc & 0xC0) != 0x80) return false;
+    value = (value << 6) | (cc & 0x3F);
+  }
+  const bool overlong = (need == 1 && value < 0x80) || (need == 2 && value < 0x800) || (need == 3 && value < 0x10000);
+  if (overlong || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF)) return false;
+  cp = value;
+  len = static_cast<std::size_t>(need + 1);
+  return true;
+}
+
+inline std::string unknown_input_message(const std::string& in, std::size_t i) {
+  std::size_t len = 1;
+  unsigned int cp = 0;
+  if (decode_utf8_at(in, i, len, cp)) {
+    return std::string("Unknown character '") + encode_utf8(cp) + "'";
+  }
+  const unsigned char b = i < in.size() ? static_cast<unsigned char>(in[i]) : 0;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "Unknown byte 0x%02X", b);
+  return buf;
 }
 
 // A "//" starts a trailing note only at the beginning of the line or after

@@ -37,10 +37,12 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -215,11 +217,44 @@ void remove_session_file(const std::string& path) {
 
 std::string canon_tape_path(const std::string& path) {
   if (path.empty()) return path;
+  std::string abs = path;
   try {
-    return Glib::canonicalize_filename(path);
+    abs = Glib::canonicalize_filename(path);
   } catch (const Glib::Error&) {
-    return path;
   }
+  try {
+    return std::filesystem::weakly_canonical(abs).string();
+  } catch (const std::exception&) {
+    return abs;
+  }
+}
+
+// Follow a symlink so a save updates the target and leaves the link itself.
+std::string write_tape_path(const std::string& path) {
+  if (path.empty()) return path;
+  try {
+    if (std::filesystem::is_symlink(path)) {
+      return std::filesystem::weakly_canonical(path).string();
+    }
+  } catch (const std::exception&) {
+  }
+  return path;
+}
+
+bool existing_unwritable(const std::string& path) {
+  if (path.empty()) return false;
+  const std::string dest = write_tape_path(path);
+  struct stat st;
+  if (stat(dest.c_str(), &st) != 0) return false;
+  if (S_ISDIR(st.st_mode)) return true;
+  return access(dest.c_str(), W_OK) != 0;
+}
+
+bool write_user_tape(const std::string& path, const std::string& text, bool skip_readonly) {
+  if (path.empty()) return true;
+  if (existing_unwritable(path)) return skip_readonly;
+  Glib::file_set_contents(write_tape_path(path), text);
+  return true;
 }
 
 bool same_tape_path(const std::string& a, const std::string& b) {
@@ -445,7 +480,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
         offer_column_paste({"12.50", "4.25", "18.00"});
       }
       if (const char* typed = std::getenv("LUNDUKE_CALC_COMMIT")) {
-        if (entry_.get_text().empty()) entry_.set_text(typed);
+        if (entry_.get_text().empty()) entry_.set_text(sanitize_utf8(typed));
         commit_entry();
       } else {
         submit_calc(-1);
@@ -464,7 +499,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     else set_face(0);
   }
   if (const char* typed = std::getenv("LUNDUKE_CALC_ENTRY")) {
-    entry_.set_text(typed);
+    entry_.set_text(sanitize_utf8(typed));
   }
   apply_tape_visibility();
   if (std::getenv("LUNDUKE_CALC_SHOW") || self_test_) {
@@ -507,6 +542,11 @@ void MainWindow::build_menu() {
   file_menu->append(*item("_New Tape", [this] { new_tape_tab(); }, GDK_KEY_n));
   file_menu->append(*item("_Open…", [this] { open_tape(); }, GDK_KEY_o));
   file_menu->append(*item("_Save", [this] {
+    if (!doc().path.empty() && existing_unwritable(doc().path)) {
+      save_tape();
+      set_status("Tape is read-only");
+      return;
+    }
     if (save_tape()) set_status("Tape saved");
     else set_status(save_error_.empty() ? "Could not save tape" : "Could not save tape: " + save_error_);
   }, GDK_KEY_s));
@@ -1241,7 +1281,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
   }
   const Glib::ustring angle = settings_.faceplate == 2 ? Glib::ustring()
                                                        : (settings_.degrees ? "DEG" : "RAD");
-  const Glib::ustring typed = entry_.get_text();
+  const std::string typed = sanitize_utf8(entry_.get_text().raw());
   int sel_lo = 0;
   int sel_hi = 0;
   if (!entry_.get_selection_bounds(sel_lo, sel_hi)) {
@@ -1253,7 +1293,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
     // The entry stays the large line. The live result, or an error, is the
     // smaller line above it.
     const bool show = show_result && !result.empty();
-    lcd_.show_state(typed, entry_.get_position(), show ? result : std::string(), show && error, angle, base,
+    lcd_.show_state(typed, entry_.get_position(), show ? sanitize_utf8(result) : std::string(), show && error, angle, base,
                     width, entry_.has_focus(), false, sel_lo, sel_hi);
     lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
     return;
@@ -1270,7 +1310,7 @@ void MainWindow::push_lcd(const std::string& result, bool error, bool show_resul
       shown = lcd_format(line.result);
     }
     if (bad || !shown.empty()) {
-      lcd_.show_state(line.input, 0, shown, bad, angle, base, width, false, true);
+      lcd_.show_state(sanitize_utf8(line.input), 0, sanitize_utf8(shown), bad, angle, base, width, false, true);
       lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
       return;
     }
@@ -1306,7 +1346,7 @@ void MainWindow::refresh_status() {
   text += "    " + std::to_string(settings_.digits) + " digits";
   if (in_rpn()) {
     if (rpn_.memory_set()) text += "    M";
-  } else if (memory_set_ && !(memory_.is_rational() && memory_.q() == 0)) {
+  } else if (doc().memory_set && !(doc().memory.is_rational() && doc().memory.q() == 0)) {
     text += "    M";
   }
   if (entry_truncated_) text += "    Truncated toward zero";
@@ -3698,26 +3738,26 @@ void MainWindow::on_action(const Glib::ustring& action) {
       set_status("Nothing to store");
       return;
     }
-    memory_ = preview_;
-    memory_set_ = true;
+    doc().memory = preview_;
+    doc().memory_set = true;
     refresh_status();
     set_status("Stored in memory");
   } else if (action == "mem-add") {
     if (!preview_.ok()) return;
-    if (!memory_set_) memory_ = Value::rational(0);
-    memory_ = add_values(memory_, preview_, current_options());
-    memory_set_ = true;
+    if (!doc().memory_set) doc().memory = Value::rational(0);
+    doc().memory = add_values(doc().memory, preview_, current_options());
+    doc().memory_set = true;
     refresh_status();
   } else if (action == "mem-clear") {
-    memory_ = Value::rational(0);
-    memory_set_ = false;
+    doc().memory = Value::rational(0);
+    doc().memory_set = false;
     refresh_status();
   } else if (action == "mem-recall") {
-    if (!memory_set_) {
+    if (!doc().memory_set) {
       set_status("Memory is empty");
       return;
     }
-    insert_text(memory_.edit_text(settings_.fraction, settings_.digits));
+    insert_text(doc().memory.edit_text(settings_.fraction, settings_.digits));
   }
 }
 
@@ -3837,8 +3877,8 @@ void MainWindow::begin_edit(int index) {
   push_undo();
   edit_saved_ = doc().undo.size() != undo_before;
   updating_ = true;
-  entry_.set_text(edit_original_);
-  entry_.set_position(static_cast<int>(edit_original_.size()));
+  entry_.set_text(sanitize_utf8(edit_original_));
+  entry_.set_position(static_cast<int>(entry_.get_text().size()));
   updating_ = false;
   tape_view_.set_editing(index);
   entry_.grab_focus();
@@ -3887,7 +3927,7 @@ bool MainWindow::save_all_tapes() {
       const std::string text = item.tape.serialize();
       Glib::file_set_contents(session_tape_file(i), text);
       if (!item.path.empty() && item.path != session_tape_file(i) && item.path != tape_path()) {
-        Glib::file_set_contents(item.path, text);
+        write_user_tape(item.path, text, true);
       }
       if (item.have_rpn) Glib::file_set_contents(session_rpn_file(i), serialize_rpn(item.rpn));
       else remove_session_file(session_rpn_file(i));
@@ -4088,7 +4128,10 @@ void MainWindow::save_tape_as() {
   if (dlg.run() != Gtk::RESPONSE_ACCEPT) return;
   try {
     const std::string path = dlg.get_filename();
-    Glib::file_set_contents(path, tape().serialize());
+    if (!write_user_tape(path, tape().serialize(), false)) {
+      set_status("Cannot write " + path);
+      return;
+    }
     docs_[static_cast<std::size_t>(active_doc_)].path = path;
     docs_[static_cast<std::size_t>(active_doc_)].title = Glib::path_get_basename(path);
     set_tape_tab_title(docs_[static_cast<std::size_t>(active_doc_)].title);
@@ -4115,7 +4158,7 @@ void MainWindow::draw_tape_page(const Glib::RefPtr<Gtk::PrintContext>& ctx, int 
   for (int i = begin; i < end; ++i) {
     if (y + plan.row > ctx->get_height() - plan.bottom) break;
     const TapeLine& line = tape().lines[static_cast<std::size_t>(i)];
-    layout->set_text(line.input);
+    layout->set_text(sanitize_utf8(line.input));
     cr->move_to(40, y);
     layout->show_in_cairo_context(cr);
     const bool evaluated = line.kind == LineKind::Expr || line.kind == LineKind::Rpn;
@@ -4123,7 +4166,7 @@ void MainWindow::draw_tape_page(const Glib::RefPtr<Gtk::PrintContext>& ctx, int 
     if (has_result) {
       const std::string result = line.error.empty() ? line.result.edit_text(settings_.fraction, settings_.digits)
                                                     : line.error;
-      layout->set_text("    = " + result);
+      layout->set_text(sanitize_utf8("    = " + result));
       cr->move_to(40, y + 14);
       layout->show_in_cairo_context(cr);
     }
@@ -4163,7 +4206,7 @@ void MainWindow::wait_for_eval() {
   on_calc_done();
 }
 
-void MainWindow::export_pdf(const std::string& path) {
+bool MainWindow::export_pdf(const std::string& path) {
   wait_for_eval();
   auto op = Gtk::PrintOperation::create();
   op->set_export_filename(path);
@@ -4177,10 +4220,20 @@ void MainWindow::export_pdf(const std::string& path) {
     draw_tape_page(ctx, page, *plan);
   });
   try {
-    op->run(Gtk::PRINT_OPERATION_ACTION_EXPORT, *this);
+    const Gtk::PrintOperationResult result = op->run(Gtk::PRINT_OPERATION_ACTION_EXPORT, *this);
+    if (result == Gtk::PRINT_OPERATION_RESULT_ERROR) {
+      std::cerr << "lunduke-calculator: cannot export PDF " << path << "\n";
+      return false;
+    }
   } catch (const Glib::Error& err) {
     std::cerr << err.what() << "\n";
+    return false;
   }
+  if (!Glib::file_test(path, Glib::FILE_TEST_EXISTS) || !Glib::file_test(path, Glib::FILE_TEST_IS_REGULAR)) {
+    std::cerr << "lunduke-calculator: cannot export PDF " << path << "\n";
+    return false;
+  }
+  return true;
 }
 
 void MainWindow::show_preferences() {
@@ -4427,7 +4480,7 @@ void MainWindow::accept_suggestion(int index) {
                line.input.substr(static_cast<std::size_t>(line.error_end));
   if (editing_ == index) {
     updating_ = true;
-    entry_.set_text(line.input);
+    entry_.set_text(sanitize_utf8(line.input));
     updating_ = false;
   }
   recalc_from(index);
@@ -4478,6 +4531,8 @@ void MainWindow::close_tape_tab() {
     docs_[0].title = "Tape";
     docs_[0].have_rpn = false;
     docs_[0].rpn = RpnSnapshot{};
+    docs_[0].memory = Value::rational(0);
+    docs_[0].memory_set = false;
     rpn_ = RpnEngine{};
     apply_rpn_settings();
     set_tape_tab_title("Tape");
@@ -4563,23 +4618,29 @@ void MainWindow::paste_clipboard() {
 }
 
 bool MainWindow::handle_paste() {
+  Glib::ustring clip;
+  try {
+    clip = Gtk::Clipboard::get()->wait_for_text();
+  } catch (const Glib::Error&) {
+    return false;
+  }
+  const std::string raw = sanitize_utf8(clip.raw());
   if (in_rpn()) {
-    Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
-    if (clip.empty()) return false;
-    const SmartPaste parsed = interpret_paste(clip);
+    if (raw.empty()) return false;
+    const SmartPaste parsed = interpret_paste(raw);
     note_rpn_history();
-    rpn_.paste_number(parsed.single ? parsed.text : clip.raw());
+    rpn_.paste_number(parsed.single ? parsed.text : raw);
     log_rpn("paste");
     refresh_rpn();
     return true;
   }
-  Glib::ustring clip = Gtk::Clipboard::get()->wait_for_text();
+  clip = raw;
   if (clip.empty()) return false;
   while (!clip.empty() && (clip[clip.size() - 1] == '\n' || clip[clip.size() - 1] == '\r')) {
     clip.erase(clip.size() - 1);
   }
   if (clip.empty()) return true;
-  const SmartPaste parsed = interpret_paste(clip);
+  const SmartPaste parsed = interpret_paste(clip.raw());
   const bool integer_base = settings_.faceplate == 2 && settings_.prog_base != 10;
   auto has_decimal = [](const std::string& text) { return text.find('.') != std::string::npos; };
   if (parsed.column && parsed.numbers.size() >= 2) {
@@ -4594,7 +4655,7 @@ bool MainWindow::handle_paste() {
     offer_column_paste(parsed.numbers);
     return true;
   }
-  std::string insert = clip.raw();
+  std::string insert = sanitize_utf8(clip.raw());
   if (parsed.single) {
     if (integer_base && has_decimal(parsed.text)) {
       set_status("Currency and decimals are not valid in this base");

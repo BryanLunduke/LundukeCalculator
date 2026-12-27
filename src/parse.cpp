@@ -507,7 +507,7 @@ LexOut lex(const std::string& in, int input_base = 10) {
         }
         throw Fail("Unknown character '>'");
       } else {
-        throw Fail(std::string("Unknown character '") + static_cast<char>(c) + "'");
+        throw Fail(unknown_input_message(in, static_cast<std::size_t>(i)));
       }
       t.end = i + 1;
       push(std::move(t));

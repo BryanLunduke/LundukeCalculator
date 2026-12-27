@@ -43,4 +43,5 @@ expect_fail "bad mode" --mode algebraic
 expect_ok "help" --help
 expect_ok "version" --version
 expect_fail "missing tape file" /no/such/lunduke-round5.tape
+expect_fail "directory tape path" /tmp
 echo "cli args ok"

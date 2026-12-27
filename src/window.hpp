@@ -59,6 +59,9 @@ struct TapeDoc {
   // Live RPN machine for this tab. Restored on switch, close, and relaunch.
   RpnSnapshot rpn;
   bool have_rpn = false;
+  // Algebraic MS/MR/M+/MC for this tab. Isolated from every other tape.
+  Value memory = Value::rational(0);
+  bool memory_set = false;
   // RPN stack history for this tab, kept in step with the tape snapshots.
   std::vector<RpnSnapshot> rpn_undo;
   std::vector<RpnSnapshot> rpn_redo;
@@ -70,7 +73,7 @@ class MainWindow : public Gtk::Window {
  public:
   MainWindow(gint64 started_us, bool self_test);
   ~MainWindow() override;
-  void export_pdf(const std::string& path);
+  bool export_pdf(const std::string& path);
   void refit();
   bool check_layout(std::string& why);
 
@@ -130,7 +133,11 @@ class MainWindow : public Gtk::Window {
   void redo_rpn();
   void ensure_pad(int face);
   bool in_rpn() const { return settings_.faceplate == 3; }
-  bool active_memory_set() const { return in_rpn() ? rpn_.memory_set() : memory_set_; }
+  bool active_memory_set() const {
+    if (in_rpn()) return rpn_.memory_set();
+    if (docs_.empty() || active_doc_ < 0 || active_doc_ >= static_cast<int>(docs_.size())) return false;
+    return docs_[static_cast<std::size_t>(active_doc_)].memory_set;
+  }
   void apply_rpn_settings();
   void refresh_rpn();
   void log_rpn(const std::string& text);
@@ -209,8 +216,6 @@ class MainWindow : public Gtk::Window {
   Value edit_result_;
   std::string edit_error_;
   Value preview_;
-  Value memory_ = Value::rational(0);
-  bool memory_set_ = false;
   bool continue_ans_ = false;
 
   Settings settings_;
