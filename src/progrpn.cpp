@@ -4,6 +4,7 @@
 #include "progrpn.hpp"
 
 #include "eval.hpp"
+#include "paste.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -68,12 +69,28 @@ mpz_class value_integer(const Value& v) {
   return n;
 }
 
-std::string trim_copy_local(const std::string& text) {
-  std::size_t a = 0;
-  while (a < text.size() && (text[a] == ' ' || text[a] == '\t' || text[a] == '\n' || text[a] == '\r')) ++a;
-  std::size_t b = text.size();
-  while (b > a && (text[b - 1] == ' ' || text[b - 1] == '\t' || text[b - 1] == '\n' || text[b - 1] == '\r')) --b;
-  return text.substr(a, b - a);
+std::string too_big_for_word(int bits, bool signed_mode) {
+  return std::string("Too big for ") + std::to_string(bits) + "-bit " + (signed_mode ? "signed" : "unsigned");
+}
+
+bool paste_fits(const mpz_class& n, int bits, bool signed_mode, bool decimal) {
+  if (n < 0) {
+    if (!signed_mode) return false;
+    mpz_class minv;
+    mpz_ui_pow_ui(minv.get_mpz_t(), 2, static_cast<unsigned long>(bits - 1));
+    minv = -minv;
+    mpz_class maxv;
+    mpz_ui_pow_ui(maxv.get_mpz_t(), 2, static_cast<unsigned long>(bits - 1));
+    maxv -= 1;
+    return n >= minv && n <= maxv;
+  }
+  if (signed_mode && decimal) {
+    mpz_class maxv;
+    mpz_ui_pow_ui(maxv.get_mpz_t(), 2, static_cast<unsigned long>(bits - 1));
+    maxv -= 1;
+    return n <= maxv;
+  }
+  return n <= bit_mask(bits);
 }
 
 }  // namespace
@@ -545,8 +562,11 @@ void ProgRpnEngine::recall() {
 long ProgRpnEngine::shift_count(const Value& v, bool& ok) const {
   ok = false;
   if (!v.ok() || !v.is_rational() || v.q().get_den() != 1) return 0;
-  mpz_class n = value_integer(v);
-  if (n < 0) n = -n;
+  const mpz_class n = value_integer(v);
+  if (n < 0) {
+    ok = true;
+    return -1;
+  }
   if (!mpz_fits_slong_p(n.get_mpz_t())) return bits_;
   ok = true;
   return mpz_get_si(n.get_mpz_t());
@@ -594,8 +614,10 @@ void ProgRpnEngine::binary(const std::string& op) {
     if (!count_ok) {
       ok = false;
       err = "Shift by a whole number of bits";
+    } else if (count < 0) {
+      ok = false;
+      err = "Shift by a negative count isn't supported";
     } else {
-      if (count < 0) count = 0;
       const long mod = bits_;
       if (op == "rol" || op == "ror") {
         count %= mod;
@@ -716,7 +738,7 @@ void ProgRpnEngine::unary(const std::string& name) {
 }
 
 void ProgRpnEngine::paste_text(const std::string& text) {
-  std::string raw = trim_copy_local(text);
+  std::string raw = fold_paste_padding(text);
   if (raw.empty()) {
     error_ = true;
     error_text_ = "Can't paste that";
@@ -724,18 +746,23 @@ void ProgRpnEngine::paste_text(const std::string& text) {
   }
   int use_base = base_;
   std::string body = raw;
+  bool prefixed = false;
+  const bool neg = !body.empty() && body[0] == '-';
+  const bool plus = !body.empty() && body[0] == '+';
+  if (neg || plus) body.erase(body.begin());
   if (body.size() >= 2 && body[0] == '0' && (body[1] == 'x' || body[1] == 'X')) {
     use_base = 16;
     body = body.substr(2);
+    prefixed = true;
   } else if (body.size() >= 2 && body[0] == '0' && (body[1] == 'o' || body[1] == 'O')) {
     use_base = 8;
     body = body.substr(2);
+    prefixed = true;
   } else if (body.size() >= 2 && body[0] == '0' && (body[1] == 'b' || body[1] == 'B')) {
     use_base = 2;
     body = body.substr(2);
+    prefixed = true;
   }
-  const bool neg = !body.empty() && body[0] == '-';
-  if (neg) body.erase(body.begin());
   if (body.empty()) {
     error_ = true;
     error_text_ = "Can't paste that";
@@ -765,6 +792,12 @@ void ProgRpnEngine::paste_text(const std::string& text) {
     return;
   }
   if (neg) n = -n;
+  const bool decimal = !prefixed && use_base == 10;
+  if (!paste_fits(n, bits_, signed_, decimal)) {
+    error_ = true;
+    error_text_ = too_big_for_word(bits_, signed_);
+    return;
+  }
   push_undo();
   clear_error();
   if (!finish_entry()) return;

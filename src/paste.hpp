@@ -19,4 +19,8 @@ struct SmartPaste {
 
 SmartPaste interpret_paste(const std::string& raw);
 
+// Turns NBSP, thin space, and narrow no-break space into ASCII spaces, then
+// trims padding. Programmer paste uses this so a copied "42" still reads.
+std::string fold_paste_padding(const std::string& raw);
+
 }  // namespace lc

@@ -252,6 +252,8 @@ bool rewrite_one(const std::string& raw_in, std::string& out, bool& rewrote) {
 
 }  // namespace
 
+std::string fold_paste_padding(const std::string& raw) { return trim_copy(ascii_group_spaces(raw)); }
+
 SmartPaste interpret_paste(const std::string& raw) {
   SmartPaste result;
   std::string text = raw;
