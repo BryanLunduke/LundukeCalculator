@@ -30,15 +30,15 @@ void Keypad::arm_flash(Gtk::Button* button) {
 }
 
 Keypad::Keypad(Face face) : face_(face) {
-  const int gap = (face == Face::Programmer || face == Face::Rpn) ? 2 : 4;
+  const int gap = (face == Face::Programmer || face == Face::Rpn || face == Face::ProgrammerRpn) ? 2 : 4;
   set_row_spacing(gap);
   set_column_spacing(gap);
   set_column_homogeneous(true);
   set_row_homogeneous(true);
   set_margin_start(6);
   set_margin_end(6);
-  set_margin_top(face == Face::Programmer ? 2 : 4);
-  set_margin_bottom(face == Face::Programmer ? 2 : 6);
+  set_margin_top(face == Face::Programmer || face == Face::ProgrammerRpn ? 2 : 4);
+  set_margin_bottom(face == Face::Programmer || face == Face::ProgrammerRpn ? 2 : 6);
   const char* css = face == Face::Basic ? "key key-basic" : "key key-sci";
   auto key = [&](const char* label, const char* insert, const char* action, guint kv, int c, int r,
                  int span = 1) {
@@ -46,6 +46,7 @@ Keypad::Keypad(Face face) : face_(face) {
     button->get_style_context()->add_class("key");
     if (face == Face::Basic) button->get_style_context()->add_class("key-basic");
     else if (face == Face::Programmer) button->get_style_context()->add_class("key-prog");
+    else if (face == Face::ProgrammerRpn) button->get_style_context()->add_class("key-prpn");
     else if (face == Face::Rpn) button->get_style_context()->add_class("key-sci");
     else button->get_style_context()->add_class("key-sci");
     button->set_relief(Gtk::RELIEF_NONE);
@@ -163,6 +164,54 @@ Keypad::Keypad(Face face) : face_(face) {
     key("+", "+", "", GDK_KEY_plus, 3, 6);
     key("ans", "ans", "", 0, 4, 6);
     key("=", "", "equals", GDK_KEY_Return, 5, 6);
+  } else if (face == Face::ProgrammerRpn) {
+    key("A", "", "prpn-A", GDK_KEY_a, 0, 0);
+    key("B", "", "prpn-B", GDK_KEY_b, 1, 0);
+    key("C", "", "prpn-C", GDK_KEY_c, 2, 0);
+    key("D", "", "prpn-D", GDK_KEY_d, 3, 0);
+    key("E", "", "prpn-E", GDK_KEY_e, 4, 0);
+    key("F", "", "prpn-F", GDK_KEY_f, 5, 0);
+    key("AND", "", "prpn-and", GDK_KEY_ampersand, 0, 1);
+    key("OR", "", "prpn-or", GDK_KEY_bar, 1, 1);
+    key("XOR", "", "prpn-xor", GDK_KEY_asciicircum, 2, 1);
+    key("NOT", "", "prpn-not", GDK_KEY_asciitilde, 3, 1);
+    key("SHL", "", "prpn-shl", 0, 4, 1);
+    key("SHR", "", "prpn-shr", 0, 5, 1);
+    key("ROL", "", "prpn-rol", 0, 0, 2);
+    key("ROR", "", "prpn-ror", 0, 1, 2);
+    key("ASR", "", "prpn-asr", 0, 2, 2);
+    key("MOD", "", "prpn-mod", 0, 3, 2);
+    key("CLZ", "", "prpn-clz", 0, 4, 2);
+    key("POP", "", "prpn-pop", 0, 5, 2);
+    key("x↔y", "", "prpn-swap", 0, 0, 3);
+    key("R↓", "", "prpn-rdn", 0, 1, 3);
+    key("R↑", "", "prpn-rup", 0, 2, 3);
+    key("DROP", "", "prpn-drop", 0, 3, 3);
+    key("CLx", "", "prpn-clx", GDK_KEY_Escape, 4, 3);
+    key("CLST", "", "prpn-clst", 0, 5, 3);
+    key("7", "", "prpn-7", GDK_KEY_7, 0, 4);
+    key("8", "", "prpn-8", GDK_KEY_8, 1, 4);
+    key("9", "", "prpn-9", GDK_KEY_9, 2, 4);
+    key("÷", "", "prpn-div", GDK_KEY_slash, 3, 4);
+    key("LASTx", "", "prpn-lastx", 0, 4, 4);
+    key("STO", "", "prpn-sto", 0, 5, 4);
+    key("4", "", "prpn-4", GDK_KEY_4, 0, 5);
+    key("5", "", "prpn-5", GDK_KEY_5, 1, 5);
+    key("6", "", "prpn-6", GDK_KEY_6, 2, 5);
+    key("×", "", "prpn-mul", GDK_KEY_asterisk, 3, 5);
+    key("RCL", "", "prpn-rcl", 0, 4, 5);
+    key("FLT", "", "prpn-flt", 0, 5, 5);
+    key("1", "", "prpn-1", GDK_KEY_1, 0, 6);
+    key("2", "", "prpn-2", GDK_KEY_2, 1, 6);
+    key("3", "", "prpn-3", GDK_KEY_3, 2, 6);
+    key("−", "", "prpn-sub", GDK_KEY_minus, 3, 6);
+    key("CHS", "", "prpn-chs", 0, 4, 6);
+    key("BS", "", "prpn-bs", GDK_KEY_BackSpace, 5, 6);
+    key("0", "", "prpn-0", GDK_KEY_0, 0, 7);
+    key("BSW", "", "prpn-bswap", 0, 1, 7);
+    auto* ent = key("ENTER", "", "prpn-enter", GDK_KEY_Return, 2, 7, 2);
+    keys_[GDK_KEY_KP_Enter] = ent;
+    key("+", "", "prpn-add", GDK_KEY_plus, 4, 7, 2);
   } else if (face == Face::Rpn) {
     key("sin", "", "rpn-sin", 0, 0, 0);
     key("cos", "", "rpn-cos", 0, 1, 0);
@@ -288,7 +337,7 @@ void Keypad::restyle() {
 }
 
 void Keypad::set_input_base(int base) {
-  if (face_ != Face::Programmer) return;
+  if (face_ != Face::Programmer && face_ != Face::ProgrammerRpn) return;
   for (Gtk::Button* button : digit_keys_) {
     const Glib::ustring label = button->get_label();
     if (label.empty()) continue;

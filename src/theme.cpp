@@ -311,6 +311,7 @@ Glib::ustring theme_css() {
   css += "button.key-basic { font-size: 13pt; min-height: 32px; min-width: 0; }\n";
   css += "button.key-sci { font-size: 9pt; min-height: 22px; min-width: 0; }\n";
   css += "button.key-prog { font-size: 10pt; min-height: 28px; min-width: 0; padding: 0; margin: 0; border-width: 0; }\n";
+  css += "button.key-prpn { font-size: 8.5pt; min-height: 18px; min-width: 0; padding: 0; margin: 0; border-width: 0; }\n";
   css += "button.bitcell {\n"
          "  font-family: \"DejaVu Sans Mono\", monospace;\n"
          "  font-size: 9pt;\n"

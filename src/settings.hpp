@@ -10,6 +10,18 @@
 
 namespace lc {
 
+enum class Mode : int {
+  Basic = 0,
+  Scientific = 1,
+  Programmer = 2,
+  Rpn = 3,
+  ProgrammerRpn = 4,
+};
+
+inline int mode_index(Mode mode) { return static_cast<int>(mode); }
+
+inline bool programmer_face(int faceplate) { return faceplate == 2 || faceplate == 4; }
+
 struct Settings {
   int digits = 20;
   bool fraction = false;
@@ -21,6 +33,7 @@ struct Settings {
   int rpn_format = 0;
   int rpn_places = 4;
   int paned_rpn = 320;
+  int paned_prog_rpn = 280;
   // Hardware look: 0 Classic Dark, 1 Braun Light, 2 Backlit Amber.
   // Missing or invalid values stay on Classic Dark.
   int theme = 0;

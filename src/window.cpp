@@ -139,6 +139,11 @@ std::string session_rpn_file(int index) {
   return Glib::build_filename(data_directory(), "tape-" + std::to_string(index + 1) + ".rpn");
 }
 
+std::string session_prpn_file(int index) {
+  if (index <= 0) return Glib::build_filename(data_directory(), "tape.prpn");
+  return Glib::build_filename(data_directory(), "tape-" + std::to_string(index + 1) + ".prpn");
+}
+
 Value parse_saved_value(const Engine& engine, const std::string& text) {
   if (text.empty()) return Value::rational(0);
   Environment env;
@@ -197,6 +202,73 @@ bool deserialize_rpn(const Engine& engine, const std::string& text, RpnSnapshot&
   if (stack_n < 0) return false;
   snap.stack.clear();
   // Values were consumed with the header keys above; re-read the stack block.
+  std::istringstream again(text);
+  bool in_stack = false;
+  while (std::getline(again, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    if (!in_stack) {
+      if (line.compare(0, 6, "stack ") == 0) in_stack = true;
+      continue;
+    }
+    if (static_cast<int>(snap.stack.size()) >= stack_n) break;
+    snap.stack.push_back(parse_saved_value(engine, line));
+  }
+  return true;
+}
+
+std::string serialize_prpn(const ProgRpnSnapshot& snap) {
+  std::ostringstream out;
+  out << "# lunduke-calculator prpn 1\n";
+  out << "filled " << snap.filled << "\n";
+  out << "lift " << (snap.lift_enabled ? 1 : 0) << "\n";
+  out << "entering " << (snap.entering ? 1 : 0) << "\n";
+  out << "used " << (snap.used ? 1 : 0) << "\n";
+  out << "has_lastx " << (snap.has_lastx ? 1 : 0) << "\n";
+  out << "lastx " << snap.lastx.edit_text(false, 1000) << "\n";
+  out << "memory_set " << (snap.memory_set ? 1 : 0) << "\n";
+  out << "memory " << snap.memory.edit_text(false, 1000) << "\n";
+  out << "error " << (snap.error ? 1 : 0) << "\n";
+  out << "error_text " << snap.error_text << "\n";
+  out << "entry " << snap.entry << "\n";
+  out << "bits " << snap.bits << "\n";
+  out << "signed " << (snap.signed_mode ? 1 : 0) << "\n";
+  out << "base " << snap.base << "\n";
+  out << "stack " << snap.stack.size() << "\n";
+  for (const Value& value : snap.stack) out << value.edit_text(false, 1000) << "\n";
+  return out.str();
+}
+
+bool deserialize_prpn(const Engine& engine, const std::string& text, ProgRpnSnapshot& snap) {
+  snap = ProgRpnSnapshot{};
+  std::istringstream in(text);
+  std::string line;
+  if (!std::getline(in, line)) return false;
+  if (!line.empty() && line.back() == '\r') line.pop_back();
+  if (line != "# lunduke-calculator prpn 1") return false;
+  int stack_n = -1;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') line.pop_back();
+    const auto split = line.find(' ');
+    const std::string key = split == std::string::npos ? line : line.substr(0, split);
+    const std::string value = split == std::string::npos ? std::string() : line.substr(split + 1);
+    if (key == "filled") snap.filled = std::max(1, std::atoi(value.c_str()));
+    else if (key == "lift") snap.lift_enabled = value != "0";
+    else if (key == "entering") snap.entering = value != "0";
+    else if (key == "used") snap.used = value != "0";
+    else if (key == "has_lastx") snap.has_lastx = value != "0";
+    else if (key == "lastx") snap.lastx = parse_saved_value(engine, value);
+    else if (key == "memory_set") snap.memory_set = value != "0";
+    else if (key == "memory") snap.memory = parse_saved_value(engine, value);
+    else if (key == "error") snap.error = value != "0";
+    else if (key == "error_text") snap.error_text = value;
+    else if (key == "entry") snap.entry = value;
+    else if (key == "bits") snap.bits = std::atoi(value.c_str());
+    else if (key == "signed") snap.signed_mode = value != "0";
+    else if (key == "base") snap.base = std::atoi(value.c_str());
+    else if (key == "stack") stack_n = std::atoi(value.c_str());
+  }
+  if (stack_n < 0) return false;
+  snap.stack.clear();
   std::istringstream again(text);
   bool in_stack = false;
   while (std::getline(again, line)) {
@@ -420,6 +492,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     updating_ = false;
   }
   load_rpn();
+  load_prpn();
   wire();
   if (!pending_open_path_.empty()) open_tape_path(pending_open_path_, true);
   if (settings_.faceplate == 0) set_face(0);
@@ -440,7 +513,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     if (const char* bits = std::getenv("LUNDUKE_CALC_BITS")) {
       settings_.show_bits = bits[0] != '0';
     }
-    if (settings_.faceplate == 2) {
+    if (in_prog_face()) {
       ensure_programmer();
       if (prog_) {
         prog_->set_width(settings_.word_bits);
@@ -516,6 +589,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     if (std::string(face) == "scientific") set_face(1);
     else if (std::string(face) == "programmer") set_face(2);
     else if (std::string(face) == "rpn") set_face(3);
+    else if (std::string(face) == "prog-rpn" || std::string(face) == "programmer-rpn") set_face(4);
     else set_face(0);
   }
   if (const char* typed = std::getenv("LUNDUKE_CALC_ENTRY")) {
@@ -592,6 +666,10 @@ void MainWindow::build_menu() {
   edit_menu->append(*item("_Copy Result", [this] { copy_result_or_selection(); }, GDK_KEY_c));
   mi_undo_ = Gtk::manage(new Gtk::MenuItem("_Undo", true));
   mi_undo_->signal_activate().connect([this] {
+    if (in_prog_rpn()) {
+      undo_prpn();
+      return;
+    }
     if (in_rpn()) {
       undo_rpn();
       return;
@@ -602,6 +680,10 @@ void MainWindow::build_menu() {
   edit_menu->append(*mi_undo_);
   mi_redo_ = Gtk::manage(new Gtk::MenuItem("_Redo", true));
   mi_redo_->signal_activate().connect([this] {
+    if (in_prog_rpn()) {
+      redo_prpn();
+      return;
+    }
     if (in_rpn()) {
       redo_rpn();
       return;
@@ -616,6 +698,10 @@ void MainWindow::build_menu() {
   edit_menu->append(*item("_Paste", [this] { paste_clipboard(); }, GDK_KEY_v));
   edit_menu->append(*item("Clear _Tape", [this] { clear_tape(); }));
   edit_menu->append(*item("Clear _Entry", [this] {
+    if (in_prog_rpn()) {
+      prpn_command("prpn-clx");
+      return;
+    }
     if (in_rpn()) {
       rpn_command("rpn-clx");
       return;
@@ -660,6 +746,7 @@ void MainWindow::build_menu() {
     refresh_preview();
     settings_.save();
     if (in_rpn()) refresh_rpn();
+    if (in_prog_rpn()) refresh_prpn();
   });
   view_menu_->append(*mi_fraction_);
   view_menu_->append(*mi_degrees_);
@@ -707,6 +794,7 @@ void MainWindow::build_menu() {
   mi_sci_ = face_item("_Scientific", 1, GDK_KEY_2);
   mi_prog_ = face_item("_Programmer", 2, GDK_KEY_3);
   mi_rpn_ = face_item("_RPN", 3, GDK_KEY_4);
+  mi_prpn_ = face_item("Programmer R_PN", 4, GDK_KEY_5);
   mode_rpn_sep_ = Gtk::manage(new Gtk::SeparatorMenuItem());
   mode_menu_->append(*mode_rpn_sep_);
   mi_rpn_unl_ = Gtk::manage(new Gtk::CheckMenuItem("_Unlimited Stack", true));
@@ -762,6 +850,19 @@ void MainWindow::build_menu() {
   mi_word_ = width_item("_Word", 16, GDK_KEY_F10);
   mi_dword_ = width_item("D_WORD", 32, GDK_KEY_F11);
   mi_qword_ = width_item("_QWORD", 64, GDK_KEY_F12);
+  mode_sign_sep_ = Gtk::manage(new Gtk::SeparatorMenuItem());
+  mode_menu_->append(*mode_sign_sep_);
+  Gtk::RadioMenuItem::Group sign_group;
+  mi_unsigned_ = Gtk::manage(new Gtk::RadioMenuItem(sign_group, "_Unsigned", true));
+  mi_unsigned_->signal_toggled().connect([this] {
+    if (!updating_ && mi_unsigned_->get_active()) set_prog_signed(false);
+  });
+  mode_menu_->append(*mi_unsigned_);
+  mi_signed_ = Gtk::manage(new Gtk::RadioMenuItem(sign_group, "_Signed", true));
+  mi_signed_->signal_toggled().connect([this] {
+    if (!updating_ && mi_signed_->get_active()) set_prog_signed(true);
+  });
+  mode_menu_->append(*mi_signed_);
   mode_item_ = Gtk::manage(new Gtk::MenuItem("_Mode", true));
   mode_item_->set_submenu(*mode_menu_);
 
@@ -891,7 +992,7 @@ void MainWindow::wire() {
       return true;
     }
     if (event->keyval == GDK_KEY_Up && !tape().lines.empty()) {
-      if (in_rpn()) return true;
+      if (in_stack()) return true;
       if (editing_ < 0) {
         if (!entry_.get_text().empty()) return false;
         begin_edit(static_cast<int>(tape().lines.size()) - 1);
@@ -901,17 +1002,17 @@ void MainWindow::wire() {
       return true;
     }
     if (event->keyval == GDK_KEY_Down && editing_ >= 0) {
-      if (in_rpn()) return true;
+      if (in_stack()) return true;
       if (editing_ + 1 < static_cast<int>(tape().lines.size())) begin_edit(editing_ + 1);
       return true;
     }
     if (event->keyval == GDK_KEY_F2 && !tape().lines.empty()) {
-      if (in_rpn()) return true;
+      if (in_stack()) return true;
       begin_edit(0);
       return true;
     }
     if (event->keyval == GDK_KEY_Home && (event->state & GDK_CONTROL_MASK) && !tape().lines.empty()) {
-      if (in_rpn()) return true;
+      if (in_stack()) return true;
       begin_edit(0);
       return true;
     }
@@ -943,7 +1044,7 @@ void MainWindow::wire() {
   });
 
   tape_view_.signal_edit_line.connect([this](int index) {
-    if (in_rpn()) return;
+    if (in_stack()) return;
     begin_edit(index);
   });
   tape_view_.signal_copy.connect([this](const Glib::ustring& text) {
@@ -951,7 +1052,7 @@ void MainWindow::wire() {
     set_status("Copied " + text.substr(0, std::min<Glib::ustring::size_type>(text.size(), 48)));
   });
   tape_view_.signal_scrub.connect([this](int index, const Glib::ustring& text) {
-    if (in_rpn()) return;
+    if (in_stack()) return;
     if (!scrub_saved_) {
       push_undo();
       scrub_saved_ = true;
@@ -981,6 +1082,12 @@ void MainWindow::load_session() {
       docs_[0].have_rpn = true;
     }
   }
+  if (!demo && Glib::file_test(session_prpn_file(0), Glib::FILE_TEST_EXISTS)) {
+    std::string text;
+    if (read_regular_file(session_prpn_file(0), text) && deserialize_prpn(engine_, text, docs_[0].prpn)) {
+      docs_[0].have_prpn = true;
+    }
+  }
   if (const char* open_path = std::getenv("LUNDUKE_CALC_OPEN")) {
     pending_open_path_ = open_path;
   }
@@ -994,6 +1101,10 @@ void MainWindow::load_session() {
         if (file.load_from_file(session_manifest_path(), Glib::KEY_FILE_NONE)) {
           if (file.has_key("session", "count")) count = file.get_integer("session", "count");
           if (file.has_key("session", "active")) active = file.get_integer("session", "active");
+          if (file.has_key("session", "faceplate")) {
+            const int face = file.get_integer("session", "faceplate");
+            if (face >= 0 && face <= 4) settings_.faceplate = face;
+          }
           if (file.has_key("session", "title0")) docs_[0].title = file.get_string("session", "title0");
           if (file.has_key("session", "path0")) docs_[0].path = file.get_string("session", "path0");
         }
@@ -1042,6 +1153,12 @@ void MainWindow::load_session() {
           extra.have_rpn = true;
         }
       }
+      if (Glib::file_test(session_prpn_file(i), Glib::FILE_TEST_EXISTS)) {
+        std::string text;
+        if (read_regular_file(session_prpn_file(i), text) && deserialize_prpn(engine_, text, extra.prpn)) {
+          extra.have_prpn = true;
+        }
+      }
       docs_.push_back(std::move(extra));
     }
     if (active < 0 || active >= static_cast<int>(docs_.size())) active = 0;
@@ -1050,6 +1167,7 @@ void MainWindow::load_session() {
   if (demo) {
     docs_[0].tape.clear();
     docs_[0].have_rpn = false;
+    docs_[0].have_prpn = false;
     active_doc_ = 0;
     const char* lines[] = {
         "rent = 1450", "rent * 12", "0.1 + 0.2", "1/3 + 1/6",
@@ -1218,6 +1336,10 @@ void MainWindow::refresh_preview() {
     refresh_rpn();
     return;
   }
+  if (in_prog_rpn()) {
+    refresh_prpn();
+    return;
+  }
   const Options opt = preview_options();
   const std::string text = entry_.get_text();
   const bool heavy = text.find('!') != std::string::npos || text.size() > 300;
@@ -1242,6 +1364,8 @@ void MainWindow::refresh_preview() {
 }
 
 Value MainWindow::active_result() const {
+  if (in_prog_rpn()) return prpn_.x();
+  if (in_rpn()) return rpn_.x();
   if (!trim_copy(entry_.get_text()).empty()) {
     return preview_.ok() ? preview_ : Value::rational(0);
   }
@@ -1336,13 +1460,15 @@ void MainWindow::refresh_status() {
   const char* face = settings_.faceplate == 0 ? "Basic"
                      : settings_.faceplate == 1 ? "Scientific"
                      : settings_.faceplate == 2 ? "Programmer"
-                                                : "RPN";
+                     : settings_.faceplate == 3 ? "RPN"
+                                                : "Programmer RPN";
   std::string text = std::string(face) + "    ";
-  if (settings_.faceplate == 2) {
+  if (in_prog_face()) {
     if (settings_.prog_base == 16) text += "Hex";
     else if (settings_.prog_base == 8) text += "Oct";
     else if (settings_.prog_base == 2) text += "Bin";
     else text += "Dec";
+    if (in_prog_rpn()) text += settings_.rpn_unlimited ? "    Unlimited" : "    4-level";
   } else if (in_rpn()) {
     if (settings_.rpn_format == 1) text += "FIX " + std::to_string(settings_.rpn_places);
     else if (settings_.rpn_format == 2) text += "SCI " + std::to_string(settings_.rpn_places);
@@ -1356,6 +1482,8 @@ void MainWindow::refresh_status() {
   text += "    " + std::to_string(settings_.digits) + " digits";
   if (in_rpn()) {
     if (rpn_.memory_set()) text += "    M";
+  } else if (in_prog_rpn()) {
+    if (prpn_.memory_set()) text += "    M";
   } else if (doc().memory_set && !(doc().memory.is_rational() && doc().memory.q() == 0)) {
     text += "    M";
   }
@@ -1365,7 +1493,7 @@ void MainWindow::refresh_status() {
   } else if (preview_.ok() && !trim_copy(entry_.get_text()).empty()) {
     text += preview_.is_rational() ? "    Exact" : "    Approximate";
   }
-  if (settings_.faceplate == 2) {
+  if (in_prog_face()) {
     text += settings_.word_signed ? "    Signed " : "    Unsigned ";
     text += std::to_string(settings_.word_bits) + "-bit";
   }
@@ -1407,6 +1535,12 @@ void MainWindow::ensure_pad(int face) {
     stack_.add(*rpn_pad_, "rpn");
     connect(*rpn_pad_);
     rpn_pad_->show_all();
+  } else if (face == 4 && !prpn_pad_) {
+    prpn_pad_ = std::make_unique<Keypad>(Keypad::Face::ProgrammerRpn);
+    stack_.add(*prpn_pad_, "prpn");
+    connect(*prpn_pad_);
+    prpn_pad_->set_input_base(settings_.prog_base);
+    prpn_pad_->show_all();
   }
 }
 
@@ -1644,16 +1778,18 @@ void MainWindow::rpn_command(const std::string& action) {
 }
 
 void MainWindow::set_rpn_unlimited(bool on) {
-  if (!in_rpn() && settings_.rpn_unlimited == on) {
+  if (!in_stack() && settings_.rpn_unlimited == on) {
     settings_.rpn_unlimited = on;
     settings_.save();
     return;
   }
   settings_.rpn_unlimited = on;
   apply_rpn_settings();
+  apply_prpn_settings();
   settings_.save();
   sync_mode_menu();
   if (in_rpn()) refresh_rpn();
+  if (in_prog_rpn()) refresh_prpn();
 }
 
 void MainWindow::set_rpn_format(int format) {
@@ -1663,6 +1799,7 @@ void MainWindow::set_rpn_format(int format) {
   settings_.save();
   sync_mode_menu();
   if (in_rpn()) refresh_rpn();
+  if (in_prog_rpn()) refresh_prpn();
 }
 
 bool MainWindow::handle_rpn_key(GdkEventKey* event) {
@@ -1711,6 +1848,277 @@ bool MainWindow::handle_rpn_key(GdkEventKey* event) {
   return false;
 }
 
+void MainWindow::apply_prpn_settings() {
+  prpn_.set_stack_mode(settings_.rpn_unlimited ? StackMode::Unlimited : StackMode::Classic4);
+  prpn_.set_width(settings_.word_bits);
+  prpn_.set_signed(settings_.word_signed);
+  prpn_.set_base(settings_.prog_base);
+}
+
+void MainWindow::refresh_prpn() {
+  apply_prpn_settings();
+  const auto rows = prpn_.display_rows();
+  const bool classic = !settings_.rpn_unlimited;
+  lcd_.set_rpn(true);
+  lcd_.show_rpn(rows[0], rows[1], rows[2], rows[3], classic, prpn_.has_error(), Glib::ustring(), true);
+  lcd_.set_rpn_prog(prpn_.base_label(), prpn_.width_label());
+  lcd_.set_rpn_flags(prpn_.has_lastx(), Glib::ustring(), prpn_.depth());
+  lcd_.set_flags(active_memory_set(), busy_ || calc_pending_, settings_.show_tape);
+  if (prog_) prog_->show_word(word_view(prpn_.x(), settings_.word_bits, settings_.word_signed));
+  if (prpn_pad_) prpn_pad_->set_input_base(settings_.prog_base);
+  refresh_status();
+  update_history_menu();
+  sync_tools();
+}
+
+void MainWindow::log_prpn(const std::string& text) {
+  push_undo();
+  if (prpn_.has_error()) tape().add_rpn_line(text, prpn_.x(), prpn_.error_text());
+  else tape().add_rpn_line(text, prpn_.x());
+  tape_view_.refresh();
+  save_tape();
+  tape_view_.scroll_to_bottom();
+}
+
+void MainWindow::note_prpn_history() {
+  if (history_lock_) return;
+  TapeDoc& current = doc();
+  current.prpn_undo.push_back(prpn_.snapshot());
+  current.prpn_tape_undo.push_back(capture_tape());
+  if (current.prpn_undo.size() > 200) {
+    current.prpn_undo.erase(current.prpn_undo.begin());
+    current.prpn_tape_undo.erase(current.prpn_tape_undo.begin());
+  }
+  current.prpn_redo.clear();
+  current.prpn_tape_redo.clear();
+}
+
+void MainWindow::undo_prpn() {
+  TapeDoc& current = doc();
+  if (current.prpn_undo.empty()) {
+    update_history_menu();
+    return;
+  }
+  history_lock_ = true;
+  current.prpn_redo.push_back(prpn_.snapshot());
+  current.prpn_tape_redo.push_back(capture_tape());
+  prpn_.restore(current.prpn_undo.back());
+  current.prpn_undo.pop_back();
+  TapeMemento tape_before = current.prpn_tape_undo.back();
+  current.prpn_tape_undo.pop_back();
+  const bool tape_changed = !same_tape_memento(tape_before, capture_tape());
+  if (tape_changed) {
+    if (!current.undo.empty()) current.undo.pop_back();
+    current.redo.push_back(capture_tape());
+    tape().restore_memento(tape_before);
+    recalc();
+    save_tape();
+  }
+  history_lock_ = false;
+  refresh_prpn();
+  tape_view_.refresh();
+  update_history_menu();
+  set_status("Undone");
+}
+
+void MainWindow::redo_prpn() {
+  TapeDoc& current = doc();
+  if (current.prpn_redo.empty()) {
+    update_history_menu();
+    return;
+  }
+  history_lock_ = true;
+  current.prpn_undo.push_back(prpn_.snapshot());
+  current.prpn_tape_undo.push_back(capture_tape());
+  prpn_.restore(current.prpn_redo.back());
+  current.prpn_redo.pop_back();
+  TapeMemento tape_after = current.prpn_tape_redo.back();
+  current.prpn_tape_redo.pop_back();
+  const bool tape_changed = !same_tape_memento(tape_after, capture_tape());
+  if (tape_changed) {
+    current.undo.push_back(capture_tape());
+    if (!current.redo.empty()) current.redo.pop_back();
+    tape().restore_memento(tape_after);
+    recalc();
+    save_tape();
+  }
+  history_lock_ = false;
+  refresh_prpn();
+  tape_view_.refresh();
+  update_history_menu();
+  set_status("Redone");
+}
+
+void MainWindow::prpn_command(const std::string& action) {
+  apply_prpn_settings();
+  note_prpn_history();
+  std::string logged;
+  if (action.size() == 6 && action.compare(0, 5, "prpn-") == 0 && action[5] >= '0' && action[5] <= '9') {
+    prpn_.digit(action[5]);
+    refresh_prpn();
+    keep_entry_caret();
+    return;
+  }
+  if (action.size() == 6 && action.compare(0, 5, "prpn-") == 0 && action[5] >= 'A' && action[5] <= 'F') {
+    prpn_.digit(action[5]);
+    refresh_prpn();
+    keep_entry_caret();
+    return;
+  }
+  if (action == "prpn-chs") prpn_.chs();
+  else if (action == "prpn-enter") {
+    const std::string shown = prpn_.entering() && !prpn_.entry().empty() ? prpn_.entry() : prpn_.tape_x();
+    prpn_.enter();
+    logged = shown + " ENTER";
+  } else if (action == "prpn-bs" || action == "backspace") prpn_.backspace();
+  else if (action == "prpn-clx" || action == "clear") {
+    prpn_.clx();
+    logged = "CLx";
+  } else if (action == "prpn-drop") {
+    prpn_.drop();
+    logged = "DROP";
+  } else if (action == "prpn-clst") {
+    prpn_.clst();
+    logged = "CLST";
+  } else if (action == "prpn-swap") {
+    prpn_.swap_xy();
+    logged = "x<>y";
+  } else if (action == "prpn-rdn") {
+    prpn_.roll_down();
+    logged = "Rdn";
+  } else if (action == "prpn-rup") {
+    prpn_.roll_up();
+    logged = "Rup";
+  } else if (action == "prpn-lastx") {
+    prpn_.recall_lastx();
+    logged = "LASTx";
+  } else if (action == "prpn-sto") {
+    prpn_.store();
+    logged = "STO";
+  } else if (action == "prpn-rcl") {
+    prpn_.recall();
+    logged = "RCL";
+  } else if (action == "prpn-flt") {
+    open_tool("float");
+  } else if (action == "prpn-add" || action == "prpn-sub" || action == "prpn-mul" || action == "prpn-div" ||
+             action == "prpn-mod" || action == "prpn-and" || action == "prpn-or" || action == "prpn-xor" ||
+             action == "prpn-shl" || action == "prpn-shr" || action == "prpn-asr" || action == "prpn-rol" ||
+             action == "prpn-ror" || action == "prpn-not" || action == "prpn-clz" || action == "prpn-pop" ||
+             action == "prpn-bswap") {
+    const std::string operand = prpn_.entering() && !prpn_.entry().empty() ? prpn_.entry() : std::string();
+    const char* op = "+";
+    if (action == "prpn-add") {
+      prpn_.binary("+");
+      op = "+";
+    } else if (action == "prpn-sub") {
+      prpn_.binary("-");
+      op = "-";
+    } else if (action == "prpn-mul") {
+      prpn_.binary("*");
+      op = "*";
+    } else if (action == "prpn-div") {
+      prpn_.binary("/");
+      op = "/";
+    } else if (action == "prpn-mod") {
+      prpn_.binary("mod");
+      op = "MOD";
+    } else if (action == "prpn-and") {
+      prpn_.binary("and");
+      op = "AND";
+    } else if (action == "prpn-or") {
+      prpn_.binary("or");
+      op = "OR";
+    } else if (action == "prpn-xor") {
+      prpn_.binary("xor");
+      op = "XOR";
+    } else if (action == "prpn-shl") {
+      prpn_.binary("shl");
+      op = "SHL";
+    } else if (action == "prpn-shr") {
+      prpn_.binary("shr");
+      op = "SHR";
+    } else if (action == "prpn-asr") {
+      prpn_.binary("asr");
+      op = "ASR";
+    } else if (action == "prpn-rol") {
+      prpn_.binary("rol");
+      op = "ROL";
+    } else if (action == "prpn-ror") {
+      prpn_.binary("ror");
+      op = "ROR";
+    } else if (action == "prpn-not") {
+      prpn_.unary("not");
+      op = "NOT";
+    } else if (action == "prpn-clz") {
+      prpn_.unary("clz");
+      op = "CLZ";
+    } else if (action == "prpn-pop") {
+      prpn_.unary("pop");
+      op = "POP";
+    } else {
+      prpn_.unary("bswap");
+      op = "BSWAP";
+    }
+    logged = operand.empty() ? std::string(op) : operand + " " + op;
+  }
+  if (!logged.empty()) log_prpn(logged);
+  refresh_prpn();
+  keep_entry_caret();
+}
+
+bool MainWindow::handle_prpn_key(GdkEventKey* event) {
+  if (!event || !in_prog_rpn()) return false;
+  const guint k = event->keyval;
+  if (event->state & GDK_CONTROL_MASK) return false;
+  if (k >= GDK_KEY_0 && k <= GDK_KEY_9) {
+    prpn_command(std::string("prpn-") + static_cast<char>('0' + (k - GDK_KEY_0)));
+    if (prpn_pad_) prpn_pad_->flash_key(k);
+    return true;
+  }
+  if (k >= GDK_KEY_KP_0 && k <= GDK_KEY_KP_9) {
+    prpn_command(std::string("prpn-") + static_cast<char>('0' + (k - GDK_KEY_KP_0)));
+    if (prpn_pad_) prpn_pad_->flash_key(k);
+    return true;
+  }
+  if (settings_.prog_base == 16) {
+    char hex = 0;
+    if (k >= GDK_KEY_a && k <= GDK_KEY_f) hex = static_cast<char>('A' + (k - GDK_KEY_a));
+    else if (k >= GDK_KEY_A && k <= GDK_KEY_F) hex = static_cast<char>('A' + (k - GDK_KEY_A));
+    if (hex) {
+      prpn_command(std::string("prpn-") + hex);
+      if (prpn_pad_) prpn_pad_->flash_key(k);
+      return true;
+    }
+  }
+  const char* action = nullptr;
+  if (k == GDK_KEY_Return || k == GDK_KEY_KP_Enter) action = "prpn-enter";
+  else if (k == GDK_KEY_plus || k == GDK_KEY_KP_Add) action = "prpn-add";
+  else if (k == GDK_KEY_minus || k == GDK_KEY_KP_Subtract) action = "prpn-sub";
+  else if (k == GDK_KEY_asterisk || k == GDK_KEY_KP_Multiply) action = "prpn-mul";
+  else if (k == GDK_KEY_slash || k == GDK_KEY_KP_Divide) action = "prpn-div";
+  else if (k == GDK_KEY_ampersand) action = "prpn-and";
+  else if (k == GDK_KEY_bar) action = "prpn-or";
+  else if (k == GDK_KEY_asciicircum) action = "prpn-xor";
+  else if (k == GDK_KEY_asciitilde) action = "prpn-not";
+  else if (k == GDK_KEY_BackSpace) action = "prpn-bs";
+  else if (k == GDK_KEY_Escape) action = "prpn-clx";
+  if (action) {
+    prpn_command(action);
+    if (prpn_pad_) prpn_pad_->flash_key(k);
+    return true;
+  }
+  if (k == GDK_KEY_Shift_L || k == GDK_KEY_Shift_R || k == GDK_KEY_Control_L || k == GDK_KEY_Control_R ||
+      k == GDK_KEY_Alt_L || k == GDK_KEY_Alt_R || k == GDK_KEY_Meta_L || k == GDK_KEY_Meta_R ||
+      k == GDK_KEY_Super_L || k == GDK_KEY_Super_R || k == GDK_KEY_Caps_Lock || k == GDK_KEY_Tab ||
+      k == GDK_KEY_ISO_Left_Tab) {
+    return false;
+  }
+  if (k >= GDK_KEY_F1 && k <= GDK_KEY_F12) return false;
+  const guint32 uni = gdk_keyval_to_unicode(k);
+  if (uni != 0) return true;
+  return false;
+}
+
 void MainWindow::ensure_programmer() {
   if (prog_) return;
   prog_ = std::make_unique<ProgFace>();
@@ -1722,9 +2130,7 @@ void MainWindow::ensure_programmer() {
   prog_->signal_width.connect([this](int bits) { set_prog_width(bits); });
   prog_->signal_signed.connect([this](bool on) {
     if (updating_) return;
-    settings_.word_signed = on;
-    tape_view_.refresh();
-    refresh_preview();
+    set_prog_signed(on);
   });
   prog_->signal_show_bits.connect([this](bool on) {
     settings_.show_bits = on;
@@ -1736,18 +2142,25 @@ void MainWindow::ensure_programmer() {
   prog_->show_all();
   prog_->set_show_bits(settings_.show_bits);
   if (prog_pad_) prog_pad_->set_input_base(settings_.prog_base);
+  if (prpn_pad_) prpn_pad_->set_input_base(settings_.prog_base);
 }
 
 void MainWindow::set_prog_base(int base) {
-  if (settings_.faceplate != 2) return;
+  if (!in_prog_face()) return;
   if (base != 2 && base != 8 && base != 10 && base != 16) base = 10;
   const int old_base = settings_.prog_base;
   settings_.prog_base = base;
   if (prog_) prog_->set_base(base);
   if (prog_pad_) prog_pad_->set_input_base(base);
+  if (prpn_pad_) prpn_pad_->set_input_base(base);
   sync_mode_menu();
   tape_view_.refresh();
   refresh_status();
+  if (in_prog_rpn()) {
+    apply_prpn_settings();
+    refresh_prpn();
+    return;
+  }
   if (old_base != base) rewrite_entry_base(old_base, base);
   refresh_preview();
 }
@@ -1799,7 +2212,7 @@ void MainWindow::rewrite_entry_base(int old_base, int new_base) {
 }
 
 void MainWindow::set_prog_width(int bits) {
-  if (settings_.faceplate != 2) return;
+  if (!in_prog_face()) return;
   if (bits != 8 && bits != 16 && bits != 32 && bits != 64) bits = 64;
   settings_.word_bits = bits;
   if (prog_) prog_->set_width(bits);
@@ -1808,13 +2221,33 @@ void MainWindow::set_prog_width(int bits) {
   sync_mode_menu();
   tape_view_.refresh();
   sync_tools();
+  if (in_prog_rpn()) {
+    apply_prpn_settings();
+    refresh_prpn();
+    return;
+  }
+  refresh_preview();
+}
+
+void MainWindow::set_prog_signed(bool on) {
+  if (!in_prog_face()) return;
+  settings_.word_signed = on;
+  if (prog_) prog_->set_signed(on);
+  sync_mode_menu();
+  tape_view_.refresh();
+  sync_tools();
+  if (in_prog_rpn()) {
+    apply_prpn_settings();
+    refresh_prpn();
+    return;
+  }
   refresh_preview();
 }
 
 void MainWindow::sync_tools() {
   const Value shown = active_result();
   const Value tool = shown.ok() ? shown : Value::rational(0);
-  if (settings_.faceplate == 2 && prog_) {
+  if (in_prog_face() && prog_) {
     prog_->show_word(word_view(tool, settings_.word_bits, settings_.word_signed));
   }
   if (float_win_ && float_win_->get_visible()) float_win_->show_value(tool, settings_.word_bits, settings_.word_signed);
@@ -1823,8 +2256,16 @@ void MainWindow::sync_tools() {
 }
 
 void MainWindow::open_tool(const std::string& name) {
-  if (settings_.faceplate != 2) return;
+  if (!in_prog_face()) return;
+  if (in_prog_rpn() && name != "float") return;
   auto take_literal = [this](const std::string& literal) {
+    if (in_prog_rpn()) {
+      note_prpn_history();
+      prpn_.paste_text(literal);
+      log_prpn("bits");
+      refresh_prpn();
+      return;
+    }
     updating_ = true;
     entry_.set_text(literal);
     entry_.set_position(static_cast<int>(literal.size()));
@@ -1840,6 +2281,8 @@ void MainWindow::open_tool(const std::string& name) {
       float_win_ = std::make_unique<FloatWindow>(*this);
       float_win_->signal_literal.connect(take_literal);
     }
+    if (settings_.word_bits <= 32) float_win_->set_float64(false);
+    else float_win_->set_float64(true);
     float_win_->present();
   } else if (name == "ascii") {
     if (!ascii_win_) {
@@ -1875,6 +2318,7 @@ int MainWindow::tape_span() const {
   if (settings_.faceplate == 1) pos = settings_.paned_sci;
   else if (settings_.faceplate == 2) pos = settings_.paned_prog;
   else if (settings_.faceplate == 3) pos = settings_.paned_rpn;
+  else if (settings_.faceplate == 4) pos = settings_.paned_prog_rpn;
   if (settings_.show_tape && paned_.get_parent() == &root_) {
     int width = get_allocated_width();
     if (width < 400) width = settings_.width;
@@ -2015,6 +2459,7 @@ void MainWindow::fit_paned() {
   if (settings_.faceplate == 1) tape_w = settings_.paned_sci;
   else if (settings_.faceplate == 2) tape_w = settings_.paned_prog;
   else if (settings_.faceplate == 3) tape_w = settings_.paned_rpn;
+  else if (settings_.faceplate == 4) tape_w = settings_.paned_prog_rpn;
   const int min_tape = 240;
   const int min_calc = face_min_width(settings_.faceplate);
   if (tape_w < min_tape) tape_w = min_tape;
@@ -2032,7 +2477,7 @@ void MainWindow::refit() {
   int height = settings_.height;
   const int min_w = window_min_width(settings_.faceplate, settings_.show_tape);
   if (width < min_w) width = min_w;
-  const int min_h = (settings_.faceplate == 2 && settings_.show_bits) ? 560 : 480;
+  const int min_h = (in_prog_face() && settings_.show_bits) ? 560 : 480;
   if (height < min_h) height = min_h;
   set_default_size(width, height);
   resize(width, height);
@@ -2117,6 +2562,8 @@ bool MainWindow::check_layout(std::string& why) {
       {2, 64, true, "programmer-bits"},
       {2, 8, true, "programmer-byte"},
       {3, 64, false, "rpn"},
+      {4, 64, false, "programmer-rpn"},
+      {4, 64, true, "programmer-rpn-bits"},
   };
   set_show_tape(true);
   settings_.width = 800;
@@ -2129,7 +2576,7 @@ bool MainWindow::check_layout(std::string& why) {
   }
   for (const Case& item : cases) {
     set_face(item.face);
-    if (item.face == 2 && prog_) {
+    if (programmer_face(item.face) && prog_) {
       set_prog_width(item.bits);
       settings_.show_bits = item.show_bits;
       prog_->set_show_bits(item.show_bits);
@@ -2163,7 +2610,7 @@ bool MainWindow::check_layout(std::string& why) {
                         widget_inside(*this, lcd_, "display", why) &&
                         widget_inside(*this, status_frame_, "status", why) &&
                         widget_inside(*this, menu_, "menu", why) &&
-                        (settings_.faceplate != 2 || !prog_ || widget_inside(*this, *prog_, "programmer", why));
+                        (!in_prog_face() || !prog_ || widget_inside(*this, *prog_, "programmer", why));
     if (notebook_.get_show_tabs()) {
       why = std::string(item.name) + ": tape tab strip is visible";
       return false;
@@ -2177,7 +2624,7 @@ bool MainWindow::check_layout(std::string& why) {
       why = std::string(item.name) + ": paper tape is " + std::to_string(tape_w) + " px wide";
       return false;
     }
-    const bool prog_menu = item.face == 2;
+    const bool prog_menu = programmer_face(item.face);
     auto shown = [](Gtk::Widget* widget) { return widget && widget->get_visible(); };
     if (shown(mi_hex_) != prog_menu || shown(mi_bin_) != prog_menu || shown(mi_byte_) != prog_menu ||
         shown(mi_qword_) != prog_menu || shown(mode_base_sep_) != prog_menu ||
@@ -2186,9 +2633,17 @@ bool MainWindow::check_layout(std::string& why) {
       return false;
     }
     if ((mi_float_ && mi_float_->get_sensitive()) != prog_menu ||
-        (mi_ascii_ && mi_ascii_->get_sensitive()) != prog_menu ||
-        (mi_fields_ && mi_fields_->get_sensitive()) != prog_menu) {
+        (mi_ascii_ && mi_ascii_->get_sensitive()) != (item.face == 2) ||
+        (mi_fields_ && mi_fields_->get_sensitive()) != (item.face == 2)) {
       why = std::string(item.name) + ": Tools items have the wrong sensitivity";
+      return false;
+    }
+    if (shown(mi_rpn_unl_) != (item.face == 3 || item.face == 4)) {
+      why = std::string(item.name) + ": Unlimited Stack has the wrong visibility";
+      return false;
+    }
+    if (shown(mi_signed_) != (item.face == 4) || shown(mi_unsigned_) != (item.face == 4)) {
+      why = std::string(item.name) + ": signedness Mode items have the wrong visibility";
       return false;
     }
     if (!prog_menu) {
@@ -2264,10 +2719,12 @@ bool MainWindow::check_layout(std::string& why) {
   pump();
   set_show_tape(false);
   pump();
+  pump();
   if (mi_tape_->get_active() || paned_.get_parent() == &root_ || notebook_.get_mapped()) {
     why = "Paper Tape did not turn off";
     return false;
   }
+  for (int i = 0; i < 12 && get_allocated_width() > 560; ++i) pump();
   const int tightened = get_allocated_width();
   if (tightened > 560) {
     why = "hiding the tape left the window " + std::to_string(tightened) + " wide";
@@ -2294,7 +2751,7 @@ bool MainWindow::check_layout(std::string& why) {
   pump();
   for (const Case& item : cases) {
     set_face(item.face);
-    if (item.face == 2 && prog_) {
+    if (programmer_face(item.face) && prog_) {
       set_prog_width(item.bits);
       settings_.show_bits = item.show_bits;
       prog_->set_show_bits(item.show_bits);
@@ -3463,6 +3920,7 @@ void MainWindow::sync_mode_menu() {
   if (mi_sci_) mi_sci_->set_active(settings_.faceplate == 1);
   if (mi_prog_) mi_prog_->set_active(settings_.faceplate == 2);
   if (mi_rpn_) mi_rpn_->set_active(settings_.faceplate == 3);
+  if (mi_prpn_) mi_prpn_->set_active(settings_.faceplate == 4);
   if (mi_rpn_unl_) mi_rpn_unl_->set_active(settings_.rpn_unlimited);
   if (mi_rpn_norm_) mi_rpn_norm_->set_active(settings_.rpn_format == 0);
   if (mi_rpn_fix_) mi_rpn_fix_->set_active(settings_.rpn_format == 1);
@@ -3476,6 +3934,8 @@ void MainWindow::sync_mode_menu() {
   if (mi_word_) mi_word_->set_active(settings_.word_bits == 16);
   if (mi_dword_) mi_dword_->set_active(settings_.word_bits == 32);
   if (mi_qword_) mi_qword_->set_active(settings_.word_bits == 64);
+  if (mi_unsigned_) mi_unsigned_->set_active(!settings_.word_signed);
+  if (mi_signed_) mi_signed_->set_active(settings_.word_signed);
   if (mi_fraction_) mi_fraction_->set_active(settings_.fraction);
   if (mi_degrees_) mi_degrees_->set_active(settings_.degrees);
   if (mi_tape_) mi_tape_->set_active(settings_.show_tape);
@@ -3483,7 +3943,7 @@ void MainWindow::sync_mode_menu() {
   if (mi_theme_braun_) mi_theme_braun_->set_active(settings_.theme == 1);
   if (mi_theme_amber_) mi_theme_amber_->set_active(settings_.theme == 2);
   updating_ = was;
-  const bool prog = settings_.faceplate == 2;
+  const bool prog = in_prog_face();
   auto reveal = [prog](Gtk::Widget* widget) {
     if (!widget) return;
     widget->set_no_show_all(!prog);
@@ -3501,7 +3961,19 @@ void MainWindow::sync_mode_menu() {
   reveal(mi_word_);
   reveal(mi_dword_);
   reveal(mi_qword_);
+  const bool prpn = in_prog_rpn();
+  auto reveal_prpn = [prpn](Gtk::Widget* widget) {
+    if (!widget) return;
+    widget->set_no_show_all(!prpn);
+    widget->set_sensitive(prpn);
+    if (prpn) widget->show();
+    else widget->hide();
+  };
+  reveal_prpn(mode_sign_sep_);
+  reveal_prpn(mi_unsigned_);
+  reveal_prpn(mi_signed_);
   const bool rpn = settings_.faceplate == 3;
+  const bool stack = in_stack();
   auto reveal_rpn = [rpn](Gtk::Widget* widget) {
     if (!widget) return;
     widget->set_no_show_all(!rpn);
@@ -3509,15 +3981,22 @@ void MainWindow::sync_mode_menu() {
     if (rpn) widget->show();
     else widget->hide();
   };
-  reveal_rpn(mode_rpn_sep_);
-  reveal_rpn(mi_rpn_unl_);
+  auto reveal_stack = [stack](Gtk::Widget* widget) {
+    if (!widget) return;
+    widget->set_no_show_all(!stack);
+    widget->set_sensitive(stack);
+    if (stack) widget->show();
+    else widget->hide();
+  };
+  reveal_stack(mode_rpn_sep_);
+  reveal_stack(mi_rpn_unl_);
   reveal_rpn(mi_rpn_norm_);
   reveal_rpn(mi_rpn_fix_);
   reveal_rpn(mi_rpn_sci_);
   reveal_rpn(mi_rpn_eng_);
   if (mi_float_) mi_float_->set_sensitive(prog);
-  if (mi_ascii_) mi_ascii_->set_sensitive(prog);
-  if (mi_fields_) mi_fields_->set_sensitive(prog);
+  if (mi_ascii_) mi_ascii_->set_sensitive(settings_.faceplate == 2);
+  if (mi_fields_) mi_fields_->set_sensitive(settings_.faceplate == 2);
 }
 
 void MainWindow::apply_theme() {
@@ -3531,6 +4010,7 @@ void MainWindow::apply_theme() {
   if (sci_pad_) sci_pad_->restyle();
   if (prog_pad_) prog_pad_->restyle();
   if (rpn_pad_) rpn_pad_->restyle();
+  if (prpn_pad_) prpn_pad_->restyle();
   if (prog_) prog_->queue_draw();
   queue_draw();
 }
@@ -3548,21 +4028,25 @@ void MainWindow::set_theme_choice(int theme) {
 }
 
 void MainWindow::set_face(int face) {
-  if (face < 0 || face > 3) face = 0;
+  if (face < 0 || face > 4) face = 0;
   ensure_pad(face);
-  if (face == 2) ensure_programmer();
+  if (programmer_face(face)) ensure_programmer();
   settings_.faceplate = face;
   sync_mode_menu();
   sync_min_size();
   fit_paned();
-  stack_.set_visible_child(face == 0 ? "basic" : face == 1 ? "sci" : face == 2 ? "prog" : "rpn");
-  lcd_.set_rpn(face == 3);
-  if (face == 3) {
+  const char* child = face == 0 ? "basic" : face == 1 ? "sci" : face == 2 ? "prog" : face == 3 ? "rpn" : "prpn";
+  stack_.set_visible_child(child);
+  lcd_.set_rpn(face == 3 || face == 4);
+  if (face == 4) lcd_.set_rpn_prog("DEC", "64U");
+  else lcd_.set_rpn_prog("", "");
+  if (face == 3 || face == 4) {
     updating_ = true;
     entry_.set_text("");
     updating_ = false;
     entry_.hide();
-    refresh_rpn();
+    if (face == 3) refresh_rpn();
+    else refresh_prpn();
   } else {
     updating_ = true;
     entry_.set_text("");
@@ -3571,12 +4055,12 @@ void MainWindow::set_face(int face) {
     entry_.show();
     entry_.grab_focus();
   }
-  if (face == 3) {
+  if (face == 3 || face == 4) {
     set_can_focus(true);
     grab_focus();
   }
   update_history_menu();
-  if (face == 2 && prog_) {
+  if (programmer_face(face) && prog_) {
     prog_->show_all();
     prog_->set_show_bits(settings_.show_bits);
     prog_->show();
@@ -3589,6 +4073,12 @@ void MainWindow::set_face(int face) {
 }
 
 void MainWindow::toggle_bit(int bit) {
+  if (in_prog_rpn()) {
+    note_prpn_history();
+    prpn_.toggle_bit(bit);
+    refresh_prpn();
+    return;
+  }
   const std::string typed = trim_copy(entry_.get_text().raw());
   if (!typed.empty()) {
     if (incomplete_operand(typed)) return;
@@ -3667,6 +4157,7 @@ void MainWindow::continue_typed_ans() {
 }
 
 bool MainWindow::on_key_press_event(GdkEventKey* event) {
+  if (in_prog_rpn() && handle_prpn_key(event)) return true;
   if (in_rpn() && handle_rpn_key(event)) return true;
   // Printable keys are delivered to the window, and GtkEntry's input method
   // can swallow the entry key-press. Catch operator continuation here so a
@@ -3676,7 +4167,7 @@ bool MainWindow::on_key_press_event(GdkEventKey* event) {
 }
 
 void MainWindow::sync_min_size() {
-  const int min_h = (settings_.faceplate == 2 && settings_.show_bits) ? 560 : 480;
+  const int min_h = (in_prog_face() && settings_.show_bits) ? 560 : 480;
   const int min_w = window_min_width(settings_.faceplate, settings_.show_tape);
   set_size_request(min_w, min_h);
   if (settings_.width < min_w) settings_.width = min_w;
@@ -3693,7 +4184,7 @@ void MainWindow::sync_min_size() {
 }
 
 void MainWindow::keep_entry_caret() {
-  if (in_rpn()) {
+  if (in_stack()) {
     grab_focus();
     return;
   }
@@ -3766,6 +4257,10 @@ void MainWindow::apply_power_key(const std::string& suffix) {
 }
 
 void MainWindow::on_action(const Glib::ustring& action) {
+  if (in_prog_rpn()) {
+    prpn_command(action.raw());
+    return;
+  }
   if (in_rpn()) {
     rpn_command(action.raw());
     return;
@@ -3923,7 +4418,7 @@ void MainWindow::commit_entry() {
 }
 
 void MainWindow::begin_edit(int index) {
-  if (in_rpn()) return;
+  if (in_stack()) return;
   if (index < 0 || index >= static_cast<int>(tape().lines.size())) return;
   editing_ = index;
   const TapeLine& edited = tape().lines[static_cast<std::size_t>(index)];
@@ -3984,6 +4479,7 @@ bool MainWindow::save_all_tapes() {
   save_error_.clear();
   ensure_directories();
   stash_rpn();
+  stash_prpn();
   bool ok = true;
   auto note_save_error = [this, &ok](const std::string& message) {
     ok = false;
@@ -4000,6 +4496,8 @@ bool MainWindow::save_all_tapes() {
       }
       if (item.have_rpn) Glib::file_set_contents(session_rpn_file(i), serialize_rpn(item.rpn));
       else remove_session_file(session_rpn_file(i));
+      if (item.have_prpn) Glib::file_set_contents(session_prpn_file(i), serialize_prpn(item.prpn));
+      else remove_session_file(session_prpn_file(i));
     } catch (const Glib::Error& err) {
       note_save_error(err.what());
     } catch (const std::exception& err) {
@@ -4010,6 +4508,7 @@ bool MainWindow::save_all_tapes() {
     Glib::KeyFile file;
     file.set_integer("session", "count", static_cast<int>(docs_.size()));
     file.set_integer("session", "active", active_doc_);
+    file.set_integer("session", "faceplate", settings_.faceplate);
     for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
       const TapeDoc& item = docs_[static_cast<std::size_t>(i)];
       file.set_string("session", "title" + std::to_string(i), item.title);
@@ -4025,6 +4524,7 @@ bool MainWindow::save_all_tapes() {
     for (int i = static_cast<int>(docs_.size()); i < 64; ++i) {
       remove_session_file(session_tape_file(i));
       remove_session_file(session_rpn_file(i));
+      remove_session_file(session_prpn_file(i));
     }
   } catch (const Glib::Error& err) {
     note_save_error(err.what());
@@ -4050,6 +4550,7 @@ void MainWindow::save_state() {
   }
   settings_.save();
   save_all_tapes();
+  if (std::getenv("LUNDUKE_CALC_SHOW") || self_test_) dump_session();
 }
 
 void MainWindow::attach_loaded_tapes() {
@@ -4063,6 +4564,11 @@ void MainWindow::attach_loaded_tapes() {
 void MainWindow::dump_session() const {
   std::cerr << "session_docs=" << docs_.size() << "\n";
   std::cerr << "session_active=" << active_doc_ << "\n";
+  std::cerr << "session_face=" << settings_.faceplate << "\n";
+  if (in_prog_rpn()) {
+    std::cerr << "session_prpn_x=" << prpn_.tape_x() << "\n";
+    std::cerr << "session_prpn_y=" << prpn_.format_value(prpn_.y()) << "\n";
+  }
   for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
     const TapeDoc& item = docs_[static_cast<std::size_t>(i)];
     std::cerr << "session_title" << i << "=" << item.title << "\n";
@@ -4082,6 +4588,9 @@ void MainWindow::dump_session() const {
     }
     if (item.have_rpn && !item.rpn.stack.empty()) {
       std::cerr << "session_rpnx" << i << "=" << item.rpn.stack.front().format(false, 12) << "\n";
+    }
+    if (item.have_prpn && !item.prpn.stack.empty()) {
+      std::cerr << "session_prpnx" << i << "=" << item.prpn.stack.front().format(false, 12) << "\n";
     }
   }
 }
@@ -4115,6 +4624,25 @@ void MainWindow::load_rpn() {
   }
   apply_rpn_settings();
   if (in_rpn()) refresh_rpn();
+  if (in_prog_rpn()) refresh_prpn();
+}
+
+void MainWindow::stash_prpn() {
+  if (destroying_) return;
+  if (active_doc_ < 0 || active_doc_ >= static_cast<int>(docs_.size())) return;
+  TapeDoc& current = docs_[static_cast<std::size_t>(active_doc_)];
+  current.prpn = prpn_.snapshot();
+  current.have_prpn = true;
+}
+
+void MainWindow::load_prpn() {
+  prpn_ = ProgRpnEngine{};
+  if (active_doc_ >= 0 && active_doc_ < static_cast<int>(docs_.size()) &&
+      docs_[static_cast<std::size_t>(active_doc_)].have_prpn) {
+    prpn_.restore(docs_[static_cast<std::size_t>(active_doc_)].prpn);
+  }
+  apply_prpn_settings();
+  if (in_prog_rpn()) refresh_prpn();
 }
 
 void MainWindow::set_tape_tab_title(const std::string& title) {
@@ -4129,6 +4657,7 @@ void MainWindow::show_active_tape() {
   tape_view_.refresh();
   tape_view_.scroll_to_bottom();
   if (in_rpn()) refresh_rpn();
+  else if (in_prog_rpn()) refresh_prpn();
   else {
     recalc();
     refresh_preview();
@@ -4397,6 +4926,7 @@ void MainWindow::show_preferences() {
     recalc();
     save_state();
     if (in_rpn()) refresh_rpn();
+    if (in_prog_rpn()) refresh_prpn();
   }
 }
 
@@ -4442,6 +4972,11 @@ bool same_tape_memento(const TapeMemento& a, const TapeMemento& b) {
 TapeMemento MainWindow::capture_tape() const { return tape().capture_memento(); }
 
 void MainWindow::update_history_menu() {
+  if (in_prog_rpn()) {
+    if (mi_undo_) mi_undo_->set_sensitive(!doc().prpn_undo.empty());
+    if (mi_redo_) mi_redo_->set_sensitive(!doc().prpn_redo.empty());
+    return;
+  }
   if (in_rpn()) {
     if (mi_undo_) mi_undo_->set_sensitive(!doc().rpn_undo.empty());
     if (mi_redo_) mi_redo_->set_sensitive(!doc().rpn_redo.empty());
@@ -4499,13 +5034,19 @@ void MainWindow::redo_tape() {
 }
 
 std::string MainWindow::copy_text_for(const Value& value) const {
-  if (settings_.faceplate == 2) {
+  if (in_prog_face()) {
     return programmer_copy_text(value, settings_.prog_base, settings_.word_bits, settings_.word_signed);
   }
   return value.edit_text(settings_.fraction, settings_.digits);
 }
 
 void MainWindow::copy_result_or_selection() {
+  if (in_prog_rpn()) {
+    if (prpn_.has_error()) return;
+    Gtk::Clipboard::get()->set_text(copy_text_for(prpn_.x()));
+    set_status("Copied X");
+    return;
+  }
   if (in_rpn()) {
     if (rpn_.has_error()) return;
     Gtk::Clipboard::get()->set_text(copy_text_for(rpn_.x()));
@@ -4598,6 +5139,7 @@ void MainWindow::reparent_tape() {
 void MainWindow::new_tape_tab() {
   reset_draft();
   stash_rpn();
+  stash_prpn();
   save_all_tapes();
   TapeDoc doc;
   doc.title = "Tape " + std::to_string(docs_.size() + 1);
@@ -4612,6 +5154,7 @@ void MainWindow::new_tape_tab() {
   notebook_.set_current_page(active_doc_);
   updating_ = false;
   load_rpn();
+  load_prpn();
   show_active_tape();
   rebuild_tapes_menu();
   update_history_menu();
@@ -4627,11 +5170,15 @@ void MainWindow::close_tape_tab() {
     docs_[0].path.clear();
     docs_[0].title = "Tape";
     docs_[0].have_rpn = false;
+    docs_[0].have_prpn = false;
     docs_[0].rpn = RpnSnapshot{};
+    docs_[0].prpn = ProgRpnSnapshot{};
     docs_[0].memory = Value::rational(0);
     docs_[0].memory_set = false;
     rpn_ = RpnEngine{};
     apply_rpn_settings();
+    prpn_ = ProgRpnEngine{};
+    apply_prpn_settings();
     set_tape_tab_title("Tape");
     show_active_tape();
     save_all_tapes();
@@ -4650,6 +5197,7 @@ void MainWindow::close_tape_tab() {
   reparent_tape();
   updating_ = false;
   load_rpn();
+  load_prpn();
   show_active_tape();
   rebuild_tapes_menu();
   update_history_menu();
@@ -4663,6 +5211,7 @@ void MainWindow::switch_doc(int index) {
   worker_.cancel();
   reset_draft();
   stash_rpn();
+  stash_prpn();
   save_all_tapes();
   active_doc_ = index;
   updating_ = true;
@@ -4672,6 +5221,7 @@ void MainWindow::switch_doc(int index) {
   const std::string& title = docs_[static_cast<std::size_t>(index)].title;
   set_tape_tab_title(title);
   load_rpn();
+  load_prpn();
   show_active_tape();
   update_history_menu();
 }
@@ -4722,6 +5272,15 @@ bool MainWindow::handle_paste() {
     return false;
   }
   const std::string raw = sanitize_utf8(clip.raw());
+  if (in_prog_rpn()) {
+    if (raw.empty()) return false;
+    const SmartPaste parsed = interpret_paste(raw);
+    note_prpn_history();
+    prpn_.paste_text(parsed.single ? parsed.text : raw);
+    log_prpn("paste");
+    refresh_prpn();
+    return true;
+  }
   if (in_rpn()) {
     if (raw.empty()) return false;
     const SmartPaste parsed = interpret_paste(raw);
@@ -4803,8 +5362,8 @@ void MainWindow::show_whats_new() {
       "Editing a line recalculates only the lines that depend on it.\n"
       "Tapes are notebooks: headings (#), comments (//), sum above, total, and average above.\n"
       "File > New Tape opens another tape. File > Tapes switches among them.\n"
-      "Choose Basic, Scientific, Programmer, or RPN from the Mode menu.\n"
-      "Hex, word size, and the tool windows appear only in Programmer mode.\n"
+      "Choose Basic, Scientific, Programmer, RPN, or Programmer RPN from the Mode menu.\n"
+      "Hex, word size, and the tool windows appear in Programmer and Programmer RPN.\n"
       "View sets fractions, degrees, the paper tape, and the hardware faceplate.\n"
       "A fresh launch uses Classic Dark and hides the tape.\n"
       "The LCD keeps the last lit pixel against the right edge.\n"
@@ -4849,6 +5408,7 @@ void MainWindow::show_shortcuts() {
       {"Ctrl+2", "Scientific"},
       {"Ctrl+3", "Programmer"},
       {"Ctrl+4", "RPN"},
+      {"Ctrl+5", "Programmer RPN"},
       {"Enter", "RPN: ENTER (lift the stack)"},
       {"Esc", "RPN: CLx"},
       {"%", "RPN: percent of Y"},

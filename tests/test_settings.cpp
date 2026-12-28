@@ -78,6 +78,16 @@ int main() {
     expect(!partial.show_tape, "a file with no tape key hides the paper tape");
     expect(partial.theme == 0, "a file with no theme key stays Classic Dark");
   }
+  write_ini("[general]\nfaceplate=4\nrpn_unlimited=true\nword_bits=32\nword_signed=true\nprog_base=16\n");
+  {
+    lc::Settings prpn;
+    prpn.load();
+    expect(prpn.faceplate == 4, "saved Programmer RPN mode reloads");
+    expect(prpn.rpn_unlimited, "Programmer RPN keeps the unlimited stack flag");
+    expect(prpn.word_bits == 32, "Programmer RPN keeps DWORD");
+    expect(prpn.word_signed, "Programmer RPN keeps signed words");
+    expect(prpn.prog_base == 16, "Programmer RPN keeps hex input");
+  }
   write_ini("[general]\nfaceplate=3\nrpn_unlimited=true\nrpn_format=3\nrpn_places=2\n");
   {
     lc::Settings rpn;
@@ -128,6 +138,9 @@ int main() {
   expect(lc::window_min_width(2, false) == 420, "programmer without tape keeps the 420 px floor");
   expect(lc::window_min_width(2, true) == 740, "programmer with tape needs 740 px");
   expect(lc::face_min_width(2) == 500, "programmer face is 500 px");
+  expect(lc::window_min_width(4, true) == 740, "programmer RPN with tape needs 740 px");
+  expect(lc::face_min_width(4) == 500, "programmer RPN face is 500 px");
+  expect(lc::window_min_width(4, false) == 420, "programmer RPN without tape keeps the 420 px floor");
   {
     lc::Settings split;
     split.faceplate = 3;

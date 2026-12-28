@@ -9,6 +9,7 @@
 #include "lcd.hpp"
 #include "pagelayout.hpp"
 #include "progface.hpp"
+#include "progrpn.hpp"
 #include "rpn.hpp"
 #include "settings.hpp"
 #include "tape.hpp"
@@ -59,6 +60,8 @@ struct TapeDoc {
   // Live RPN machine for this tab. Restored on switch, close, and relaunch.
   RpnSnapshot rpn;
   bool have_rpn = false;
+  ProgRpnSnapshot prpn;
+  bool have_prpn = false;
   // Algebraic MS/MR/M+/MC for this tab. Isolated from every other tape.
   Value memory = Value::rational(0);
   bool memory_set = false;
@@ -67,6 +70,10 @@ struct TapeDoc {
   std::vector<RpnSnapshot> rpn_redo;
   std::vector<TapeMemento> rpn_tape_undo;
   std::vector<TapeMemento> rpn_tape_redo;
+  std::vector<ProgRpnSnapshot> prpn_undo;
+  std::vector<ProgRpnSnapshot> prpn_redo;
+  std::vector<TapeMemento> prpn_tape_undo;
+  std::vector<TapeMemento> prpn_tape_redo;
 };
 
 class MainWindow : public Gtk::Window {
@@ -92,6 +99,7 @@ class MainWindow : public Gtk::Window {
   void set_prog_base(int base);
   void rewrite_entry_base(int old_base, int new_base);
   void set_prog_width(int bits);
+  void set_prog_signed(bool on);
   void sync_tools();
   Value active_result() const;
   void stamp_line_mode(TapeLine& line);
@@ -115,6 +123,8 @@ class MainWindow : public Gtk::Window {
   void reset_draft();
   void stash_rpn();
   void load_rpn();
+  void stash_prpn();
+  void load_prpn();
   void set_tape_tab_title(const std::string& title);
   void show_active_tape();
   void remember_recent(const std::string& path);
@@ -132,9 +142,13 @@ class MainWindow : public Gtk::Window {
   void undo_rpn();
   void redo_rpn();
   void ensure_pad(int face);
-  bool in_rpn() const { return settings_.faceplate == 3; }
+  bool in_rpn() const { return settings_.faceplate == mode_index(Mode::Rpn); }
+  bool in_prog_rpn() const { return settings_.faceplate == mode_index(Mode::ProgrammerRpn); }
+  bool in_stack() const { return in_rpn() || in_prog_rpn(); }
+  bool in_prog_face() const { return programmer_face(settings_.faceplate); }
   bool active_memory_set() const {
     if (in_rpn()) return rpn_.memory_set();
+    if (in_prog_rpn()) return prpn_.memory_set();
     if (docs_.empty() || active_doc_ < 0 || active_doc_ >= static_cast<int>(docs_.size())) return false;
     return docs_[static_cast<std::size_t>(active_doc_)].memory_set;
   }
@@ -143,6 +157,14 @@ class MainWindow : public Gtk::Window {
   void log_rpn(const std::string& text);
   bool handle_rpn_key(GdkEventKey* event);
   void rpn_command(const std::string& action);
+  void apply_prpn_settings();
+  void refresh_prpn();
+  void log_prpn(const std::string& text);
+  void note_prpn_history();
+  void undo_prpn();
+  void redo_prpn();
+  bool handle_prpn_key(GdkEventKey* event);
+  void prpn_command(const std::string& action);
   void set_rpn_unlimited(bool on);
   void set_rpn_format(int format);
   void ensure_programmer();
@@ -225,6 +247,7 @@ class MainWindow : public Gtk::Window {
   // Keep the live RPN machine with the tape documents so a notebook teardown
   // during destruction cannot snapshot a machine that has already gone away.
   RpnEngine rpn_;
+  ProgRpnEngine prpn_;
   CalcWorker worker_;
   bool destroying_ = false;
   sigc::connection switch_page_conn_;
@@ -256,6 +279,7 @@ class MainWindow : public Gtk::Window {
   std::unique_ptr<Keypad> sci_pad_;
   std::unique_ptr<Keypad> prog_pad_;
   std::unique_ptr<Keypad> rpn_pad_;
+  std::unique_ptr<Keypad> prpn_pad_;
   std::unique_ptr<FloatWindow> float_win_;
   std::unique_ptr<AsciiWindow> ascii_win_;
   std::unique_ptr<FieldWindow> field_win_;
@@ -267,6 +291,7 @@ class MainWindow : public Gtk::Window {
   Gtk::RadioMenuItem* mi_sci_ = nullptr;
   Gtk::RadioMenuItem* mi_prog_ = nullptr;
   Gtk::RadioMenuItem* mi_rpn_ = nullptr;
+  Gtk::RadioMenuItem* mi_prpn_ = nullptr;
   Gtk::CheckMenuItem* mi_rpn_unl_ = nullptr;
   Gtk::RadioMenuItem* mi_rpn_norm_ = nullptr;
   Gtk::RadioMenuItem* mi_rpn_fix_ = nullptr;
@@ -281,6 +306,9 @@ class MainWindow : public Gtk::Window {
   Gtk::RadioMenuItem* mi_word_ = nullptr;
   Gtk::RadioMenuItem* mi_dword_ = nullptr;
   Gtk::RadioMenuItem* mi_qword_ = nullptr;
+  Gtk::RadioMenuItem* mi_unsigned_ = nullptr;
+  Gtk::RadioMenuItem* mi_signed_ = nullptr;
+  Gtk::SeparatorMenuItem* mode_sign_sep_ = nullptr;
   Gtk::SeparatorMenuItem* mode_base_sep_ = nullptr;
   Gtk::SeparatorMenuItem* mode_width_sep_ = nullptr;
   Gtk::MenuItem* mi_float_ = nullptr;
