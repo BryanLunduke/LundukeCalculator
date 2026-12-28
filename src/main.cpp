@@ -111,14 +111,15 @@ int main(int argc, char** argv) {
       std::string mode;
       if (arg == "--mode") {
         if (i + 1 >= argc || argv[i + 1][0] == '-') {
-          return fail_cli("--mode requires basic, scientific, programmer, or rpn");
+          return fail_cli("--mode requires basic, scientific, programmer, rpn, prog-rpn, or programmer-rpn");
         }
         mode = argv[++i];
       } else {
         mode = arg.substr(7);
       }
-      if (mode != "basic" && mode != "scientific" && mode != "programmer" && mode != "rpn") {
-        return fail_cli("--mode requires basic, scientific, programmer, or rpn");
+      if (mode != "basic" && mode != "scientific" && mode != "programmer" && mode != "rpn" &&
+          mode != "prog-rpn" && mode != "programmer-rpn") {
+        return fail_cli("--mode requires basic, scientific, programmer, rpn, prog-rpn, or programmer-rpn");
       }
       g_setenv("LUNDUKE_CALC_FACE", mode.c_str(), TRUE);
     } else if (arg == "--export-pdf") {
@@ -132,7 +133,7 @@ int main(int argc, char** argv) {
     } else if (arg == "--help") {
       std::cout << "lunduke-calculator " << LC_VERSION
                 << "\nA desktop calculator for LCOS.\n\n"
-                   "  --version\n  --help\n  --mode basic|scientific|programmer|rpn\n"
+                   "  --version\n  --help\n  --mode basic|scientific|programmer|rpn|prog-rpn|programmer-rpn\n"
                    "  --export-pdf FILE\n  --layout-check\n  [TAPE-FILE]\n";
       return 0;
     } else if (!arg.empty() && arg[0] != '-') {

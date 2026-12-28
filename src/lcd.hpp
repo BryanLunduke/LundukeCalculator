@@ -28,6 +28,7 @@ class LcdView : public Gtk::DrawingArea {
   void restyle();
   void set_rpn(bool on);
   void set_rpn_flags(bool lastx, const Glib::ustring& format, int depth);
+  void set_rpn_prog(const Glib::ustring& base, const Glib::ustring& width);
   Glib::ustring result_text() const { return result_; }
   void show_state(const std::string& entry, int cursor, const std::string& result, bool error,
                   const Glib::ustring& angle, const Glib::ustring& base, const Glib::ustring& width,
@@ -70,6 +71,8 @@ class LcdView : public Gtk::DrawingArea {
   bool rpn_error_ = false;
   int rpn_depth_ = 4;
   Glib::ustring rpn_format_;
+  Glib::ustring rpn_base_;
+  Glib::ustring rpn_width_;
   Glib::ustring rpn_t_;
   Glib::ustring rpn_z_;
   Glib::ustring rpn_y_;

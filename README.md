@@ -37,10 +37,12 @@ Version 1.1.0. License: GPL-3.0-or-later.
   currency mark. A pasted column can become one line each, or their sum.
 * Name a line with `rent = 1450` and use `rent` later. `ans` or `_` is the
   previous result.
-* Choose Basic, Scientific, Programmer, or RPN from the Mode menu (Ctrl+1,
-  Ctrl+2, Ctrl+3, Ctrl+4). RPN is a four-line stack with HP ENTER, LASTx,
-  and optional unlimited stack plus FIX/SCI/ENG display. In Basic and
-  Scientific that menu is only the calculator modes.
+* Choose Basic, Scientific, Programmer, RPN, or Programmer RPN from the Mode
+  menu (Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4, Ctrl+5). RPN is a four-line stack with
+  HP ENTER, LASTx, and optional unlimited stack plus FIX/SCI/ENG display.
+  Programmer RPN is an HP-16C-style integer stack with HEX/DEC/OCT/BIN,
+  BYTE/WORD/DWORD/QWORD, signed and unsigned words, and the same Unlimited
+  Stack toggle. In Basic and Scientific that menu is only the calculator modes.
   View sets Show Fractions, Degrees, Paper Tape, and Faceplate. A fresh
   install opens in Basic with the Classic Dark faceplate, and the last
   mode and faceplate are remembered. Programmer mode is a calculator: grouped

@@ -92,11 +92,13 @@ void Settings::load() {
   digits = clamp_int(geti("digits", digits), 1, 100000);
   fraction = getb("fraction", fraction);
   degrees = getb("degrees", degrees);
-  faceplate = clamp_int(geti("faceplate", faceplate), 0, 3);
+  faceplate = geti("faceplate", faceplate);
+  if (faceplate < 0 || faceplate > 4) faceplate = 0;
   rpn_unlimited = getb("rpn_unlimited", rpn_unlimited);
   rpn_format = clamp_int(geti("rpn_format", rpn_format), 0, 3);
   rpn_places = clamp_int(geti("rpn_places", rpn_places), 0, 16);
   paned_rpn = clamp_int(geti("paned_rpn", paned_rpn), 240, 2000);
+  paned_prog_rpn = clamp_int(geti("paned_prog_rpn", paned_prog_rpn), 240, 2000);
   theme = geti("theme", 0);
   if (theme != 1 && theme != 2) theme = 0;
   width = clamp_int(geti("width", width), 420, 4000);
@@ -132,10 +134,10 @@ void Settings::load() {
   }
 }
 
-int face_min_width(int faceplate) { return faceplate == 2 ? 500 : 400; }
+int face_min_width(int faceplate) { return programmer_face(faceplate) ? 500 : 400; }
 
 int window_min_width(int faceplate, bool show_tape) {
-  if (faceplate == 2 && show_tape) return face_min_width(2) + 240;
+  if (programmer_face(faceplate) && show_tape) return face_min_width(faceplate) + 240;
   return 420;
 }
 
@@ -145,6 +147,7 @@ void remember_tape_split(Settings& settings, int tape_w) {
   if (settings.faceplate == 1) settings.paned_sci = tape_w;
   else if (settings.faceplate == 2) settings.paned_prog = tape_w;
   else if (settings.faceplate == 3) settings.paned_rpn = tape_w;
+  else if (settings.faceplate == 4) settings.paned_prog_rpn = tape_w;
   else {
     settings.paned_basic = tape_w;
     settings.paned = tape_w;
@@ -162,6 +165,7 @@ void Settings::save() const {
   file.set_integer("general", "rpn_format", rpn_format);
   file.set_integer("general", "rpn_places", rpn_places);
   file.set_integer("general", "paned_rpn", paned_rpn);
+  file.set_integer("general", "paned_prog_rpn", paned_prog_rpn);
   file.set_integer("general", "theme", theme == 1 || theme == 2 ? theme : 0);
   file.set_integer("general", "width", width);
   file.set_integer("general", "height", height);

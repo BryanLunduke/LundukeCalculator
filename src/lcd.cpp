@@ -139,9 +139,13 @@ void LcdView::set_flags(bool memory, bool busy, bool tape) {
 }
 
 void LcdView::set_rpn(bool on) {
-  if (rpn_ == on) return;
   rpn_ = on;
-  set_size_request(-1, on ? 172 : 122);
+  if (!on) {
+    rpn_base_.clear();
+    rpn_width_.clear();
+  }
+  const int glass = !on ? 122 : (rpn_base_.empty() ? 172 : 154);
+  set_size_request(-1, glass);
   queue_resize();
   queue_draw();
 }
@@ -150,6 +154,14 @@ void LcdView::set_rpn_flags(bool lastx, const Glib::ustring& format, int depth) 
   lastx_ = lastx;
   rpn_format_ = format;
   rpn_depth_ = depth;
+  queue_draw();
+}
+
+void LcdView::set_rpn_prog(const Glib::ustring& base, const Glib::ustring& width) {
+  rpn_base_ = base;
+  rpn_width_ = width;
+  if (rpn_) set_size_request(-1, rpn_base_.empty() ? 172 : 154);
+  queue_resize();
   queue_draw();
 }
 
@@ -441,8 +453,13 @@ bool LcdView::on_draw(const Cairo::RefPtr<Cairo::Context>& cr) {
     };
     int lamp_x = inner_l;
     lamp("RPN", true, lamp_x);
-    lamp("DEG", angle_ == "DEG", lamp_x);
-    lamp("RAD", angle_ == "RAD", lamp_x);
+    if (!rpn_base_.empty()) {
+      lamp(rpn_base_, true, lamp_x);
+      if (!rpn_width_.empty()) lamp(rpn_width_, true, lamp_x);
+    } else {
+      lamp("DEG", angle_ == "DEG", lamp_x);
+      lamp("RAD", angle_ == "RAD", lamp_x);
+    }
     if (!rpn_format_.empty()) lamp(rpn_format_, true, lamp_x);
     if (rpn_depth_ > 4) lamp(std::to_string(rpn_depth_), true, lamp_x);
     int right_x = inner_r;

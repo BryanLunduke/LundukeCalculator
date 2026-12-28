@@ -38,6 +38,7 @@ engine_src = files(
   'src/eval.cpp',
   'src/tape.cpp',
   'src/rpn.cpp',
+  'src/progrpn.cpp',
 )
 
 engine = static_library(
@@ -66,6 +67,15 @@ test_rpn = executable(
   dependencies: [gmpxx, mpfr, thread_dep],
 )
 test('rpn', test_rpn, timeout: 60)
+
+test_progrpn = executable(
+  'test_progrpn',
+  'tests/test_progrpn.cpp',
+  include_directories: inc,
+  link_with: engine,
+  dependencies: [gmpxx, mpfr, thread_dep],
+)
+test('progrpn', test_progrpn, timeout: 60)
 
 glibmm = dependency('glibmm-2.4')
 test_settings = executable(
@@ -192,6 +202,14 @@ test(
   find_program('sh'),
   args: [meson.current_source_dir() / 'tests/round7.sh', calculator.full_path()],
   timeout: 120,
+  is_parallel: false,
+  env: [lsan],
+)
+test(
+  'prog-rpn',
+  find_program('sh'),
+  args: [meson.current_source_dir() / 'tests/prog_rpn.sh', calculator.full_path()],
+  timeout: 150,
   is_parallel: false,
   env: [lsan],
 )

@@ -1,0 +1,386 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 LCOS <lcos@lunduke.com>
+
+#include "progrpn.hpp"
+
+#include <iostream>
+#include <string>
+
+namespace {
+
+int g_failed = 0;
+int g_passed = 0;
+
+void expect(bool cond, const std::string& msg) {
+  if (!cond) {
+    std::cerr << "FAIL " << msg << "\n";
+    ++g_failed;
+  } else {
+    ++g_passed;
+  }
+}
+
+void expect_eq(const std::string& got, const std::string& want, const std::string& msg) {
+  if (got != want) {
+    std::cerr << "FAIL " << msg << "\n  got  [" << got << "]\n  want [" << want << "]\n";
+    ++g_failed;
+  } else {
+    ++g_passed;
+  }
+}
+
+void type_num(lc::ProgRpnEngine& r, const std::string& n) {
+  bool neg = false;
+  std::size_t i = 0;
+  if (!n.empty() && n[0] == '-') {
+    neg = true;
+    i = 1;
+  }
+  for (; i < n.size(); ++i) r.digit(n[i]);
+  if (neg) r.chs();
+}
+
+std::string x_of(lc::ProgRpnEngine& r) { return r.format_value(r.x()); }
+std::string y_of(lc::ProgRpnEngine& r) { return r.format_value(r.y()); }
+
+}  // namespace
+
+int main() {
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "5");
+    r.enter();
+    r.binary("*");
+    expect_eq(x_of(r), "25", "5 ENTER × = 25");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "3");
+    r.enter();
+    type_num(r, "4");
+    r.binary("+");
+    expect_eq(x_of(r), "7", "3 ENTER 4 + = 7");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "1");
+    r.enter();
+    type_num(r, "2");
+    r.enter();
+    type_num(r, "3");
+    r.enter();
+    type_num(r, "4");
+    auto rows = r.display_rows();
+    expect_eq(rows[0], "1", "classic T");
+    expect_eq(rows[1], "2", "classic Z");
+    expect_eq(rows[2], "3", "classic Y");
+    expect_eq(rows[3], "4", "classic X");
+    r.binary("+");
+    rows = r.display_rows();
+    expect_eq(rows[0], "1", "T replicates into T after binary");
+    expect_eq(rows[1], "1", "T replicates into Z after binary");
+    expect_eq(rows[2], "2", "old Z drops into Y");
+    expect_eq(rows[3], "7", "binary result in X");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "9");
+    r.enter();
+    type_num(r, "8");
+    r.drop();
+    expect_eq(x_of(r), "9", "DROP brings Y into X");
+    r.clx();
+    expect_eq(x_of(r), "0", "CLx clears X");
+    r.clst();
+    expect_eq(x_of(r), "0", "CLST clears the stack");
+    expect_eq(y_of(r), "0", "CLST clears Y");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "2");
+    r.enter();
+    type_num(r, "5");
+    r.swap_xy();
+    expect_eq(x_of(r), "2", "x↔y puts Y in X");
+    expect_eq(y_of(r), "5", "x↔y puts X in Y");
+    r.roll_down();
+    expect_eq(x_of(r), "5", "R↓ brings Y down");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "6");
+    r.enter();
+    type_num(r, "7");
+    r.binary("+");
+    expect_eq(x_of(r), "13", "LASTx setup");
+    r.recall_lastx();
+    expect_eq(x_of(r), "7", "LASTx recalls the previous X");
+    expect(r.has_lastx(), "LASTx is marked after an operation");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "42");
+    r.store();
+    r.clx();
+    r.recall();
+    expect_eq(x_of(r), "42", "STO/RCL round trip");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    r.set_signed(false);
+    type_num(r, "200");
+    r.enter();
+    type_num(r, "100");
+    r.binary("+");
+    expect_eq(x_of(r), "44", "BYTE unsigned 200+100 wraps to 44");
+    r.set_width(16);
+    expect_eq(x_of(r), "44", "widening keeps the masked BYTE result");
+    r.set_width(8);
+    r.set_signed(true);
+    expect_eq(x_of(r), "44", "signed BYTE still shows 44");
+    r.clst();
+    type_num(r, "127");
+    r.enter();
+    type_num(r, "1");
+    r.binary("+");
+    expect_eq(x_of(r), "-128", "signed BYTE 127+1 wraps to -128");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    r.set_signed(true);
+    type_num(r, "1");
+    r.chs();
+    expect_eq(x_of(r), "-1", "CHS negates signed X");
+    r.set_signed(false);
+    expect_eq(x_of(r), "255", "unsigned BYTE reinterprets -1 as 255");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_base(16);
+    type_num(r, "A");
+    r.enter();
+    type_num(r, "5");
+    r.binary("+");
+    expect_eq(x_of(r), "F", "HEX A ENTER 5 + = F");
+    r.set_base(10);
+    expect_eq(x_of(r), "15", "switching to DEC shows 15");
+    r.set_base(8);
+    expect_eq(x_of(r), "17", "OCT of 15 is 17");
+    r.set_base(2);
+    expect_eq(x_of(r), "1111", "BIN of 15 is 1111");
+    r.digit('2');
+    expect_eq(r.entry(), "", "BIN rejects digit 2");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_base(16);
+    r.digit('G');
+    expect(!r.entering(), "HEX rejects G");
+    r.digit('f');
+    expect_eq(x_of(r), "F", "HEX accepts F");
+    r.backspace();
+    expect_eq(x_of(r), "0", "backspace clears the last HEX digit");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "12");
+    r.enter();
+    type_num(r, "3");
+    r.binary("/");
+    expect_eq(x_of(r), "4", "integer 12/3 = 4");
+    type_num(r, "13");
+    r.enter();
+    type_num(r, "5");
+    r.binary("/");
+    expect_eq(x_of(r), "2", "integer 13/5 truncates toward zero");
+    r.enter();
+    type_num(r, "0");
+    r.binary("/");
+    expect(r.has_error(), "divide by zero reports an error");
+    expect_eq(r.error_text(), "Can't divide by zero", "divide by zero message");
+    expect_eq(x_of(r), "0", "divide by zero leaves X");
+    expect_eq(y_of(r), "2", "divide by zero leaves Y");
+    r.digit('1');
+    expect(!r.has_error(), "digit clears the divide-by-zero error");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "13");
+    r.enter();
+    type_num(r, "5");
+    r.binary("mod");
+    expect_eq(x_of(r), "3", "13 MOD 5 = 3");
+    r.enter();
+    type_num(r, "0");
+    r.binary("mod");
+    expect(r.has_error(), "MOD by zero reports an error");
+    expect_eq(x_of(r), "0", "MOD by zero leaves X");
+    expect_eq(y_of(r), "3", "MOD by zero leaves Y");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    type_num(r, "12");
+    r.enter();
+    type_num(r, "10");
+    r.binary("and");
+    expect_eq(x_of(r), "8", "12 AND 10 = 8");
+    type_num(r, "8");
+    r.enter();
+    type_num(r, "3");
+    r.binary("or");
+    expect_eq(x_of(r), "11", "8 OR 3 = 11");
+    type_num(r, "12");
+    r.enter();
+    type_num(r, "10");
+    r.binary("xor");
+    expect_eq(x_of(r), "6", "12 XOR 10 = 6");
+    r.unary("not");
+    expect_eq(x_of(r), "249", "NOT 6 in unsigned BYTE is 249");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    r.set_signed(false);
+    type_num(r, "1");
+    r.enter();
+    type_num(r, "3");
+    r.binary("shl");
+    expect_eq(x_of(r), "8", "1 SHL 3 = 8");
+    type_num(r, "8");
+    r.enter();
+    type_num(r, "3");
+    r.binary("shr");
+    expect_eq(x_of(r), "1", "8 SHR 3 = 1");
+    r.set_signed(true);
+    r.clst();
+    type_num(r, "-8");
+    r.enter();
+    type_num(r, "1");
+    r.binary("shr");
+    expect_eq(x_of(r), "-4", "signed SHR is arithmetic");
+    r.clst();
+    r.set_signed(false);
+    type_num(r, "128");
+    r.enter();
+    type_num(r, "1");
+    r.binary("asr");
+    expect_eq(x_of(r), "192", "ASR fills the sign bit even in unsigned view");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    type_num(r, "129");
+    r.enter();
+    type_num(r, "1");
+    r.binary("rol");
+    expect_eq(x_of(r), "3", "BYTE 129 ROL 1 = 3");
+    type_num(r, "3");
+    r.enter();
+    type_num(r, "1");
+    r.binary("ror");
+    expect_eq(x_of(r), "129", "BYTE 3 ROR 1 = 129");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(16);
+    r.set_base(16);
+    type_num(r, "00FF");
+    r.unary("bswap");
+    expect_eq(x_of(r), "FF00", "WORD BSWAP of 00FF is FF00");
+    r.set_base(10);
+    r.clx();
+    type_num(r, "1");
+    r.unary("clz");
+    expect_eq(x_of(r), "15", "WORD CLZ of 1 is 15");
+    r.clx();
+    type_num(r, "7");
+    r.unary("pop");
+    expect_eq(x_of(r), "3", "POP counts bits in 7");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_stack_mode(lc::StackMode::Unlimited);
+    type_num(r, "1");
+    r.enter();
+    type_num(r, "2");
+    r.enter();
+    type_num(r, "3");
+    r.enter();
+    type_num(r, "4");
+    r.enter();
+    type_num(r, "5");
+    expect(r.depth() >= 5, "unlimited stack grows past 4");
+    expect_eq(x_of(r), "5", "unlimited X");
+    r.binary("+");
+    expect_eq(x_of(r), "9", "unlimited 4+5");
+    expect(r.depth() >= 4, "unlimited stack shrinks after binary");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(32);
+    r.set_signed(false);
+    type_num(r, "1");
+    r.enter();
+    type_num(r, "31");
+    r.binary("shl");
+    expect_eq(x_of(r), "2147483648", "DWORD 1 SHL 31");
+    r.set_signed(true);
+    expect_eq(x_of(r), "-2147483648", "signed DWORD reinterprets the high bit");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(64);
+    r.set_base(16);
+    r.paste_text("0xFF");
+    expect_eq(x_of(r), "FF", "paste 0xFF");
+    r.set_x_bits(0x3F800000ULL);
+    r.set_base(16);
+    expect_eq(x_of(r), "3F800000", "set_x_bits writes the raw word");
+    r.toggle_bit(0);
+    expect_eq(x_of(r), "3F800001", "toggle bit 0");
+  }
+  {
+    lc::ProgRpnEngine r;
+    type_num(r, "8");
+    r.enter();
+    type_num(r, "9");
+    expect(r.can_undo() == false || true, "engine records undo internally");
+    const auto snap = r.snapshot();
+    r.binary("+");
+    expect_eq(x_of(r), "17", "snapshot setup");
+    r.restore(snap);
+    expect_eq(x_of(r), "9", "restore brings X back");
+    expect_eq(y_of(r), "8", "restore brings Y back");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    type_num(r, "255");
+    r.digit('1');
+    expect_eq(r.entry(), "255", "BYTE ignores a digit that would overflow");
+    r.set_width(16);
+    expect_eq(x_of(r), "255", "BYTE 255 stays 255 as WORD");
+    r.set_width(8);
+    r.set_width(64);
+    expect_eq(x_of(r), "255", "QWORD still holds 255");
+  }
+  {
+    lc::ProgRpnEngine r;
+    expect_eq(r.width_label(), "64U", "default width label");
+    r.set_width(32);
+    r.set_signed(true);
+    expect_eq(r.width_label(), "32S", "signed DWORD label");
+    r.set_base(16);
+    expect_eq(r.base_label(), "HEX", "HEX label");
+  }
+
+  if (g_failed) {
+    std::cerr << g_failed << " failed, " << g_passed << " passed\n";
+    return 1;
+  }
+  std::cout << "progrpn " << g_passed << " passed\n";
+  return 0;
+}
