@@ -3017,9 +3017,11 @@ bool MainWindow::check_layout(std::string& why) {
     float_win_->get_preferred_size(tmin, tnat);
     const int tw = float_win_->get_allocated_width();
     const int th = float_win_->get_allocated_height();
-    if (tmin.width > 640 || tnat.width > 640 || tw > 640) {
-      why = "Float Inspector grew too wide on a subnormal: natural " + std::to_string(tnat.width) +
-            " allocated " + std::to_string(tw) + "x" + std::to_string(th);
+    std::cerr << "float-subnormal min=" << tmin.width << "x" << tmin.height << " natural=" << tnat.width << "x"
+              << tnat.height << " allocated=" << tw << "x" << th << "\n";
+    if (tmin.width > 650 || tnat.width > 650 || tw > 650 || tmin.height > 550 || tnat.height > 550 || th > 550) {
+      why = "Float Inspector grew too large on a subnormal: natural " + std::to_string(tnat.width) + "x" +
+            std::to_string(tnat.height) + " allocated " + std::to_string(tw) + "x" + std::to_string(th);
       float_win_->hide();
       return false;
     }

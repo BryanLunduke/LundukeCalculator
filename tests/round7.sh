@@ -201,4 +201,64 @@ printf '%s\n' "$nul_out" | grep -F "result=Unknown character '" >/dev/null || {
 }
 rm -rf "$nul_home"
 
+# Float Inspector stays compact on a float64 subnormal 0x116C2.
+float_home=$(mktemp -d)
+mkdir -p "$float_home/.local/share/lunduke-calculator" "$float_home/.config/lunduke-calculator"
+float_log=$(mktemp)
+set +e
+HOME="$float_home" xvfb-run -a env LUNDUKE_CALC_FACE=programmer LUNDUKE_CALC_TOOL=float \
+  LUNDUKE_CALC_WORD=64 LUNDUKE_CALC_NOANIM=1 LUNDUKE_CALC_COMMIT=71362 \
+  timeout 20 sh -c '
+    matchbox-window-manager >/dev/null 2>&1 &
+    wm=$!
+    "$1" >"$2" 2>&1 &
+    app=$!
+    n=0
+    while [ "$n" -lt 25 ]; do
+      if timeout 1 xdotool search --name "Float Inspector" >/dev/null 2>&1; then
+        break
+      fi
+      n=$((n + 1))
+      sleep 0.2
+    done
+    fid=$(timeout 4 xdotool search --name "Float Inspector" | head -1)
+    timeout 4 xdotool windowactivate --sync "$fid"
+    timeout 4 xdotool windowfocus --sync "$fid"
+    i=0
+    while [ "$i" -lt 8 ]; do
+      timeout 2 xdotool key --window "$fid" --clearmodifiers shift+Tab
+      i=$((i + 1))
+    done
+    timeout 2 xdotool key --window "$fid" --clearmodifiers Right
+    sleep 0.2
+    timeout 2 xdotool key --window "$fid" --clearmodifiers space
+    sleep 0.4
+    eval $(xdotool getwindowgeometry --shell "$fid")
+    echo "float_inspector=${WIDTH}x${HEIGHT}" >>"$2"
+    kill "$app" 2>/dev/null || true
+    wait "$app" 2>/dev/null || true
+    kill "$wm" 2>/dev/null || true
+  ' round7-float "$bin" "$float_log"
+float_status=$?
+set -e
+float_out=$(cat "$float_log")
+rm -f "$float_log"
+if [ "$float_status" -ne 0 ]; then
+  rm -rf "$float_home"
+  fail "Float Inspector GUI run failed" "$float_out"
+fi
+float_size=$(printf '%s\n' "$float_out" | grep -F "float_inspector=" | tail -1)
+float_w=${float_size#float_inspector=}
+float_w=${float_w%x*}
+float_h=${float_size##*x}
+if [ -z "$float_w" ] || [ -z "$float_h" ]; then
+  rm -rf "$float_home"
+  fail "Float Inspector size was not reported" "$float_out"
+fi
+if [ "$float_w" -gt 650 ] || [ "$float_h" -gt 550 ]; then
+  rm -rf "$float_home"
+  fail "Float Inspector was ${float_w}x${float_h} on a float64 subnormal" "$float_out"
+fi
+rm -rf "$float_home"
+
 echo "round7 ok"
