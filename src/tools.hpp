@@ -41,6 +41,7 @@ class FloatWindow : public Gtk::Window {
  public:
   explicit FloatWindow(Gtk::Window& parent);
   void show_value(const Value& value, int bits, bool signed_mode);
+  void set_float64(bool on);
 
   sigc::signal<void, std::string> signal_literal;
 
@@ -62,6 +63,7 @@ class FloatWindow : public Gtk::Window {
   Gtk::Entry unbiased_;
   Gtk::Entry mantissa_;
   Gtk::Label exact_;
+  Gtk::ScrolledWindow exact_scroll_;
   BitStrip strip_;
 };
 

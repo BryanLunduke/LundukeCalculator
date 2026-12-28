@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 
 #include <gtkmm/button.h>
 #include <gtkmm/cellrenderertext.h>
@@ -66,6 +67,28 @@ std::string class_name(const std::string& kind) {
   if (kind == "zero") return "Zero";
   if (kind.empty()) return "—";
   return kind;
+}
+
+// Everyday normals keep the exact decimal. Subnormals and extreme exponents
+// use a short scientific form so the Value row stays one readable line.
+std::string compact_value_text(const IeeeView& view, std::uint64_t bits) {
+  if (view.exact.empty()) return "—";
+  if (view.kind == "zero" || view.kind == "infinite" || view.kind == "nan") return view.exact;
+  const long long unbiased = static_cast<long long>(view.exponent) - view.bias;
+  const bool extreme = view.kind == "subnormal" || view.exact.size() > 24 || unbiased > 20 || unbiased < -20;
+  if (!extreme) return view.exact;
+  char buf[64];
+  if (view.width == 32) {
+    float number = 0;
+    const std::uint32_t raw = static_cast<std::uint32_t>(bits);
+    std::memcpy(&number, &raw, sizeof(number));
+    std::snprintf(buf, sizeof(buf), "%.9g", static_cast<double>(number));
+  } else {
+    double number = 0;
+    std::memcpy(&number, &bits, sizeof(number));
+    std::snprintf(buf, sizeof(buf), "%.17g", number);
+  }
+  return buf;
 }
 
 Gdk::RGBA mix_color(const Gdk::RGBA& a, const Gdk::RGBA& b, double t) {
@@ -152,11 +175,21 @@ FloatWindow::FloatWindow(Gtk::Window& parent) {
   f32_.set_active(true);
   value_.set_xalign(0);
   value_.set_selectable(true);
+  value_.set_ellipsize(Pango::ELLIPSIZE_NONE);
+  value_.set_max_width_chars(42);
   kind_.set_xalign(0);
   exact_.set_xalign(0);
+  exact_.set_yalign(0);
   exact_.set_selectable(true);
   exact_.set_line_wrap(true);
+  exact_.set_line_wrap_mode(Pango::WRAP_CHAR);
   exact_.set_max_width_chars(42);
+  exact_scroll_.set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
+  exact_scroll_.set_shadow_type(Gtk::SHADOW_IN);
+  exact_scroll_.set_min_content_height(80);
+  exact_scroll_.set_max_content_height(120);
+  exact_scroll_.set_propagate_natural_height(true);
+  exact_scroll_.add(exact_);
   exponent_.set_width_chars(8);
   unbiased_.set_width_chars(8);
   mantissa_.set_width_chars(16);
@@ -186,7 +219,7 @@ FloatWindow::FloatWindow(Gtk::Window& parent) {
   grid->attach(*field_label("Mantissa"), 0, 6, 1, 1);
   grid->attach(mantissa_, 1, 6, 1, 1);
   grid->attach(*field_label("Exact decimal"), 0, 7, 1, 1);
-  grid->attach(exact_, 1, 7, 1, 1);
+  grid->attach(exact_scroll_, 1, 7, 1, 1);
   grid->attach(strip_, 0, 8, 2, 1);
   auto* apply = Gtk::manage(new Gtk::Button("Use these bits"));
   apply->set_halign(Gtk::ALIGN_START);
@@ -234,9 +267,16 @@ void FloatWindow::show_value(const Value& value, int bits, bool signed_mode) {
   refresh_fields();
 }
 
+void FloatWindow::set_float64(bool on) {
+  if (on) f64_.set_active(true);
+  else f32_.set_active(true);
+  if (have_shown_) refresh_fields();
+}
+
 void FloatWindow::refresh_fields() {
   const int width = f64_.get_active() ? 64 : 32;
-  const IeeeView view = decode_ieee(ieee_bits_from_value(shown_, width), width);
+  const std::uint64_t bits = ieee_bits_from_value(shown_, width);
+  const IeeeView view = decode_ieee(bits, width);
   updating_ = true;
   sign_.set_active(view.sign != 0);
   exponent_.set_text(std::to_string(view.exponent));
@@ -248,7 +288,7 @@ void FloatWindow::refresh_fields() {
   std::snprintf(buf, sizeof(buf), "0x%llX", static_cast<unsigned long long>(view.mantissa));
   mantissa_.set_text(buf);
   kind_.set_text(class_name(view.kind));
-  value_.set_text(view.exact.empty() ? "—" : view.exact);
+  value_.set_text(compact_value_text(view, bits));
   exact_.set_text(view.exact.empty() ? "—" : view.exact);
   strip_.set_fields(view.sign, view.exp_bits, view.mant_bits);
   updating_ = false;

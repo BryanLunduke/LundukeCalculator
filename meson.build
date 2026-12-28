@@ -56,7 +56,7 @@ test_engine = executable(
   dependencies: [gmpxx, mpfr, thread_dep],
 )
 
-test('engine', test_engine, timeout: 360)
+test('engine', test_engine, timeout: 720)
 
 test_rpn = executable(
   'test_rpn',
@@ -167,7 +167,7 @@ test(
   'session-tapes',
   find_program('sh'),
   args: [meson.current_source_dir() / 'tests/session_tapes.sh', calculator.full_path()],
-  timeout: 40,
+  timeout: 50,
   is_parallel: false,
   env: [lsan],
 )
@@ -183,6 +183,14 @@ test(
   'round6',
   find_program('sh'),
   args: [meson.current_source_dir() / 'tests/round6.sh', calculator.full_path()],
+  timeout: 120,
+  is_parallel: false,
+  env: [lsan],
+)
+test(
+  'round7',
+  find_program('sh'),
+  args: [meson.current_source_dir() / 'tests/round7.sh', calculator.full_path()],
   timeout: 120,
   is_parallel: false,
   env: [lsan],

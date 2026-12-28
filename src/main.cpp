@@ -75,8 +75,10 @@ int fail_cli(const std::string& message) {
 bool readable_tape_file(const std::string& path) {
   if (path.empty()) return false;
   struct stat st;
+  // Follow symlinks so a link to a regular tape still opens. Device nodes,
+  // FIFOs, and directories are rejected before any read that could hang.
   if (stat(path.c_str(), &st) != 0) return false;
-  if (S_ISDIR(st.st_mode)) return false;
+  if (!S_ISREG(st.st_mode)) return false;
   if (access(path.c_str(), R_OK) != 0) return false;
   std::ifstream in(path);
   return in.good();

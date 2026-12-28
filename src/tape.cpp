@@ -148,7 +148,8 @@ void restore_rpn_payload(TapeLine& line, const Options& opt) {
 }
 
 bool magic_tape_line(const std::string& trimmed) {
-  return trimmed == "# lunduke-calculator tape 1" || trimmed == "# lunduke-calculator tape 2";
+  const std::string line = strip_utf8_bom(trimmed);
+  return line == "# lunduke-calculator tape 1" || line == "# lunduke-calculator tape 2";
 }
 
 bool parse_mode_line(const std::string& trimmed, int& base, bool& programmer, int& bits, bool& signed_mode) {
@@ -518,7 +519,7 @@ void Tape::restore_memento(const TapeMemento& memento) {
 void Tape::deserialize(const std::string& text) {
   lines.clear();
   env = Environment{};
-  std::istringstream in(sanitize_utf8(text));
+  std::istringstream in(strip_utf8_bom(sanitize_utf8(text)));
   std::string line;
   bool first = true;
   bool tape2 = false;
@@ -529,11 +530,11 @@ void Tape::deserialize(const std::string& text) {
   bool have_mode = false;
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') line.pop_back();
-    const std::string trimmed = trim_copy(line);
+    const std::string trimmed = trim_copy(strip_utf8_bom(line));
     if (first) {
       first = false;
       if (magic_tape_line(trimmed)) {
-        tape2 = trimmed == "# lunduke-calculator tape 2";
+        tape2 = strip_utf8_bom(trimmed) == "# lunduke-calculator tape 2";
         continue;
       }
     }
