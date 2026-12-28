@@ -376,6 +376,95 @@ int main() {
     r.set_base(16);
     expect_eq(r.base_label(), "HEX", "HEX label");
   }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(32);
+    r.set_base(16);
+    r.set_x_bits(0x3F800000ULL);
+    expect_eq(x_of(r), "3F800000", "set_x_bits keeps the float32 1.0 pattern in DWORD");
+    r.set_width(8);
+    r.set_x_bits(0x3F800000ULL);
+    expect_eq(x_of(r), "0", "BYTE still masks a 32-bit pattern when width is not raised");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    r.set_signed(true);
+    type_num(r, "7");
+    r.enter();
+    type_num(r, "3");
+    r.binary("+");
+    expect_eq(x_of(r), "10", "LASTx setup before a negative shift");
+    expect(r.has_lastx(), "LASTx is set before the failed shift");
+    const std::string last_before = r.format_value(r.snapshot().lastx);
+    type_num(r, "1");
+    r.enter();
+    type_num(r, "1");
+    r.chs();
+    expect_eq(x_of(r), "-1", "CHS makes the shift count negative");
+    expect_eq(y_of(r), "1", "Y holds the value to shift");
+    r.binary("shl");
+    expect(r.has_error(), "SHL by a negative count reports an error");
+    expect_eq(r.error_text(), "Shift by a negative count isn't supported", "negative SHL message");
+    expect_eq(x_of(r), "-1", "negative SHL leaves X");
+    expect_eq(y_of(r), "1", "negative SHL leaves Y");
+    expect_eq(r.format_value(r.snapshot().lastx), last_before, "negative SHL leaves LASTx");
+    r.binary("shr");
+    expect_eq(r.error_text(), "Shift by a negative count isn't supported", "negative SHR message");
+    expect_eq(x_of(r), "-1", "negative SHR leaves X");
+    r.binary("asr");
+    expect_eq(x_of(r), "-1", "negative ASR leaves X");
+    r.binary("rol");
+    expect_eq(x_of(r), "-1", "negative ROL leaves X");
+    r.binary("ror");
+    expect_eq(x_of(r), "-1", "negative ROR leaves X");
+    expect_eq(y_of(r), "1", "negative rotates leave Y");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    r.set_signed(false);
+    type_num(r, "5");
+    r.paste_text("999");
+    expect(r.has_error(), "paste 999 in unsigned BYTE is rejected");
+    expect_eq(r.error_text(), "Too big for 8-bit unsigned", "paste overflow message");
+    expect_eq(x_of(r), "5", "overflow paste leaves X unchanged");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    r.set_signed(false);
+    r.paste_text("+42");
+    expect(!r.has_error(), "paste +42 is accepted");
+    expect_eq(x_of(r), "42", "paste +42");
+    r.clst();
+    r.paste_text(std::string("\xC2\xA0") + "42" + "\xC2\xA0");
+    expect_eq(x_of(r), "42", "paste NBSP-padded 42");
+    r.clst();
+    r.paste_text(std::string("\xE2\x80\x89") + "42" + "\xE2\x80\xAF");
+    expect_eq(x_of(r), "42", "paste thin-space and narrow-NBSP padded 42");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(64);
+    r.set_signed(true);
+    r.paste_text("-0xFF");
+    expect(!r.has_error(), "paste -0xFF is accepted in signed QWORD");
+    expect_eq(x_of(r), "-255", "paste -0xFF");
+    r.clst();
+    r.paste_text("+0b101");
+    expect_eq(x_of(r), "5", "paste +0b101");
+    r.set_width(8);
+    r.clst();
+    r.paste_text("-0o17");
+    expect_eq(x_of(r), "-15", "paste -0o17 in signed BYTE");
+    r.set_signed(false);
+    r.clst();
+    type_num(r, "9");
+    r.paste_text("-0xFF");
+    expect(r.has_error(), "unsigned paste of -0xFF is rejected");
+    expect_eq(x_of(r), "9", "rejected signed paste leaves X");
+  }
 
   if (g_failed) {
     std::cerr << g_failed << " failed, " << g_passed << " passed\n";

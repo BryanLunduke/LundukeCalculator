@@ -355,6 +355,26 @@ bool read_regular_file(const std::string& path, std::string& text) {
   }
 }
 
+bool parse_bits_literal(const std::string& literal, std::uint64_t& pattern, int& hold_bits) {
+  std::string body = trim_copy(literal);
+  if (body.size() >= 2 && body[0] == '0' && (body[1] == 'x' || body[1] == 'X')) body = body.substr(2);
+  if (body.empty() || body.size() > 16) return false;
+  pattern = 0;
+  for (char c : body) {
+    int v = -1;
+    if (c >= '0' && c <= '9') v = c - '0';
+    else if (c >= 'a' && c <= 'f') v = 10 + c - 'a';
+    else if (c >= 'A' && c <= 'F') v = 10 + c - 'A';
+    if (v < 0) return false;
+    pattern = (pattern << 4) | static_cast<std::uint64_t>(v);
+  }
+  hold_bits = 8;
+  if (pattern > 0xffULL) hold_bits = 16;
+  if (pattern > 0xffffULL) hold_bits = 32;
+  if (pattern > 0xffffffffULL) hold_bits = 64;
+  return true;
+}
+
 }  // namespace
 
 MainWindow::MainWindow(gint64 started_us, bool self_test)
@@ -2102,6 +2122,8 @@ bool MainWindow::handle_prpn_key(GdkEventKey* event) {
   else if (k == GDK_KEY_asciitilde) action = "prpn-not";
   else if (k == GDK_KEY_BackSpace) action = "prpn-bs";
   else if (k == GDK_KEY_Escape) action = "prpn-clx";
+  else if (k == GDK_KEY_n || k == GDK_KEY_N || k == GDK_KEY_underscore) action = "prpn-chs";
+  else if (k == GDK_KEY_s || k == GDK_KEY_S) action = "prpn-swap";
   if (action) {
     prpn_command(action);
     if (prpn_pad_) prpn_pad_->flash_key(k);
@@ -2259,11 +2281,21 @@ void MainWindow::open_tool(const std::string& name) {
   if (!in_prog_face()) return;
   if (in_prog_rpn() && name != "float") return;
   auto take_literal = [this](const std::string& literal) {
+    std::uint64_t pattern = 0;
+    int hold_bits = 0;
+    const bool parsed = parse_bits_literal(literal, pattern, hold_bits);
+    std::string width_note;
+    if (parsed && hold_bits > settings_.word_bits) {
+      set_prog_width(hold_bits);
+      width_note = "Word size is now " + std::to_string(hold_bits) + "-bit";
+    }
     if (in_prog_rpn()) {
       note_prpn_history();
-      prpn_.paste_text(literal);
+      if (parsed) prpn_.set_x_bits(pattern);
+      else prpn_.paste_text(literal);
       log_prpn("bits");
       refresh_prpn();
+      if (!width_note.empty()) set_status(width_note);
       return;
     }
     updating_ = true;
@@ -2275,6 +2307,7 @@ void MainWindow::open_tool(const std::string& name) {
       recalc_from(editing_);
     }
     refresh_preview();
+    if (!width_note.empty()) set_status(width_note);
   };
   if (name == "float") {
     if (!float_win_) {
@@ -2450,11 +2483,21 @@ void MainWindow::apply_tape_visibility() {
 
 void MainWindow::fit_paned() {
   if (!settings_.show_tape) return;
-  int width = get_allocated_width();
-  // A resize requested in the same turn has not landed in the allocation yet.
-  if (layout_width_ > width) width = layout_width_;
-  if (settings_.width > width) width = settings_.width;
-  if (width < 400) width = settings_.width > 0 ? settings_.width : 800;
+  const int allocated = get_allocated_width();
+  int width = allocated;
+  if (!get_mapped() || allocated < 400) {
+    // A resize requested in the same turn has not landed in the allocation yet.
+    if (layout_width_ > width) width = layout_width_;
+    if (settings_.width > width) width = settings_.width;
+    if (width < 400) width = settings_.width > 0 ? settings_.width : 800;
+  } else if (tape_animating_ && layout_width_ > allocated + 2) {
+    // Follow the grow animation only while the window can still take that size.
+    // A screen-clamped window keeps the live allocation so the tape stays visible.
+    int screen_w = 0;
+    if (get_screen()) screen_w = get_screen()->get_width();
+    const bool clamped = screen_w > 0 && allocated >= screen_w - 16;
+    if (!clamped) width = layout_width_;
+  }
   int tape_w = settings_.paned_basic;
   if (settings_.faceplate == 1) tape_w = settings_.paned_sci;
   else if (settings_.faceplate == 2) tape_w = settings_.paned_prog;
@@ -4565,9 +4608,21 @@ void MainWindow::dump_session() const {
   std::cerr << "session_docs=" << docs_.size() << "\n";
   std::cerr << "session_active=" << active_doc_ << "\n";
   std::cerr << "session_face=" << settings_.faceplate << "\n";
+  std::cerr << "session_word_bits=" << settings_.word_bits << "\n";
+  std::cerr << "session_alloc_w=" << get_allocated_width() << "\n";
+  std::cerr << "session_status=" << status_.get_text() << "\n";
+  const bool tape_mapped = settings_.show_tape && paned_.get_parent() == &root_ && notebook_.get_mapped();
+  std::cerr << "session_tape_mapped=" << (tape_mapped ? "1" : "0") << "\n";
+  if (tape_mapped) {
+    const int tape_w = get_allocated_width() - paned_.get_position();
+    std::cerr << "session_paned=" << paned_.get_position() << "\n";
+    std::cerr << "session_tape_w=" << tape_w << "\n";
+  }
   if (in_prog_rpn()) {
     std::cerr << "session_prpn_x=" << prpn_.tape_x() << "\n";
     std::cerr << "session_prpn_y=" << prpn_.format_value(prpn_.y()) << "\n";
+    if (prpn_.has_error()) std::cerr << "session_prpn_error=" << prpn_.error_text() << "\n";
+    if (prpn_.has_lastx()) std::cerr << "session_prpn_lastx=" << prpn_.format_value(prpn_.snapshot().lastx) << "\n";
   }
   for (int i = 0; i < static_cast<int>(docs_.size()); ++i) {
     const TapeDoc& item = docs_[static_cast<std::size_t>(i)];
@@ -5413,8 +5468,8 @@ void MainWindow::show_shortcuts() {
       {"Esc", "RPN: CLx"},
       {"%", "RPN: percent of Y"},
       {"e / E", "RPN: EEX (enter exponent)"},
-      {"n / _", "RPN: CHS (change sign)"},
-      {"s", "RPN: x↔y"},
+      {"n / _", "RPN / Programmer RPN: CHS (change sign)"},
+      {"s", "RPN / Programmer RPN: x↔y"},
       {"Ctrl+Z", "RPN: undo the stack"},
       {"Ctrl+Shift+Z / Ctrl+Y", "RPN: redo the stack"},
       {"F5", "Hexadecimal input"},
