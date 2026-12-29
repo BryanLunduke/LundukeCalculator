@@ -400,8 +400,13 @@ void ProgRpnEngine::chs() {
     clear_error();
   }
   if (entering_ && base_ == 10 && signed_) {
-    if (!entry_.empty() && entry_[0] == '-') entry_.erase(entry_.begin());
-    else entry_.insert(entry_.begin(), '-');
+    std::string candidate = entry_;
+    if (!candidate.empty() && candidate[0] == '-') candidate.erase(candidate.begin());
+    else candidate.insert(candidate.begin(), '-');
+    // Dropping the minus from INT_MIN would show a positive literal that
+    // does not fit the signed word, while X stays at the wrapped minimum.
+    if (!entry_fits(candidate)) return;
+    entry_ = candidate;
     apply_parsed_entry();
     used_ = true;
     return;

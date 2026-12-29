@@ -21,6 +21,12 @@ inline long days_from_civil(int y, int m, int d) {
   return era * 146097L + static_cast<long>(doe) - 719468L;
 }
 
+inline long calendar_min_serial() { return days_from_civil(-9999, 1, 1); }
+inline long calendar_max_serial() { return days_from_civil(9999, 12, 31); }
+inline bool calendar_serial_ok(long z) {
+  return z >= calendar_min_serial() && z <= calendar_max_serial();
+}
+
 inline void civil_from_days(long z, int& y, int& m, int& d) {
   z += 719468L;
   const long era = (z >= 0 ? z : z - 146096L) / 146097L;

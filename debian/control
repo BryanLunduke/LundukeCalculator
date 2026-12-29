@@ -10,7 +10,10 @@ Build-Depends: debhelper-compat (= 13),
                libgtkmm-3.0-dev (>= 3.24),
                libgmp-dev,
                libmpfr-dev,
-               xvfb
+               xvfb,
+               xclip <!nocheck>,
+               xdotool <!nocheck>,
+               matchbox-window-manager <!nocheck>
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
 

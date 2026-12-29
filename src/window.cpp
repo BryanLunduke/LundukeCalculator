@@ -13,7 +13,9 @@
 
 #include <glibmm/miscutils.h>
 
+#include <gdkmm/monitor.h>
 #include <gdkmm/pixbuf.h>
+#include <gdkmm/rectangle.h>
 #include <glib.h>
 
 #include <gtkmm/filefilter.h>
@@ -533,6 +535,18 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     }
     resize(settings_.width, settings_.height);
     move(0, 0);
+    {
+      int w = settings_.width;
+      int h = settings_.height;
+      clamp_to_workarea(w, h, true);
+      if (w != settings_.width || h != settings_.height) {
+        settings_.width = w;
+        settings_.height = h;
+        layout_width_ = w;
+        resize(w, h);
+        if (get_window()) get_window()->resize(w, h);
+      }
+    }
     fit_paned();
     if (settings_.faceplate != 0) set_face(settings_.faceplate);
     if (const char* word = std::getenv("LUNDUKE_CALC_WORD")) {
@@ -2386,6 +2400,53 @@ int MainWindow::tape_span() const {
   return pos;
 }
 
+bool MainWindow::monitor_workarea(int& x, int& y, int& w, int& h) {
+  x = 0;
+  y = 0;
+  w = 0;
+  h = 0;
+  auto display = get_display();
+  Glib::RefPtr<Gdk::Monitor> monitor;
+  if (display) {
+    if (get_window()) monitor = display->get_monitor_at_window(get_window());
+    if (!monitor) monitor = display->get_primary_monitor();
+    if (!monitor && display->get_n_monitors() > 0) monitor = display->get_monitor(0);
+  }
+  if (monitor) {
+    Gdk::Rectangle work;
+    monitor->get_workarea(work);
+    x = work.get_x();
+    y = work.get_y();
+    w = work.get_width();
+    h = work.get_height();
+  } else if (get_screen()) {
+    w = get_screen()->get_width();
+    h = get_screen()->get_height();
+  }
+  return w > 0 && h > 0;
+}
+
+void MainWindow::clamp_to_workarea(int& w, int& h, bool reposition) {
+  int wx = 0;
+  int wy = 0;
+  int ww = 0;
+  int wh = 0;
+  if (!monitor_workarea(wx, wy, ww, wh)) return;
+  if (w > ww) w = ww;
+  if (h > wh) h = wh;
+  if (!reposition || !get_mapped()) return;
+  int x = 0;
+  int y = 0;
+  get_position(x, y);
+  int nx = x;
+  int ny = y;
+  if (nx + w > wx + ww) nx = wx + ww - w;
+  if (ny + h > wy + wh) ny = wy + wh - h;
+  if (nx < wx) nx = wx;
+  if (ny < wy) ny = wy;
+  if (nx != x || ny != y) move(nx, ny);
+}
+
 void MainWindow::resize_for_tape(bool on) {
   int w = 0;
   int h = 0;
@@ -2394,15 +2455,31 @@ void MainWindow::resize_for_tape(bool on) {
   if (h < 200) h = settings_.height;
   const int span = tape_span();
   if (on) {
-    tape_open_span_ = span;
+    tape_closed_w_ = w;
+    const int before = w;
     w += span;
+    clamp_to_workarea(w, h, false);
+    tape_open_span_ = w - before;
+    if (tape_open_span_ < 0) tape_open_span_ = 0;
+    tape_open_w_ = w;
   } else {
-    w -= tape_open_span_ > 0 ? tape_open_span_ : span;
-    tape_open_span_ = 0;
+    if (tape_closed_w_ > 0) {
+      // Restore the width from before the tape opened, plus any resize the
+      // user made while the tape was showing.
+      w = tape_closed_w_ + (w - tape_open_w_);
+    } else if (tape_open_span_ >= 0) {
+      w -= tape_open_span_;
+    } else {
+      w -= span;
+    }
+    tape_open_span_ = -1;
+    tape_closed_w_ = 0;
+    tape_open_w_ = 0;
   }
   const int min_w = window_min_width(settings_.faceplate, on);
   if (w < min_w) w = min_w;
   if (h < 480) h = settings_.height > 0 ? settings_.height : 600;
+  clamp_to_workarea(w, h, true);
   settings_.width = w;
   settings_.height = h;
   layout_width_ = w;
@@ -4635,6 +4712,23 @@ void MainWindow::dump_session() const {
   std::cerr << "session_face=" << settings_.faceplate << "\n";
   std::cerr << "session_word_bits=" << settings_.word_bits << "\n";
   std::cerr << "session_alloc_w=" << get_allocated_width() << "\n";
+  int win_x = 0;
+  int win_y = 0;
+  get_position(win_x, win_y);
+  std::cerr << "session_win_x=" << win_x << "\n";
+  std::cerr << "session_win_y=" << win_y << "\n";
+  std::cerr << "session_win_w=" << get_allocated_width() << "\n";
+  std::cerr << "session_win_h=" << get_allocated_height() << "\n";
+  int work_x = 0;
+  int work_y = 0;
+  int work_w = 0;
+  int work_h = 0;
+  if (const_cast<MainWindow*>(this)->monitor_workarea(work_x, work_y, work_w, work_h)) {
+    std::cerr << "session_work_x=" << work_x << "\n";
+    std::cerr << "session_work_y=" << work_y << "\n";
+    std::cerr << "session_work_w=" << work_w << "\n";
+    std::cerr << "session_work_h=" << work_h << "\n";
+  }
   std::cerr << "session_status=" << status_.get_text() << "\n";
   const bool tape_mapped = settings_.show_tape && paned_.get_parent() == &root_ && notebook_.get_mapped();
   std::cerr << "session_tape_mapped=" << (tape_mapped ? "1" : "0") << "\n";

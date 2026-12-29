@@ -184,6 +184,8 @@ class MainWindow : public Gtk::Window {
   void apply_tape_visibility();
   void resize_for_tape(bool on);
   int tape_span() const;
+  bool monitor_workarea(int& x, int& y, int& w, int& h);
+  void clamp_to_workarea(int& w, int& h, bool reposition);
   void sync_lcd_caret();
   void fit_paned();
   void relayout_bits();
@@ -270,7 +272,10 @@ class MainWindow : public Gtk::Window {
   FacePanel right_;
   int layout_width_ = 0;
   bool tape_animating_ = false;
-  int tape_open_span_ = 0;
+  // -1: tape was already open at launch. >=0: pixels added when the tape opened.
+  int tape_open_span_ = -1;
+  int tape_closed_w_ = 0;
+  int tape_open_w_ = 0;
   Gtk::Overlay display_;
   LcdView lcd_;
   bool entry_truncated_ = false;

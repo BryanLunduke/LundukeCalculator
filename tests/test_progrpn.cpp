@@ -533,6 +533,43 @@ int main() {
     r.set_x_bits(0x00000080ULL);
     expect_eq(x_of(r), "128", "signed DWORD set_x_bits of 0x80 is 128, not -128");
   }
+  {
+    auto check_int_min_chs = [](int bits, const std::string& prefix, const std::string& minv) {
+      lc::ProgRpnEngine r;
+      r.set_width(bits);
+      r.set_signed(true);
+      r.set_base(10);
+      for (char c : prefix) r.digit(c);
+      r.chs();
+      r.digit('8');
+      expect_eq(r.entry(), minv, "entered " + minv);
+      expect_eq(x_of(r), minv, "X is " + minv + " while entering");
+      r.chs();
+      expect_eq(r.entry(), minv, "CHS keeps " + minv + " on the display");
+      expect_eq(x_of(r), minv, "CHS keeps X at " + minv);
+      expect_eq(r.display_rows()[3], minv, "display row matches X for " + minv);
+      r.enter();
+      expect_eq(x_of(r), minv, "ENTER keeps " + minv);
+    };
+    check_int_min_chs(8, "12", "-128");
+    check_int_min_chs(16, "3276", "-32768");
+    check_int_min_chs(32, "214748364", "-2147483648");
+    check_int_min_chs(64, "922337203685477580", "-9223372036854775808");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(8);
+    r.set_signed(true);
+    r.set_base(10);
+    r.digit('1');
+    r.digit('2');
+    r.chs();
+    expect_eq(r.entry(), "-12", "CHS still signs a fitting entry");
+    expect_eq(x_of(r), "-12", "X follows a fitting CHS");
+    r.chs();
+    expect_eq(r.entry(), "12", "second CHS restores a fitting entry");
+    expect_eq(x_of(r), "12", "X follows the restored entry");
+  }
 
   if (g_failed) {
     std::cerr << g_failed << " failed, " << g_passed << " passed\n";

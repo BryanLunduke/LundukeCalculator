@@ -673,6 +673,9 @@ std::string Value::format(bool fraction, int digits) const {
     long day = 0;
     if (mpz_fits_slong_p(q_.get_num_mpz_t())) {
       day = mpz_get_si(q_.get_num_mpz_t());
+      if (!calendar_serial_ok(day)) {
+        return "That date is outside the calendar this calculator can show";
+      }
       int y = 0;
       int m = 0;
       int d = 0;
