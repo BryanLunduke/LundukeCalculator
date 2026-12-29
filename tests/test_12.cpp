@@ -55,6 +55,7 @@ void test_phrases() {
   expect_eq(fmt("20% off 80"), "64", "20% off 80");
   expect_eq(fmt("80 + 20%"), "96", "80 + 20% still works");
   expect_eq(fmt("15 is what % of 60"), "25%", "15 is what % of 60");
+  expect_eq(fmt("15 is what % of 0"), "ERR:Division by zero", "15 is what % of 0");
   expect_eq(fmt("what % of 60 is 15"), "25%", "what % of 60 is 15");
   expect_eq(fmt("20% of what is 15"), "75", "20% of what is 15");
   expect_eq(fmt("tip 18% on 64.20"), "11.556", "tip amount");

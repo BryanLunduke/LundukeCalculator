@@ -5464,10 +5464,19 @@ void MainWindow::show_whats_new() {
 void MainWindow::show_shortcuts() {
   Gtk::Dialog dlg("Keyboard Shortcuts", *this, true);
   dlg.add_button("_Close", Gtk::RESPONSE_CLOSE);
-  dlg.set_default_size(500, 760);
+  int parent_w = 0;
+  int parent_h = 0;
+  get_size(parent_w, parent_h);
+  if (parent_w < 200) parent_w = settings_.width > 0 ? settings_.width : 480;
+  if (parent_h < 200) parent_h = settings_.height > 0 ? settings_.height : 600;
+  const int dlg_w = std::min(500, std::max(360, parent_w - 32));
+  const int dlg_h = std::min(520, std::max(320, parent_h - 56));
+  dlg.set_default_size(dlg_w, dlg_h);
   auto* scroll = Gtk::manage(new Gtk::ScrolledWindow());
   scroll->set_policy(Gtk::POLICY_NEVER, Gtk::POLICY_AUTOMATIC);
-  scroll->set_min_content_height(680);
+  scroll->set_min_content_width(std::min(340, dlg_w - 24));
+  scroll->set_min_content_height(180);
+  scroll->set_max_content_height(std::max(180, dlg_h - 96));
   auto* grid = Gtk::manage(new Gtk::Grid());
   grid->set_row_spacing(2);
   grid->set_column_spacing(16);
