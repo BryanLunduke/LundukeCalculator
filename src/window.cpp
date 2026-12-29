@@ -22,6 +22,7 @@
 #include <gtkmm/filefilter.h>
 
 #include <gdk/gdkkeysyms.h>
+#include <gtk/gtk.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/keyfile.h>
 #include <glibmm/main.h>
@@ -477,14 +478,29 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   paned_.set_position(settings_.paned_basic);
   paned_.set_wide_handle(false);
   paned_.add_events(Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK);
+  auto paned_child_event = [this](GdkEventButton* event) {
+    if (!event) return false;
+    GtkWidget* widget = gtk_get_event_widget(reinterpret_cast<GdkEvent*>(event));
+    GtkWidget* paned = GTK_WIDGET(paned_.gobj());
+    return widget && widget != paned && gtk_widget_is_ancestor(widget, paned);
+  };
   paned_.signal_button_press_event().connect(
-      [this](GdkEventButton*) {
+      [this, paned_child_event](GdkEventButton* event) {
+        // A press that landed on the tape or the face is not a divider drag.
+        if (paned_child_event(event)) return false;
         paned_dragging_ = true;
         return false;
       },
       false);
-  paned_.signal_button_release_event().connect(
-      [this](GdkEventButton*) {
+  auto clear_paned_drag = [this](GdkEventButton*) {
+    paned_dragging_ = false;
+    return false;
+  };
+  paned_.signal_button_release_event().connect(clear_paned_drag, false);
+  // Release can land outside the paned, including on a child that took the press.
+  signal_button_release_event().connect(clear_paned_drag, false);
+  signal_grab_broken_event().connect(
+      [this](GdkEventGrabBroken*) {
         paned_dragging_ = false;
         return false;
       },
@@ -576,7 +592,7 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
       tape_goal_w_ = settings_.width;
     }
     fit_paned();
-    fit_frame_to_workarea();
+    arm_frame_clamp();
     if (settings_.faceplate != 0) set_face(settings_.faceplate);
     if (const char* word = std::getenv("LUNDUKE_CALC_WORD")) {
       const int bits = std::atoi(word);
@@ -688,6 +704,7 @@ MainWindow::~MainWindow() {
   if (busy_timeout_conn_.connected()) busy_timeout_conn_.disconnect();
   if (tape_resize_conn_.connected()) tape_resize_conn_.disconnect();
   if (tape_settle_conn_.connected()) tape_settle_conn_.disconnect();
+  if (frame_clamp_conn_.connected()) frame_clamp_conn_.disconnect();
   if (popup_timeout_conn_.connected()) popup_timeout_conn_.disconnect();
 }
 
@@ -2538,9 +2555,68 @@ void MainWindow::fit_frame_to_workarea() {
   }
 }
 
+void MainWindow::arm_frame_clamp() {
+  // Launch and restore can land before xfwm4 publishes frame extents. Recheck
+  // until those extents appear, then leave ordinary user moves and resizes alone.
+  await_frame_clamp_ = true;
+  frame_clamp_tries_ = 0;
+  fit_frame_to_workarea();
+  if (frame_clamp_conn_.connected()) frame_clamp_conn_.disconnect();
+  frame_clamp_conn_ = Glib::signal_timeout().connect(
+      [this] {
+        if (destroying_ || !await_frame_clamp_) return false;
+        int left = 0;
+        int right = 0;
+        int top = 0;
+        int bottom = 0;
+        frame_insets(left, right, top, bottom);
+        fit_frame_to_workarea();
+        ++frame_clamp_tries_;
+        bool frame_fits = false;
+        if (get_window()) {
+          int wx = 0;
+          int wy = 0;
+          int ww = 0;
+          int wh = 0;
+          Gdk::Rectangle frame;
+          get_window()->get_frame_extents(frame);
+          if (monitor_workarea(wx, wy, ww, wh)) {
+            frame_fits = frame.get_x() >= wx && frame.get_y() >= wy &&
+                         frame.get_x() + frame.get_width() <= wx + ww &&
+                         frame.get_y() + frame.get_height() <= wy + wh;
+          }
+        }
+        if ((frame_fits && left > 0 && right > 0 && top > 0 && bottom > 0) || frame_clamp_tries_ >= 40) {
+          await_frame_clamp_ = false;
+          return false;
+        }
+        return true;
+      },
+      50);
+}
+
 bool MainWindow::on_configure_event(GdkEventConfigure* event) {
   const bool handled = Gtk::Window::on_configure_event(event);
-  fit_frame_to_workarea();
+  if (await_frame_clamp_) {
+    int left = 0;
+    int right = 0;
+    int top = 0;
+    int bottom = 0;
+    frame_insets(left, right, top, bottom);
+    fit_frame_to_workarea();
+    if (left > 0 && right > 0 && top > 0 && bottom > 0 && get_window()) {
+      int wx = 0;
+      int wy = 0;
+      int ww = 0;
+      int wh = 0;
+      Gdk::Rectangle frame;
+      get_window()->get_frame_extents(frame);
+      if (monitor_workarea(wx, wy, ww, wh) && frame.get_x() >= wx &&
+          frame.get_x() + frame.get_width() <= wx + ww) {
+        await_frame_clamp_ = false;
+      }
+    }
+  }
   return handled;
 }
 
@@ -2590,6 +2666,7 @@ void MainWindow::resize_for_tape(bool on) {
     resize(w, h);
     if (get_window()) get_window()->resize(w, h);
     fit_paned();
+    fit_frame_to_workarea();
     layout_width_ = 0;
     return;
   }
@@ -2660,6 +2737,7 @@ void MainWindow::settle_tape_resize(bool force) {
   layout_width_ = 0;
   if (allocated >= 400) tape_goal_w_ = allocated;
   if (settings_.show_tape) fit_paned();
+  fit_frame_to_workarea();
 }
 
 void MainWindow::set_show_tape(bool on) {

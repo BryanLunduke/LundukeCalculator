@@ -189,6 +189,7 @@ class MainWindow : public Gtk::Window {
   void frame_insets(int& left, int& right, int& top, int& bottom) const;
   void clamp_to_workarea(int& w, int& h, bool reposition);
   void fit_frame_to_workarea();
+  void arm_frame_clamp();
   void settle_tape_resize(bool force);
   void sync_lcd_caret();
   void fit_paned();
@@ -260,6 +261,7 @@ class MainWindow : public Gtk::Window {
   sigc::connection busy_timeout_conn_;
   sigc::connection tape_resize_conn_;
   sigc::connection tape_settle_conn_;
+  sigc::connection frame_clamp_conn_;
   sigc::connection popup_timeout_conn_;
   std::string pending_open_path_;
   std::uint64_t generation_ = 0;
@@ -278,6 +280,8 @@ class MainWindow : public Gtk::Window {
   int layout_width_ = 0;
   bool tape_animating_ = false;
   bool paned_dragging_ = false;
+  bool await_frame_clamp_ = false;
+  int frame_clamp_tries_ = 0;
   int paned_seen_width_ = 0;
   int tape_goal_w_ = 0;
   // -1: tape was already open at launch. >=0: pixels added when the tape opened.

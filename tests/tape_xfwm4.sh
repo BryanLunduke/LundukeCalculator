@@ -76,7 +76,7 @@ drive() {
         exit 1
       fi
       timeout 4 xdotool windowfocus "$cid" >/dev/null 2>&1 || true
-      sleep 0.7
+      sleep 0.9
       "$driver" "$cid"
       timeout 4 xdotool windowfocus "$cid" >/dev/null 2>&1 || true
       timeout 4 xdotool key --clearmodifiers ctrl+q >/dev/null 2>&1 || true
@@ -105,6 +105,51 @@ frame_box() {
     END { print x, y, w, h }
   '
 }
+
+# Send Ctrl+T and wait until the width actually changes, then let the
+# animation finish. A missed key would otherwise shift every later sample.
+cat > "$work/toggle.sh" <<'EOF'
+#!/bin/sh
+cid=$1
+timeout 4 xdotool windowfocus "$cid" >/dev/null 2>&1 || true
+eval $(xdotool getwindowgeometry --shell "$cid")
+before=$WIDTH
+timeout 4 xdotool key --clearmodifiers ctrl+t
+n=0
+changed=0
+while [ "$n" -lt 15 ]; do
+  sleep 0.1
+  eval $(xdotool getwindowgeometry --shell "$cid")
+  if [ "$WIDTH" != "$before" ]; then
+    changed=1
+    break
+  fi
+  n=$((n + 1))
+done
+if [ "$changed" -eq 0 ]; then
+  timeout 4 xdotool windowfocus "$cid" >/dev/null 2>&1 || true
+  timeout 4 xdotool key --clearmodifiers ctrl+t
+fi
+sleep 0.6
+prev=""
+stable=0
+n=0
+while [ "$n" -lt 16 ]; do
+  sleep 0.15
+  eval $(xdotool getwindowgeometry --shell "$cid")
+  if [ -n "$prev" ] && [ "$WIDTH" = "$prev" ]; then
+    stable=$((stable + 1))
+    if [ "$stable" -ge 2 ]; then
+      exit 0
+    fi
+  else
+    stable=0
+  fi
+  prev=$WIDTH
+  n=$((n + 1))
+done
+EOF
+chmod +x "$work/toggle.sh"
 
 write_settings() {
   home=$1
@@ -147,12 +192,10 @@ eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "start=\$WIDTH" > "$widths"
 i=1
 while [ "\$i" -le 8 ]; do
-  timeout 4 xdotool key --clearmodifiers ctrl+t
-  sleep 0.55
+  "$work/toggle.sh" "\$cid"
   eval \$(xdotool getwindowgeometry --shell "\$cid")
   echo "open\$i=\$WIDTH" >> "$widths"
-  timeout 4 xdotool key --clearmodifiers ctrl+t
-  sleep 0.55
+  "$work/toggle.sh" "\$cid"
   eval \$(xdotool getwindowgeometry --shell "\$cid")
   echo "closed\$i=\$WIDTH" >> "$widths"
   i=\$((i + 1))
@@ -195,12 +238,10 @@ cid=\$1
 timeout 4 xdotool windowfocus "\$cid" >/dev/null 2>&1 || true
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "start=\$WIDTH" > "$widths"
-timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.55
+"$work/toggle.sh" "\$cid"
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "open=\$WIDTH" >> "$widths"
-timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.55
+"$work/toggle.sh" "\$cid"
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "closed=\$WIDTH" >> "$widths"
 EOF
@@ -229,13 +270,11 @@ timeout 4 xdotool windowfocus "\$cid" >/dev/null 2>&1 || true
 i=1
 open1=""
 while [ "\$i" -le 6 ]; do
-  timeout 4 xdotool key --clearmodifiers ctrl+t
-  sleep 0.55
+  "$work/toggle.sh" "\$cid"
   eval \$(xdotool getwindowgeometry --shell "\$cid")
   echo "open\$i=\$WIDTH" >> "$widths"
   if [ "\$i" -eq 1 ]; then open1=\$WIDTH; fi
-  timeout 4 xdotool key --clearmodifiers ctrl+t
-  sleep 0.55
+  "$work/toggle.sh" "\$cid"
   eval \$(xdotool getwindowgeometry --shell "\$cid")
   echo "closed\$i=\$WIDTH" >> "$widths"
   i=\$((i + 1))
@@ -278,11 +317,11 @@ sleep 0.7
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "after_rapid=\$WIDTH" > "$widths"
 timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.55
+sleep 0.8
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "after_close=\$WIDTH" >> "$widths"
 timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.55
+sleep 0.8
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "reopen=\$WIDTH" >> "$widths"
 EOF
@@ -327,12 +366,10 @@ eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "start=\$WIDTH" > "$widths"
 i=1
 while [ "\$i" -le 4 ]; do
-  timeout 4 xdotool key --clearmodifiers ctrl+t
-  sleep 0.55
+  "$work/toggle.sh" "\$cid"
   eval \$(xdotool getwindowgeometry --shell "\$cid")
   echo "open\$i=\$WIDTH" >> "$widths"
-  timeout 4 xdotool key --clearmodifiers ctrl+t
-  sleep 0.55
+  "$work/toggle.sh" "\$cid"
   eval \$(xdotool getwindowgeometry --shell "\$cid")
   echo "closed\$i=\$WIDTH" >> "$widths"
   i=\$((i + 1))
@@ -368,15 +405,11 @@ write_settings "$home" 480 400 0 false
 cat > "$drv" <<EOF
 #!/bin/sh
 cid=\$1
-timeout 4 xdotool windowfocus "\$cid" >/dev/null 2>&1 || true
-timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.55
+"$work/toggle.sh" "\$cid"
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "open=\$WIDTH" > "$widths"
-timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.55
-timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.55
+"$work/toggle.sh" "\$cid"
+"$work/toggle.sh" "\$cid"
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "reopen=\$WIDTH" >> "$widths"
 EOF
@@ -409,8 +442,7 @@ cid=\$1
 timeout 4 xdotool windowfocus "\$cid" >/dev/null 2>&1 || true
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "closed=\$WIDTH" > "$geomf"
-timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.7
+"$work/toggle.sh" "\$cid"
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "open_client=\$WIDTH" >> "$geomf"
 parent=\$(xwininfo -id "\$cid" -tree | awk '/Parent window id/{print \$4; exit}')
@@ -422,8 +454,7 @@ xwininfo -id "\$parent" | awk '
   /Width:/{w=\$NF}
   END { print "frame_x=" x; print "frame_w=" w; print "frame_right=" x+w }
 ' >> "$geomf"
-timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 0.7
+"$work/toggle.sh" "\$cid"
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "restored=\$WIDTH" >> "$geomf"
 EOF
@@ -463,7 +494,7 @@ write_settings "$home" 2000 320 0 true
 cat > "$drv" <<EOF
 #!/bin/sh
 cid=\$1
-sleep 0.8
+sleep 1.8
 eval \$(xdotool getwindowgeometry --shell "\$cid")
 echo "client=\$WIDTH" > "$geomf"
 parent=\$(xwininfo -id "\$cid" -tree | awk '/Parent window id/{print \$4; exit}')
@@ -494,6 +525,87 @@ tape_w=$(grep -F "session_tape_w=" "$log" | tail -1)
 tape_w=${tape_w#session_tape_w=}
 if [ -z "$tape_w" ] || [ "$tape_w" -lt 240 ]; then
   fail "restored tape width is ${tape_w:-missing}" "$(cat "$log")"
+fi
+
+# A user move partly off the screen must stay where the user put it.
+home="$work/offscreen"
+log="$work/offscreen.log"
+drv="$work/offscreen.drv"
+geomf="$work/offscreen.geom"
+write_settings "$home" 480 320 0 false
+cat > "$drv" <<EOF
+#!/bin/sh
+cid=\$1
+timeout 4 xdotool windowfocus "\$cid" >/dev/null 2>&1 || true
+# Wait out the launch frame clamp, then move the window.
+sleep 2.2
+xdotool windowmove "\$cid" 1400 80
+sleep 0.45
+parent=\$(xwininfo -id "\$cid" -tree | awk '/Parent window id/{print \$4; exit}')
+if [ -z "\$parent" ] || [ "\$parent" = "0x0" ]; then
+  parent=\$cid
+fi
+xwininfo -id "\$parent" | awk '
+  /Absolute upper-left X/{x=\$NF}
+  /Width:/{w=\$NF}
+  END { print "right_x=" x; print "right_w=" w; print "right_edge=" x+w }
+' > "$geomf"
+xdotool windowmove "\$cid" -80 80
+sleep 0.45
+parent=\$(xwininfo -id "\$cid" -tree | awk '/Parent window id/{print \$4; exit}')
+if [ -z "\$parent" ] || [ "\$parent" = "0x0" ]; then
+  parent=\$cid
+fi
+xwininfo -id "\$parent" | awk '
+  /Absolute upper-left X/{x=\$NF}
+  END { print "left_x=" x }
+' >> "$geomf"
+EOF
+chmod +x "$drv"
+drive "$home" "$log" 1600x900 480x600 "$drv" || fail "off-screen move run failed" "$(cat "$log")"
+right_x=$(awk -F= '/^right_x=/{print $2}' "$geomf")
+right_edge=$(awk -F= '/^right_edge=/{print $2}' "$geomf")
+left_x=$(awk -F= '/^left_x=/{print $2}' "$geomf")
+if [ -z "$right_x" ] || [ "$right_x" -lt 1300 ]; then
+  fail "user move to the right edge was pulled back, frame x=${right_x:-missing}" "$(cat "$geomf")" "$(cat "$log")"
+fi
+if [ -z "$right_edge" ] || [ "$right_edge" -le 1600 ]; then
+  fail "user move did not leave the frame partly off screen, right edge=${right_edge:-missing}" "$(cat "$geomf")"
+fi
+if [ -z "$left_x" ] || [ "$left_x" -ge 0 ]; then
+  fail "user move past the left edge was pulled back, frame x=${left_x:-missing}" "$(cat "$geomf")" "$(cat "$log")"
+fi
+
+# A press on a keypad child must not leave the divider-drag flag stuck on.
+# After that press, a user resize must keep the saved tape width.
+home="$work/childpress"
+log="$work/childpress.log"
+drv="$work/childpress.drv"
+write_settings "$home" 480 320 0 false
+cat > "$drv" <<'EOF'
+#!/bin/sh
+cid=$1
+timeout 4 xdotool windowfocus "$cid" >/dev/null 2>&1 || true
+timeout 4 xdotool key --clearmodifiers ctrl+t
+sleep 0.7
+eval $(xdotool getwindowgeometry --shell "$cid")
+# Click a Basic key on the face, then release over the tape.
+xdotool mousemove $((X + 80)) $((Y + 360))
+xdotool click 1
+sleep 0.2
+xdotool mousemove $((X + 620)) $((Y + 200))
+xdotool mousedown 1
+xdotool mouseup 1
+sleep 0.2
+xdotool windowsize "$cid" 900 600
+sleep 0.5
+EOF
+chmod +x "$drv"
+drive "$home" "$log" 1600x900 480x600 "$drv" || fail "child press run failed" "$(cat "$log")"
+paned=$(saved_paned "$home" paned_basic)
+if [ "$paned" != "320" ]; then
+  fail "press on a paned child rewrote paned_basic to ${paned:-missing}" \
+    "$(cat "$home/.config/lunduke-calculator/settings.ini")" "$(cat "$log")"
 fi
 
 echo "tape_xfwm4 ok"
