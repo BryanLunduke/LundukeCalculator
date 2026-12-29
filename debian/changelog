@@ -1,3 +1,27 @@
+lunduke-calculator (1.1.0-8) unstable; urgency=medium
+
+  * Add RPN mode with a four-line stack, HP ENTER, LASTx, and an optional
+    unlimited stack plus FIX, SCI, and ENG display.
+  * Add Programmer RPN, an HP-16C-style integer stack with HEX, DEC, OCT,
+    and BIN, BYTE through QWORD, and the same Unlimited Stack toggle.
+  * Keep several paper tapes open at once. File > New Tape opens another
+    tape, File > Tapes switches among them, and each tape keeps its own
+    undo history, RPN stack, and memory.
+  * Keep the paper tape and the window inside the monitor work area when
+    the tape opens in a wide window, and when a saved wide window comes
+    back with the tape already showing.
+  * Day arithmetic uses the same calendar range as month arithmetic, so
+    9999-12-31 + 1 day is rejected instead of landing in year 10000.
+    Extreme day counts are rejected before the calendar conversion.
+  * Reject a unit power outside -12..12 before multiplying the dimension,
+    and keep Programmer RPN CHS from showing a value that does not fit
+    the current signed word.
+  * Declare xclip, xdotool, matchbox-window-manager, and poppler-utils as
+    test-only build dependencies so a clean package build can run the
+    GUI and PDF checks.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Tue, 29 Dec 2026 18:30:00 -0600
+
 lunduke-calculator (1.1.0-6) unstable; urgency=medium
 
   * Convert a finished quantity after a bare divisor, so "5 m / 2 in cm"

@@ -10,3 +10,4 @@ leak:libcairo
 leak:libpixman
 leak:libgdk-3
 leak:libgdk_pixbuf
+leak:libGLX_mesa

@@ -901,6 +901,29 @@ void test_unit_exponent_range() {
   expect(fmt("5 m^0").find("out of range") != std::string::npos, "m^0 rejected");
 }
 
+void test_release_1108() {
+  expect(fmt("9999-12-31 + 1 day").find("outside the calendar") != std::string::npos,
+         "day past 9999-12-31 is rejected");
+  expect(fmt("9999-12-31 + 1 month").find("outside the calendar") != std::string::npos,
+         "month past 9999-12-31 is rejected");
+  expect_eq(fmt("9999-12-31 + 0 day"), "Dec 31, 9999", "last calendar day stays");
+  expect_eq(fmt("9999-12-30 + 1 day"), "Dec 31, 9999", "day before the end still works");
+  expect(fmt("2026-01-01 + 1000000000000 days").find("outside the calendar") != std::string::npos,
+         "trillion-day shift is rejected");
+  expect(fmt("2026-01-01 + 9223372036854700000 days").find("outside the calendar") != std::string::npos,
+         "near-LONG_MAX day shift is rejected");
+  expect(fmt("2026-01-01 - 9223372036854700000 days").find("outside the calendar") != std::string::npos,
+         "near-LONG_MIN day shift is rejected");
+  expect_eq(fmt("2026-01-01 + 1 day"), "Jan 2, 2026", "ordinary day shift still works");
+  expect(fmt("(1 m^2) ^ 1073741824").find("too large") != std::string::npos,
+         "huge unit power is rejected");
+  expect(fmt("(1 m^2) ^ 13").find("too large") != std::string::npos, "unit power 13 is rejected");
+  expect_eq(fmt("(1 m^2) ^ 2"), "1 m^2^2", "unit power 2 still works");
+  expect(lc::calendar_serial_ok(lc::days_from_civil(9999, 12, 31)), "max serial is in range");
+  expect(lc::calendar_serial_ok(lc::days_from_civil(-9999, 1, 1)), "min serial is in range");
+  expect(!lc::calendar_serial_ok(lc::days_from_civil(10000, 1, 1)), "year 10000 serial is out of range");
+}
+
 void test_rational_roots() {
   expect_eq(fmt("(8/27)^(1/3)"), "0.66666666666666666667…", "cube root display");
   expect(shown_eq(run("(8/27)^(1/3)").value, "2", "3"), "(8/27)^(1/3) is 2/3");
@@ -1127,6 +1150,7 @@ int main() {
   test_programmer_exact_store();
   test_shifts_outside_programmer();
   test_unit_exponent_range();
+  test_release_1108();
   test_rational_roots();
   test_irrational_trig();
   test_cancel_nested_sin();

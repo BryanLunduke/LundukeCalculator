@@ -229,6 +229,14 @@ test(
   is_parallel: false,
   env: [lsan],
 )
+test(
+  'tape-workarea',
+  find_program('sh'),
+  args: [meson.current_source_dir() / 'tests/tape_workarea.sh', calculator.full_path()],
+  timeout: 180,
+  is_parallel: false,
+  env: [lsan],
+)
 
 install_data(
   'data/org.lunduke.LundukeCalculator.desktop',

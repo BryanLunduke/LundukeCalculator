@@ -940,6 +940,9 @@ Value shift_date_months(const Value& date, long long months) {
     return Value::error("That date is outside the calendar this calculator can show");
   }
   const long serial = mpz_get_si(date.q().get_num_mpz_t());
+  if (!calendar_serial_ok(serial)) {
+    return Value::error("That date is outside the calendar this calculator can show");
+  }
   int y = 0;
   int m = 0;
   int d = 0;
@@ -982,6 +985,10 @@ Value calendar_months_value(long long months) {
 Value date_plus_whole_days(const Value& date, const mpq_class& days) {
   const mpq_class sum = date.q() + days;
   if (!den1(sum) || !mpz_fits_slong_p(sum.get_num_mpz_t())) {
+    return Value::error("That date is outside the calendar this calculator can show");
+  }
+  const long serial = mpz_get_si(sum.get_num_mpz_t());
+  if (!calendar_serial_ok(serial)) {
     return Value::error("That date is outside the calendar this calculator can show");
   }
   Value r = Value::rational(sum);
@@ -1415,10 +1422,6 @@ Value pow_values(const Value& base, const Value& exponent, const Options& opt) {
       }
       try {
         Value r = Value::rational(pow_q(base.q(), e));
-        r.dim = base.dim * static_cast<int>(e);
-        if (e < 0) {
-          // dim * negative already via operator*. If e doesn't fit int, we already rejected.
-        }
         if (std::llabs(static_cast<long long>(e)) > 12 && !base.dim.none()) {
           return Value::error("That unit power is too large");
         }
