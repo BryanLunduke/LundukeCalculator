@@ -239,6 +239,11 @@ void test_suggest_paste_bits() {
   expect_eq(nbsp.text, "1234", "1 NBSP 234 becomes 1234");
   lc::SmartPaste nbsp_space = lc::interpret_paste("1 234");
   expect_eq(nbsp_space.text, "1234", "ASCII space grouping still becomes 1234");
+  expect_eq(lc::fold_paste_padding(std::string("\xC2\xA0") + "42" + "\xC2\xA0"), "42",
+            "NBSP-padded 42 folds to 42");
+  expect_eq(lc::fold_paste_padding(std::string("\xE2\x80\x89") + "42" + "\xE2\x80\xAF"), "42",
+            "thin space and narrow NBSP fold to 42");
+  expect_eq(lc::strip_utf8_bom(std::string("\xEF\xBB\xBF") + "42"), "42", "UTF-8 BOM is stripped from 42");
 
   expect(lc::power_needs_wrap("-3"), "leading unary minus needs wrap");
   expect(lc::power_needs_wrap("2+3"), "sum needs wrap");

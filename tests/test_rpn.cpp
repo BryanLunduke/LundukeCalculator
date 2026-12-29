@@ -358,6 +358,16 @@ int main() {
   }
   {
     lc::RpnEngine r;
+    r.paste_number(std::string("\xC2\xA0") + "42" + "\xC2\xA0");
+    expect(!r.has_error(), "NBSP-padded paste is accepted");
+    expect_eq(x_of(r), "42", "RPN paste NBSP-padded 42");
+    r.clst();
+    r.paste_number(std::string("\xEF\xBB\xBF") + "42");
+    expect(!r.has_error(), "BOM paste is accepted");
+    expect_eq(x_of(r), "42", "RPN paste UTF-8 BOM + 42");
+  }
+  {
+    lc::RpnEngine r;
     type_num(r, "10");
     r.enter();
     type_num(r, "80");

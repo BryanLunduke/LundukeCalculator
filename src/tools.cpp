@@ -44,8 +44,11 @@ std::uint64_t low64(const mpz_class& word) {
   mpz_ui_pow_ui(mask.get_mpz_t(), 2, 64);
   mask -= 1;
   masked &= mask;
-  if (!mpz_fits_ulong_p(masked.get_mpz_t())) return 0;
-  return mpz_get_ui(masked.get_mpz_t());
+  std::uint64_t out = 0;
+  for (int i = 0; i < 64; ++i) {
+    if (mpz_tstbit(masked.get_mpz_t(), i)) out |= (std::uint64_t{1} << i);
+  }
+  return out;
 }
 
 std::string hex_word(std::uint64_t bits, int width) {

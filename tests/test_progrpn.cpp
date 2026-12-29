@@ -199,7 +199,7 @@ int main() {
     type_num(r, "0");
     r.binary("/");
     expect(r.has_error(), "divide by zero reports an error");
-    expect_eq(r.error_text(), "Can't divide by zero", "divide by zero message");
+    expect_eq(r.error_text(), "Division by zero", "divide by zero message");
     expect_eq(x_of(r), "0", "divide by zero leaves X");
     expect_eq(y_of(r), "2", "divide by zero leaves Y");
     r.digit('1');
@@ -464,6 +464,74 @@ int main() {
     r.paste_text("-0xFF");
     expect(r.has_error(), "unsigned paste of -0xFF is rejected");
     expect_eq(x_of(r), "9", "rejected signed paste leaves X");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(64);
+    r.set_signed(true);
+    r.paste_text(std::string("+") + "\xC2\xA0" + "42");
+    expect(!r.has_error(), "paste + NBSP 42 is accepted");
+    expect_eq(x_of(r), "42", "paste + NBSP 42");
+    r.clst();
+    r.paste_text(std::string("-") + "\xC2\xA0" + "0xFF");
+    expect(!r.has_error(), "paste - NBSP 0xFF is accepted");
+    expect_eq(x_of(r), "-255", "paste - NBSP 0xFF");
+    r.clst();
+    r.paste_text(std::string("\xEF\xBB\xBF") + "42");
+    expect(!r.has_error(), "paste UTF-8 BOM + 42 is accepted");
+    expect_eq(x_of(r), "42", "paste UTF-8 BOM + 42");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(64);
+    r.set_signed(false);
+    type_num(r, "1");
+    r.enter();
+    r.paste_text("9223372036854775808");
+    expect_eq(x_of(r), "9223372036854775808", "unsigned QWORD holds 2^63");
+    r.binary("shl");
+    expect(!r.has_error(), "1 SHL 2^63 does not error");
+    expect_eq(x_of(r), "0", "unsigned QWORD 1 SHL 2^63 = 0");
+    r.clst();
+    type_num(r, "1");
+    r.enter();
+    r.paste_text("9223372036854775808");
+    r.binary("shr");
+    expect(!r.has_error(), "1 SHR 2^63 does not error");
+    expect_eq(x_of(r), "0", "unsigned QWORD 1 SHR 2^63 = 0");
+    r.clst();
+    type_num(r, "1");
+    r.enter();
+    r.paste_text("9223372036854775808");
+    r.binary("rol");
+    expect(!r.has_error(), "1 ROL 2^63 does not error");
+    expect_eq(x_of(r), "1", "unsigned QWORD 1 ROL 2^63 = 1");
+    r.clst();
+    type_num(r, "8");
+    r.enter();
+    r.paste_text("9223372036854775809");
+    r.binary("rol");
+    expect(!r.has_error(), "8 ROL 2^63+1 does not error");
+    expect_eq(x_of(r), "16", "unsigned QWORD 8 ROL 2^63+1 = 16");
+  }
+  {
+    lc::ProgRpnEngine r;
+    r.set_width(32);
+    r.set_base(16);
+    auto snap = r.snapshot();
+    snap.entering = true;
+    snap.entry = "XYZ";
+    snap.error = false;
+    r.restore(snap);
+    r.set_x_bits(0x00000080ULL);
+    expect(!r.has_error(), "set_x_bits clears a stale entry error");
+    expect_eq(r.error_text(), "", "set_x_bits leaves no error text");
+    expect_eq(x_of(r), "80", "set_x_bits writes 0x80 after a bad pending entry");
+    r.set_width(32);
+    r.set_signed(true);
+    r.set_base(10);
+    r.set_x_bits(0x00000080ULL);
+    expect_eq(x_of(r), "128", "signed DWORD set_x_bits of 0x80 is 128, not -128");
   }
 
   if (g_failed) {

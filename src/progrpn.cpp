@@ -5,6 +5,7 @@
 
 #include "eval.hpp"
 #include "paste.hpp"
+#include "text.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -559,17 +560,10 @@ void ProgRpnEngine::recall() {
   used_ = true;
 }
 
-long ProgRpnEngine::shift_count(const Value& v, bool& ok) const {
-  ok = false;
-  if (!v.ok() || !v.is_rational() || v.q().get_den() != 1) return 0;
-  const mpz_class n = value_integer(v);
-  if (n < 0) {
-    ok = true;
-    return -1;
-  }
-  if (!mpz_fits_slong_p(n.get_mpz_t())) return bits_;
-  ok = true;
-  return mpz_get_si(n.get_mpz_t());
+bool ProgRpnEngine::shift_count(const Value& v, mpz_class& count) const {
+  if (!v.ok() || !v.is_rational() || v.q().get_den() != 1) return false;
+  count = value_integer(v);
+  return true;
 }
 
 void ProgRpnEngine::binary(const std::string& op) {
@@ -594,7 +588,7 @@ void ProgRpnEngine::binary(const std::string& op) {
     else {
       if (sx == 0) {
         ok = false;
-        err = op == "mod" ? "Can't take MOD by zero" : "Can't divide by zero";
+        err = op == "mod" ? "Can't take MOD by zero" : "Division by zero";
       } else if (op == "/") {
         mpz_tdiv_q(raw.get_mpz_t(), sy.get_mpz_t(), sx.get_mpz_t());
       } else {
@@ -609,32 +603,32 @@ void ProgRpnEngine::binary(const std::string& op) {
   } else if (op == "xor") {
     result_pat = py ^ px;
   } else if (op == "shl" || op == "shr" || op == "asr" || op == "rol" || op == "ror") {
-    bool count_ok = false;
-    long count = shift_count(xv, count_ok);
-    if (!count_ok) {
+    mpz_class count = 0;
+    if (!shift_count(xv, count)) {
       ok = false;
       err = "Shift by a whole number of bits";
     } else if (count < 0) {
       ok = false;
       err = "Shift by a negative count isn't supported";
     } else {
-      const long mod = bits_;
+      const unsigned long mod = static_cast<unsigned long>(bits_);
       if (op == "rol" || op == "ror") {
-        count %= mod;
-        if (op == "ror") count = (mod - count) % mod;
-        if (count == 0) result_pat = py;
+        unsigned long rot = mpz_fdiv_ui(count.get_mpz_t(), mod);
+        if (op == "ror") rot = (mod - rot) % mod;
+        if (rot == 0) result_pat = py;
         else {
           mpz_class left = py;
-          mpz_mul_2exp(left.get_mpz_t(), left.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
+          mpz_mul_2exp(left.get_mpz_t(), left.get_mpz_t(), static_cast<mp_bitcnt_t>(rot));
           mpz_class right = py;
-          mpz_fdiv_q_2exp(right.get_mpz_t(), right.get_mpz_t(), static_cast<mp_bitcnt_t>(mod - count));
+          mpz_fdiv_q_2exp(right.get_mpz_t(), right.get_mpz_t(), static_cast<mp_bitcnt_t>(mod - rot));
           result_pat = to_pattern(left | right, bits_);
         }
       } else if (op == "shl") {
         if (count >= bits_) result_pat = 0;
         else {
+          const unsigned long n = mpz_get_ui(count.get_mpz_t());
           mpz_class p = py;
-          mpz_mul_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
+          mpz_mul_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(n));
           result_pat = to_pattern(p, bits_);
         }
       } else if (op == "shr") {
@@ -643,15 +637,17 @@ void ProgRpnEngine::binary(const std::string& op) {
           const bool neg = arith && mpz_tstbit(py.get_mpz_t(), bits_ - 1) != 0;
           result_pat = neg ? bit_mask(bits_) : mpz_class(0);
         } else if (!arith) {
+          const unsigned long n = mpz_get_ui(count.get_mpz_t());
           mpz_class p = py;
-          mpz_fdiv_q_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
+          mpz_fdiv_q_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(n));
           result_pat = p;
         } else {
+          const unsigned long n = mpz_get_ui(count.get_mpz_t());
           mpz_class p = py;
-          mpz_fdiv_q_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
-          if (count > 0 && mpz_tstbit(py.get_mpz_t(), bits_ - 1) != 0) {
+          mpz_fdiv_q_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(n));
+          if (n > 0 && mpz_tstbit(py.get_mpz_t(), bits_ - 1) != 0) {
             mpz_class low;
-            mpz_ui_pow_ui(low.get_mpz_t(), 2, static_cast<unsigned long>(bits_ - count));
+            mpz_ui_pow_ui(low.get_mpz_t(), 2, static_cast<unsigned long>(bits_) - n);
             low -= 1;
             mpz_class high = bit_mask(bits_) ^ low;
             p |= high;
@@ -664,11 +660,12 @@ void ProgRpnEngine::binary(const std::string& op) {
           const bool neg = mpz_tstbit(py.get_mpz_t(), bits_ - 1) != 0;
           result_pat = neg ? bit_mask(bits_) : mpz_class(0);
         } else {
+          const unsigned long n = mpz_get_ui(count.get_mpz_t());
           mpz_class p = py;
-          mpz_fdiv_q_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(count));
-          if (count > 0 && mpz_tstbit(py.get_mpz_t(), bits_ - 1) != 0) {
+          mpz_fdiv_q_2exp(p.get_mpz_t(), p.get_mpz_t(), static_cast<mp_bitcnt_t>(n));
+          if (n > 0 && mpz_tstbit(py.get_mpz_t(), bits_ - 1) != 0) {
             mpz_class low;
-            mpz_ui_pow_ui(low.get_mpz_t(), 2, static_cast<unsigned long>(bits_ - count));
+            mpz_ui_pow_ui(low.get_mpz_t(), 2, static_cast<unsigned long>(bits_) - n);
             low -= 1;
             mpz_class high = bit_mask(bits_) ^ low;
             p |= high;
@@ -738,7 +735,7 @@ void ProgRpnEngine::unary(const std::string& name) {
 }
 
 void ProgRpnEngine::paste_text(const std::string& text) {
-  std::string raw = fold_paste_padding(text);
+  std::string raw = fold_paste_padding(strip_utf8_bom(text));
   if (raw.empty()) {
     error_ = true;
     error_text_ = "Can't paste that";
@@ -749,7 +746,10 @@ void ProgRpnEngine::paste_text(const std::string& text) {
   bool prefixed = false;
   const bool neg = !body.empty() && body[0] == '-';
   const bool plus = !body.empty() && body[0] == '+';
-  if (neg || plus) body.erase(body.begin());
+  if (neg || plus) {
+    body.erase(body.begin());
+    body = trim_copy(body);
+  }
   if (body.size() >= 2 && body[0] == '0' && (body[1] == 'x' || body[1] == 'X')) {
     use_base = 16;
     body = body.substr(2);
@@ -809,8 +809,11 @@ void ProgRpnEngine::paste_text(const std::string& text) {
 
 void ProgRpnEngine::set_x_bits(std::uint64_t pattern) {
   push_undo();
+  // Raw bits replace X, so a pending entry is discarded rather than parsed.
+  // A failed finish_entry would otherwise leave "Can't read that number".
+  entering_ = false;
+  entry_.clear();
   clear_error();
-  finish_entry();
   mpz_class p = 0;
   for (int i = 0; i < 64; ++i) {
     if (pattern & (std::uint64_t{1} << i)) mpz_setbit(p.get_mpz_t(), i);

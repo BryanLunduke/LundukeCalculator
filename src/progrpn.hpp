@@ -109,7 +109,7 @@ class ProgRpnEngine {
   mpz_class pattern_of(const Value& v) const;
   bool digit_value(char d, int& out) const;
   bool entry_fits(const std::string& text) const;
-  long shift_count(const Value& v, bool& ok) const;
+  bool shift_count(const Value& v, mpz_class& count) const;
 
   StackMode mode_ = StackMode::Classic4;
   int bits_ = 64;
