@@ -16,8 +16,9 @@ lunduke-calculator (1.1.0-8) unstable; urgency=medium
   * Reject a unit power outside -12..12 before multiplying the dimension,
     and keep Programmer RPN CHS from showing a value that does not fit
     the current signed word.
-  * Declare xclip, xdotool, and matchbox-window-manager as test-only
-    build dependencies so a clean package build can run the GUI checks.
+  * Declare xclip, xdotool, matchbox-window-manager, and poppler-utils as
+    test-only build dependencies so a clean package build can run the
+    GUI and PDF checks.
 
  -- Lunduke Journal <bryan@lunduke.com>  Tue, 29 Dec 2026 18:30:00 -0600
 
