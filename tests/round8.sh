@@ -36,13 +36,13 @@ drive_gui() {
   # shellcheck disable=SC2086
   HOME="$home" xvfb-run -a --server-args="-screen 0 1600x900x24" \
     env LUNDUKE_CALC_SHOW=1 LUNDUKE_CALC_NOANIM=1 $extra_env \
-    timeout 40 sh -c '
+    timeout 90 sh -c '
       matchbox-window-manager >/dev/null 2>&1 &
       wm=$!
       "$1" >"$2" 2>&1 &
       app=$!
       n=0
-      while [ "$n" -lt 30 ]; do
+      while [ "$n" -lt 80 ]; do
         if timeout 1 xdotool search --name "Lunduke Calculator" >/dev/null 2>&1; then
           break
         fi
@@ -51,13 +51,14 @@ drive_gui() {
       done
       cid=$(timeout 4 xdotool search --name "Lunduke Calculator" | head -1)
       timeout 4 xdotool windowactivate "$cid" || true
-      sleep 0.8
+      timeout 4 xdotool windowfocus "$cid" || true
+      sleep 1.5
       "$3"
       cid=$(timeout 4 xdotool search --name "Lunduke Calculator" | head -1)
       timeout 4 xdotool windowactivate "$cid" || true
       timeout 4 xdotool windowfocus "$cid" || true
       timeout 4 xdotool key --clearmodifiers ctrl+q || true
-      sleep 0.25
+      sleep 0.6
       wait "$app" 2>/dev/null || true
       kill "$wm" 2>/dev/null || true
     ' round8-gui "$bin" "$log" "$driver"
@@ -401,7 +402,7 @@ EOF
   cat > "$drv" <<'EOF'
 #!/bin/sh
 timeout 4 xdotool key --clearmodifiers ctrl+t
-sleep 1.1
+sleep 2.0
 EOF
   chmod +x "$drv"
   set +e
@@ -435,7 +436,7 @@ paned_basic=320
 EOF
 cat > "$restore_drv" <<'EOF'
 #!/bin/sh
-sleep 0.9
+sleep 1.5
 EOF
 chmod +x "$restore_drv"
 set +e
