@@ -16,11 +16,13 @@
 #include <gdkmm/monitor.h>
 #include <gdkmm/pixbuf.h>
 #include <gdkmm/rectangle.h>
+#include <gdkmm/window.h>
 #include <glib.h>
 
 #include <gtkmm/filefilter.h>
 
 #include <gdk/gdkkeysyms.h>
+#include <gtk/gtk.h>
 #include <glibmm/fileutils.h>
 #include <glibmm/keyfile.h>
 #include <glibmm/main.h>
@@ -475,6 +477,34 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
   paned_.pack2(notebook_, true, true);
   paned_.set_position(settings_.paned_basic);
   paned_.set_wide_handle(false);
+  paned_.add_events(Gdk::BUTTON_PRESS_MASK | Gdk::BUTTON_RELEASE_MASK);
+  auto paned_child_event = [this](GdkEventButton* event) {
+    if (!event) return false;
+    GtkWidget* widget = gtk_get_event_widget(reinterpret_cast<GdkEvent*>(event));
+    GtkWidget* paned = GTK_WIDGET(paned_.gobj());
+    return widget && widget != paned && gtk_widget_is_ancestor(widget, paned);
+  };
+  paned_.signal_button_press_event().connect(
+      [this, paned_child_event](GdkEventButton* event) {
+        // A press that landed on the tape or the face is not a divider drag.
+        if (paned_child_event(event)) return false;
+        paned_dragging_ = true;
+        return false;
+      },
+      false);
+  auto clear_paned_drag = [this](GdkEventButton*) {
+    paned_dragging_ = false;
+    return false;
+  };
+  paned_.signal_button_release_event().connect(clear_paned_drag, false);
+  // Release can land outside the paned, including on a child that took the press.
+  signal_button_release_event().connect(clear_paned_drag, false);
+  signal_grab_broken_event().connect(
+      [this](GdkEventGrabBroken*) {
+        paned_dragging_ = false;
+        return false;
+      },
+      false);
   paned_.property_position().signal_changed().connect([this] {
     if (updating_) return;
     const int pos = paned_.get_position();
@@ -482,6 +512,14 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     int width = get_allocated_width();
     if (width < 400) width = settings_.width;
     int tape_w = width - pos;
+    // GtkPaned gives leftover pixels to the tape when the window grows.
+    // That is not a divider drag, so keep the width the user last chose.
+    if (!paned_dragging_) return;
+    if (paned_seen_width_ > 0 && std::abs(width - paned_seen_width_) > 2) {
+      paned_seen_width_ = width;
+      return;
+    }
+    paned_seen_width_ = width;
     // Animation and an unfinished resize clamp the splitter. Do not save that
     // squeeze; the tape keeps the width the user last chose, at least 240 px.
     if (tape_animating_ || width + 2 < settings_.width) return;
@@ -489,6 +527,11 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
     remember_tape_split(settings_, tape_w);
   });
   signal_size_allocate().connect_notify([this](Gtk::Allocation&) {
+    if (tape_animating_) settle_tape_resize(false);
+    else {
+      const int allocated = get_allocated_width();
+      if (allocated >= 400) tape_goal_w_ = allocated;
+    }
     if (settings_.show_tape) fit_paned();
   });
 
@@ -546,8 +589,10 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
         resize(w, h);
         if (get_window()) get_window()->resize(w, h);
       }
+      tape_goal_w_ = settings_.width;
     }
     fit_paned();
+    arm_frame_clamp();
     if (settings_.faceplate != 0) set_face(settings_.faceplate);
     if (const char* word = std::getenv("LUNDUKE_CALC_WORD")) {
       const int bits = std::atoi(word);
@@ -658,6 +703,8 @@ MainWindow::~MainWindow() {
   if (switch_page_conn_.connected()) switch_page_conn_.disconnect();
   if (busy_timeout_conn_.connected()) busy_timeout_conn_.disconnect();
   if (tape_resize_conn_.connected()) tape_resize_conn_.disconnect();
+  if (tape_settle_conn_.connected()) tape_settle_conn_.disconnect();
+  if (frame_clamp_conn_.connected()) frame_clamp_conn_.disconnect();
   if (popup_timeout_conn_.connected()) popup_timeout_conn_.disconnect();
 }
 
@@ -2426,25 +2473,151 @@ bool MainWindow::monitor_workarea(int& x, int& y, int& w, int& h) {
   return w > 0 && h > 0;
 }
 
+void MainWindow::frame_insets(int& left, int& right, int& top, int& bottom) const {
+  left = 0;
+  right = 0;
+  top = 0;
+  bottom = 0;
+  auto win = get_window();
+  if (!win) return;
+  Gdk::Rectangle frame;
+  win->get_frame_extents(frame);
+  int ox = 0;
+  int oy = 0;
+  win->get_origin(ox, oy);
+  const int cw = win->get_width();
+  const int ch = win->get_height();
+  left = ox - frame.get_x();
+  top = oy - frame.get_y();
+  right = frame.get_x() + frame.get_width() - (ox + cw);
+  bottom = frame.get_y() + frame.get_height() - (oy + ch);
+  if (left < 0) left = 0;
+  if (right < 0) right = 0;
+  if (top < 0) top = 0;
+  if (bottom < 0) bottom = 0;
+}
+
 void MainWindow::clamp_to_workarea(int& w, int& h, bool reposition) {
   int wx = 0;
   int wy = 0;
   int ww = 0;
   int wh = 0;
   if (!monitor_workarea(wx, wy, ww, wh)) return;
-  if (w > ww) w = ww;
-  if (h > wh) h = wh;
-  if (!reposition || !get_mapped()) return;
-  int x = 0;
-  int y = 0;
-  get_position(x, y);
-  int nx = x;
-  int ny = y;
-  if (nx + w > wx + ww) nx = wx + ww - w;
-  if (ny + h > wy + wh) ny = wy + wh - h;
-  if (nx < wx) nx = wx;
-  if (ny < wy) ny = wy;
-  if (nx != x || ny != y) move(nx, ny);
+  int left = 0;
+  int right = 0;
+  int top = 0;
+  int bottom = 0;
+  frame_insets(left, right, top, bottom);
+  const int max_w = ww - left - right;
+  const int max_h = wh - top - bottom;
+  if (max_w > 0 && w > max_w) w = max_w;
+  if (max_h > 0 && h > max_h) h = max_h;
+  if (!reposition || !get_mapped() || !get_window()) return;
+  // gtk_window_get_position() is the value gtk_window_move() wants, which on
+  // xfwm4 is the frame origin. The client origin is what the insets apply to.
+  int ox = 0;
+  int oy = 0;
+  get_window()->get_origin(ox, oy);
+  int nx = ox;
+  int ny = oy;
+  if (nx - left < wx) nx = wx + left;
+  if (ny - top < wy) ny = wy + top;
+  if (nx + w + right > wx + ww) nx = wx + ww - w - right;
+  if (ny + h + bottom > wy + wh) ny = wy + wh - h - bottom;
+  if (nx != ox || ny != oy) {
+    int px = 0;
+    int py = 0;
+    get_position(px, py);
+    move(px + (nx - ox), py + (ny - oy));
+  }
+}
+
+void MainWindow::fit_frame_to_workarea() {
+  if (!get_mapped() || !get_window()) return;
+  const auto state = get_window()->get_state();
+  if (state & (Gdk::WINDOW_STATE_MAXIMIZED | Gdk::WINDOW_STATE_FULLSCREEN | Gdk::WINDOW_STATE_ICONIFIED)) {
+    return;
+  }
+  int w = 0;
+  int h = 0;
+  get_size(w, h);
+  if (w < 200 || h < 200) return;
+  const int before_w = w;
+  const int before_h = h;
+  clamp_to_workarea(w, h, true);
+  if (w != before_w || h != before_h) {
+    settings_.width = w;
+    settings_.height = h;
+    tape_goal_w_ = w;
+    resize(w, h);
+    if (get_window()) get_window()->resize(w, h);
+    fit_paned();
+  }
+}
+
+void MainWindow::arm_frame_clamp() {
+  // Launch and restore can land before xfwm4 publishes frame extents. Recheck
+  // until those extents appear, then leave ordinary user moves and resizes alone.
+  await_frame_clamp_ = true;
+  frame_clamp_tries_ = 0;
+  fit_frame_to_workarea();
+  if (frame_clamp_conn_.connected()) frame_clamp_conn_.disconnect();
+  frame_clamp_conn_ = Glib::signal_timeout().connect(
+      [this] {
+        if (destroying_ || !await_frame_clamp_) return false;
+        int left = 0;
+        int right = 0;
+        int top = 0;
+        int bottom = 0;
+        frame_insets(left, right, top, bottom);
+        fit_frame_to_workarea();
+        ++frame_clamp_tries_;
+        bool frame_fits = false;
+        if (get_window()) {
+          int wx = 0;
+          int wy = 0;
+          int ww = 0;
+          int wh = 0;
+          Gdk::Rectangle frame;
+          get_window()->get_frame_extents(frame);
+          if (monitor_workarea(wx, wy, ww, wh)) {
+            frame_fits = frame.get_x() >= wx && frame.get_y() >= wy &&
+                         frame.get_x() + frame.get_width() <= wx + ww &&
+                         frame.get_y() + frame.get_height() <= wy + wh;
+          }
+        }
+        if ((frame_fits && left > 0 && right > 0 && top > 0 && bottom > 0) || frame_clamp_tries_ >= 40) {
+          await_frame_clamp_ = false;
+          return false;
+        }
+        return true;
+      },
+      50);
+}
+
+bool MainWindow::on_configure_event(GdkEventConfigure* event) {
+  const bool handled = Gtk::Window::on_configure_event(event);
+  if (await_frame_clamp_) {
+    int left = 0;
+    int right = 0;
+    int top = 0;
+    int bottom = 0;
+    frame_insets(left, right, top, bottom);
+    fit_frame_to_workarea();
+    if (left > 0 && right > 0 && top > 0 && bottom > 0 && get_window()) {
+      int wx = 0;
+      int wy = 0;
+      int ww = 0;
+      int wh = 0;
+      Gdk::Rectangle frame;
+      get_window()->get_frame_extents(frame);
+      if (monitor_workarea(wx, wy, ww, wh) && frame.get_x() >= wx &&
+          frame.get_x() + frame.get_width() <= wx + ww) {
+        await_frame_clamp_ = false;
+      }
+    }
+  }
+  return handled;
 }
 
 void MainWindow::resize_for_tape(bool on) {
@@ -2453,6 +2626,9 @@ void MainWindow::resize_for_tape(bool on) {
   get_size(w, h);
   if (w < 200) w = settings_.width;
   if (h < 200) h = settings_.height;
+  // A toggle that lands mid-animation must use the width already requested,
+  // not the in-between size the last frame happened to show.
+  if (tape_animating_ && tape_goal_w_ > 200) w = tape_goal_w_;
   const int span = tape_span();
   if (on) {
     tape_closed_w_ = w;
@@ -2483,11 +2659,15 @@ void MainWindow::resize_for_tape(bool on) {
   settings_.width = w;
   settings_.height = h;
   layout_width_ = w;
+  tape_goal_w_ = w;
   set_default_size(w, h);
   if (!get_mapped() || std::getenv("LUNDUKE_CALC_NOANIM")) {
+    tape_animating_ = false;
     resize(w, h);
     if (get_window()) get_window()->resize(w, h);
     fit_paned();
+    fit_frame_to_workarea();
+    layout_width_ = 0;
     return;
   }
   int start_w = 0;
@@ -2499,6 +2679,7 @@ void MainWindow::resize_for_tape(bool on) {
   tape_animating_ = true;
   auto step = std::make_shared<int>(0);
   if (tape_resize_conn_.connected()) tape_resize_conn_.disconnect();
+  if (tape_settle_conn_.connected()) tape_settle_conn_.disconnect();
   tape_resize_conn_ = Glib::signal_timeout().connect(
       [this, start_w, target, height, step] {
         if (destroying_) return false;
@@ -2514,14 +2695,49 @@ void MainWindow::resize_for_tape(bool on) {
           resize(target, height);
           if (get_window()) get_window()->resize(target, height);
           fit_paned();
-          layout_width_ = 0;
-          tape_animating_ = false;
-          fit_paned();
+          // The last resize is not allocated yet. Keep the animation state
+          // until the window actually reaches that width, then fit the tape.
+          if (tape_settle_conn_.connected()) tape_settle_conn_.disconnect();
+          tape_settle_conn_ = Glib::signal_timeout().connect(
+              [this] {
+                settle_tape_resize(true);
+                return false;
+              },
+              80);
           return false;
         }
         return true;
       },
       16);
+}
+
+void MainWindow::settle_tape_resize(bool force) {
+  if (!tape_animating_) return;
+  const int allocated = get_allocated_width();
+  // layout_width_ is the current animation step, not the final size. Settling
+  // when a step lands would treat a mid-toggle width as finished.
+  if (!force && tape_goal_w_ > 0 && std::abs(allocated - tape_goal_w_) > 2) {
+    int wx = 0;
+    int wy = 0;
+    int ww = 0;
+    int wh = 0;
+    int left = 0;
+    int right = 0;
+    int top = 0;
+    int bottom = 0;
+    bool clamped = false;
+    if (monitor_workarea(wx, wy, ww, wh)) {
+      frame_insets(left, right, top, bottom);
+      const int max_w = ww - left - right;
+      if (max_w > 0 && allocated + 2 >= max_w && tape_goal_w_ >= max_w) clamped = true;
+    }
+    if (!clamped) return;
+  }
+  tape_animating_ = false;
+  layout_width_ = 0;
+  if (allocated >= 400) tape_goal_w_ = allocated;
+  if (settings_.show_tape) fit_paned();
+  fit_frame_to_workarea();
 }
 
 void MainWindow::set_show_tape(bool on) {
@@ -2594,10 +2810,21 @@ void MainWindow::fit_paned() {
     if (width < 400) width = settings_.width > 0 ? settings_.width : 800;
   } else if (tape_animating_ && layout_width_ > allocated + 2) {
     // Follow the grow animation only while the window can still take that size.
-    // A screen-clamped window keeps the live allocation so the tape stays visible.
-    int screen_w = 0;
-    if (get_screen()) screen_w = get_screen()->get_width();
-    const bool clamped = screen_w > 0 && allocated >= screen_w - 16;
+    // A work-area-clamped window keeps the live allocation so the tape stays visible.
+    int wx = 0;
+    int wy = 0;
+    int ww = 0;
+    int wh = 0;
+    int left = 0;
+    int right = 0;
+    int top = 0;
+    int bottom = 0;
+    bool clamped = false;
+    if (monitor_workarea(wx, wy, ww, wh)) {
+      frame_insets(left, right, top, bottom);
+      const int max_w = ww - left - right;
+      clamped = max_w > 0 && allocated + 2 >= max_w;
+    }
     if (!clamped) width = layout_width_;
   }
   int tape_w = settings_.paned_basic;
@@ -2611,6 +2838,7 @@ void MainWindow::fit_paned() {
   if (width - tape_w < min_calc) tape_w = std::max(min_tape, width - min_calc);
   if (tape_w > width - 160) tape_w = std::max(min_tape, width - 160);
   const int pos = std::max(160, width - tape_w);
+  paned_seen_width_ = allocated >= 400 ? allocated : width;
   updating_ = true;
   paned_.set_position(pos);
   updating_ = false;

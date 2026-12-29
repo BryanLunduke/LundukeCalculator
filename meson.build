@@ -237,6 +237,14 @@ test(
   is_parallel: false,
   env: [lsan],
 )
+test(
+  'tape-xfwm4',
+  find_program('sh'),
+  args: [meson.current_source_dir() / 'tests/tape_xfwm4.sh', calculator.full_path()],
+  timeout: 420,
+  is_parallel: false,
+  env: [lsan],
+)
 
 install_data(
   'data/org.lunduke.LundukeCalculator.desktop',

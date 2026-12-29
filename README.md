@@ -125,7 +125,7 @@ The binary is `build/lunduke-calculator`. Settings go in
 ./packaging/build-deb.sh
 ```
 
-That produces `lunduke-calculator_1.1.0-8_amd64.deb`.
+That produces `lunduke-calculator_1.1.0-9_amd64.deb`.
 
 ## Phrases and totals
 
