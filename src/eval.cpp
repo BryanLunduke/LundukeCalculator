@@ -2502,7 +2502,7 @@ Value Runner::eval_node(const Node* n) {
         }
         if (n->text == "whatpct" && args.size() == 2) {
           if (!args[0].is_rational() || !args[1].is_rational()) return Value::error("That percent needs exact numbers");
-          if (args[1].q() == 0) return Value::error("Can't divide by zero");
+          if (args[1].q() == 0) return Value::error("Division by zero");
           Value r = div_values(args[0], args[1], opt);
           if (!r.ok()) return r;
           if (!r.is_rational() || !r.dimensionless()) return Value::error("Those two values aren't a percent");

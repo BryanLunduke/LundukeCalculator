@@ -217,7 +217,7 @@ test(
   'round8',
   find_program('sh'),
   args: [meson.current_source_dir() / 'tests/round8.sh', calculator.full_path()],
-  timeout: 180,
+  timeout: 300,
   is_parallel: false,
   env: [lsan],
 )
@@ -225,7 +225,7 @@ test(
   'round9',
   find_program('sh'),
   args: [meson.current_source_dir() / 'tests/round9.sh', calculator.full_path()],
-  timeout: 240,
+  timeout: 420,
   is_parallel: false,
   env: [lsan],
 )

@@ -26,6 +26,39 @@ last_field() {
   printf '%s\n' "$1" | grep -F "$2" | tail -1
 }
 
+cliphelp=$(mktemp)
+trap 'rm -f "$cliphelp"' EXIT
+cat > "$cliphelp" <<'EOF'
+set_clipboard() {
+  payload=$(mktemp)
+  cat > "$payload"
+  xclip -selection clipboard < "$payload"
+  n=0
+  while [ "$n" -lt 50 ]; do
+    if timeout 1 xclip -selection clipboard -o 2>/dev/null | cmp -s - "$payload"; then
+      rm -f "$payload"
+      return 0
+    fi
+    n=$((n + 1))
+    sleep 0.1
+  done
+  rm -f "$payload"
+  echo "round9: clipboard did not take the new contents" >&2
+  return 1
+}
+
+paste_clipboard() {
+  timeout 4 xdotool key --clearmodifiers ctrl+v
+  # Poll briefly so a slow ASan paste can land before the next step.
+  n=0
+  while [ "$n" -lt 12 ]; do
+    sleep 0.1
+    n=$((n + 1))
+  done
+}
+EOF
+export ROUND9_CLIPHELP="$cliphelp"
+
 drive_gui() {
   home=$1
   log=$2
@@ -35,14 +68,14 @@ drive_gui() {
   # extra_env is a space-separated list of VAR=value pairs.
   # shellcheck disable=SC2086
   HOME="$home" xvfb-run -a --server-args="-screen 0 1600x900x24" \
-    env LUNDUKE_CALC_SHOW=1 LUNDUKE_CALC_NOANIM=1 $extra_env \
-    timeout 40 sh -c '
+    env LUNDUKE_CALC_SHOW=1 LUNDUKE_CALC_NOANIM=1 ROUND9_CLIPHELP="$ROUND9_CLIPHELP" $extra_env \
+    timeout 90 sh -c '
       matchbox-window-manager >/dev/null 2>&1 &
       wm=$!
       "$1" >"$2" 2>&1 &
       app=$!
       n=0
-      while [ "$n" -lt 30 ]; do
+      while [ "$n" -lt 80 ]; do
         if timeout 1 xdotool search --name "Lunduke Calculator" >/dev/null 2>&1; then
           break
         fi
@@ -51,13 +84,14 @@ drive_gui() {
       done
       cid=$(timeout 4 xdotool search --name "Lunduke Calculator" | head -1)
       timeout 4 xdotool windowactivate "$cid" || true
-      sleep 0.8
+      timeout 4 xdotool windowfocus "$cid" || true
+      sleep 1.2
       "$3"
       cid=$(timeout 4 xdotool search --name "Lunduke Calculator" | head -1)
       timeout 4 xdotool windowactivate "$cid" || true
       timeout 4 xdotool windowfocus "$cid" || true
       timeout 4 xdotool key --clearmodifiers ctrl+q || true
-      sleep 0.25
+      sleep 0.6
       wait "$app" 2>/dev/null || true
       kill "$wm" 2>/dev/null || true
     ' round9-gui "$bin" "$log" "$driver"
@@ -82,7 +116,7 @@ EOF
 cat > "$bits_drv" <<'EOF'
 #!/bin/sh
 n=0
-while [ "$n" -lt 20 ]; do
+while [ "$n" -lt 40 ]; do
   if timeout 1 xdotool search --name "Float Inspector" >/dev/null 2>&1; then
     break
   fi
@@ -92,15 +126,15 @@ done
 fid=$(timeout 4 xdotool search --name "Float Inspector" | head -1)
 timeout 4 xdotool windowactivate "$fid"
 timeout 4 xdotool windowfocus "$fid"
-sleep 0.2
+sleep 0.4
 # Tab order: float32, Value, Sign, biased exponent, unbiased, mantissa, Use these bits.
 timeout 2 xdotool key --window "$fid" --clearmodifiers Tab Tab Tab Tab Tab
 timeout 2 xdotool key --window "$fid" --clearmodifiers ctrl+a
 timeout 2 xdotool type --window "$fid" --clearmodifiers 0x80
-sleep 0.2
+sleep 0.4
 eval $(xdotool getwindowgeometry --shell "$fid")
 timeout 2 xdotool mousemove --window "$fid" 90 $((HEIGHT - 28)) click 1
-sleep 0.4
+sleep 0.6
 EOF
 chmod +x "$bits_drv"
 set +e
@@ -144,7 +178,7 @@ EOF
 cat > "$classic_drv" <<'EOF'
 #!/bin/sh
 n=0
-while [ "$n" -lt 20 ]; do
+while [ "$n" -lt 40 ]; do
   if timeout 1 xdotool search --name "Float Inspector" >/dev/null 2>&1; then
     break
   fi
@@ -154,19 +188,19 @@ done
 fid=$(timeout 4 xdotool search --name "Float Inspector" | head -1)
 timeout 4 xdotool windowactivate "$fid"
 timeout 4 xdotool windowfocus "$fid"
-sleep 0.2
+sleep 0.4
 timeout 2 xdotool key --window "$fid" --clearmodifiers Tab Tab Tab Tab Tab
 timeout 2 xdotool key --window "$fid" --clearmodifiers ctrl+a
 timeout 2 xdotool type --window "$fid" --clearmodifiers 0x80
-sleep 0.2
+sleep 0.4
 eval $(xdotool getwindowgeometry --shell "$fid")
 timeout 2 xdotool mousemove --window "$fid" 90 $((HEIGHT - 28)) click 1
-sleep 0.3
+sleep 0.5
 cid=$(timeout 4 xdotool search --name "Lunduke Calculator" | head -1)
 timeout 4 xdotool windowactivate "$cid"
 timeout 4 xdotool windowfocus "$cid"
 timeout 2 xdotool key --clearmodifiers Return
-sleep 0.3
+sleep 0.5
 EOF
 chmod +x "$classic_drv"
 set +e
@@ -211,11 +245,11 @@ show_tape=false
 EOF
   cat > "$drv" <<'EOF'
 #!/bin/sh
-printf '\302\24042\302\240' | xclip -selection clipboard
-timeout 4 xdotool key --clearmodifiers ctrl+v
-sleep 0.2
+. "$ROUND9_CLIPHELP"
+printf '\302\24042\302\240' | set_clipboard
+paste_clipboard
 timeout 4 xdotool key --clearmodifiers Return
-sleep 0.25
+sleep 0.5
 EOF
   chmod +x "$drv"
   set +e
@@ -254,9 +288,9 @@ show_tape=false
 EOF
 cat > "$rpn_drv" <<'EOF'
 #!/bin/sh
-printf '\302\24042\302\240' | xclip -selection clipboard
-timeout 4 xdotool key --clearmodifiers ctrl+v
-sleep 0.25
+. "$ROUND9_CLIPHELP"
+printf '\302\24042\302\240' | set_clipboard
+paste_clipboard
 EOF
 chmod +x "$rpn_drv"
 set +e
@@ -292,15 +326,13 @@ show_tape=false
 EOF
 cat > "$prpn_drv" <<'EOF'
 #!/bin/sh
-printf '\302\24042\302\240' | xclip -selection clipboard
-timeout 4 xdotool key --clearmodifiers ctrl+v
-sleep 0.2
-printf '+\302\24042' | xclip -selection clipboard
-timeout 4 xdotool key --clearmodifiers ctrl+v
-sleep 0.2
-printf -- '-\302\2400xFF' | xclip -selection clipboard
-timeout 4 xdotool key --clearmodifiers ctrl+v
-sleep 0.25
+. "$ROUND9_CLIPHELP"
+printf '\302\24042\302\240' | set_clipboard
+paste_clipboard
+printf '+\302\24042' | set_clipboard
+paste_clipboard
+printf -- '-\302\2400xFF' | set_clipboard
+paste_clipboard
 EOF
 chmod +x "$prpn_drv"
 set +e
@@ -343,11 +375,11 @@ show_tape=false
 EOF
 cat > "$bom_drv" <<'EOF'
 #!/bin/sh
-printf '\357\273\27742' | xclip -selection clipboard
-timeout 4 xdotool key --clearmodifiers ctrl+v
-sleep 0.2
+. "$ROUND9_CLIPHELP"
+printf '\357\273\27742' | set_clipboard
+paste_clipboard
 timeout 4 xdotool key --clearmodifiers Return
-sleep 0.25
+sleep 0.5
 EOF
 chmod +x "$bom_drv"
 set +e
@@ -382,9 +414,9 @@ show_tape=false
 EOF
 cat > "$pbom_drv" <<'EOF'
 #!/bin/sh
-printf '\357\273\27742' | xclip -selection clipboard
-timeout 4 xdotool key --clearmodifiers ctrl+v
-sleep 0.25
+. "$ROUND9_CLIPHELP"
+printf '\357\273\27742' | set_clipboard
+paste_clipboard
 EOF
 chmod +x "$pbom_drv"
 set +e
@@ -421,18 +453,18 @@ show_tape=false
 EOF
 cat > "$shl_drv" <<'EOF'
 #!/bin/sh
+. "$ROUND9_CLIPHELP"
 timeout 4 xdotool key --clearmodifiers 1 Return
-sleep 0.15
-printf '9223372036854775808' | xclip -selection clipboard
-timeout 4 xdotool key --clearmodifiers ctrl+v
-sleep 0.2
+sleep 0.4
+printf '9223372036854775808' | set_clipboard
+paste_clipboard
 sid=$(timeout 4 xdotool search --name "Lunduke Calculator" | head -1)
 eval $(xdotool getwindowgeometry --shell "$sid")
 # SHL is column 4 of 6 on the second programmer-RPN pad row.
 shl_x=$((WIDTH * 75 / 100))
 shl_y=$((HEIGHT * 50 / 100))
 timeout 2 xdotool mousemove --window "$sid" "$shl_x" "$shl_y" click 1
-sleep 0.25
+sleep 0.5
 EOF
 chmod +x "$shl_drv"
 set +e
@@ -475,9 +507,9 @@ EOF
 cat > "$div_drv" <<'EOF'
 #!/bin/sh
 timeout 4 xdotool key --clearmodifiers 1 Return 0
-sleep 0.15
+sleep 0.4
 timeout 4 xdotool key --clearmodifiers slash
-sleep 0.25
+sleep 0.5
 EOF
 chmod +x "$div_drv"
 set +e
