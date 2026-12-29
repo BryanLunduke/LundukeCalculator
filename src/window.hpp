@@ -86,6 +86,7 @@ class MainWindow : public Gtk::Window {
 
  protected:
   bool on_key_press_event(GdkEventKey* event) override;
+  bool on_configure_event(GdkEventConfigure* event) override;
   double startup_ms() const { return startup_ms_; }
 
  private:
@@ -185,7 +186,10 @@ class MainWindow : public Gtk::Window {
   void resize_for_tape(bool on);
   int tape_span() const;
   bool monitor_workarea(int& x, int& y, int& w, int& h);
+  void frame_insets(int& left, int& right, int& top, int& bottom) const;
   void clamp_to_workarea(int& w, int& h, bool reposition);
+  void fit_frame_to_workarea();
+  void settle_tape_resize(bool force);
   void sync_lcd_caret();
   void fit_paned();
   void relayout_bits();
@@ -255,6 +259,7 @@ class MainWindow : public Gtk::Window {
   sigc::connection switch_page_conn_;
   sigc::connection busy_timeout_conn_;
   sigc::connection tape_resize_conn_;
+  sigc::connection tape_settle_conn_;
   sigc::connection popup_timeout_conn_;
   std::string pending_open_path_;
   std::uint64_t generation_ = 0;
@@ -272,6 +277,9 @@ class MainWindow : public Gtk::Window {
   FacePanel right_;
   int layout_width_ = 0;
   bool tape_animating_ = false;
+  bool paned_dragging_ = false;
+  int paned_seen_width_ = 0;
+  int tape_goal_w_ = 0;
   // -1: tape was already open at launch. >=0: pixels added when the tape opened.
   int tape_open_span_ = -1;
   int tape_closed_w_ = 0;

@@ -1,3 +1,15 @@
+lunduke-calculator (1.1.0-9) unstable; urgency=medium
+
+  * Keep the paper tape open and closed widths stable when the tape is
+    toggled, including rapid toggles and a later relaunch. A tape width
+    chosen by dragging the divider is still remembered.
+  * Keep the decorated window inside the monitor work area when a wide
+    window is clamped for the paper tape.
+  * Declare xfwm4, dbus-daemon, and x11-utils as test-only build
+    dependencies so the tape geometry checks can run under xfwm4.
+
+ -- Lunduke Journal <bryan@lunduke.com>  Tue, 29 Dec 2026 15:23:19 -0600
+
 lunduke-calculator (1.1.0-8) unstable; urgency=medium
 
   * Add RPN mode with a four-line stack, HP ENTER, LASTx, and an optional
@@ -20,7 +32,7 @@ lunduke-calculator (1.1.0-8) unstable; urgency=medium
     test-only build dependencies so a clean package build can run the
     GUI and PDF checks.
 
- -- Lunduke Journal <bryan@lunduke.com>  Tue, 29 Dec 2026 18:30:00 -0600
+ -- Lunduke Journal <bryan@lunduke.com>  Tue, 29 Dec 2026 12:30:00 -0600
 
 lunduke-calculator (1.1.0-6) unstable; urgency=medium
 

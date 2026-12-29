@@ -14,7 +14,10 @@ Build-Depends: debhelper-compat (= 13),
                xclip <!nocheck>,
                xdotool <!nocheck>,
                matchbox-window-manager <!nocheck>,
-               poppler-utils <!nocheck>
+               poppler-utils <!nocheck>,
+               xfwm4 <!nocheck>,
+               dbus-daemon <!nocheck>,
+               x11-utils <!nocheck>
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
 
