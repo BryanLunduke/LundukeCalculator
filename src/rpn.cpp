@@ -3,6 +3,9 @@
 
 #include "rpn.hpp"
 
+#include "paste.hpp"
+#include "text.hpp"
+
 #include <mpfr.h>
 
 #include <algorithm>
@@ -736,7 +739,7 @@ void RpnEngine::percent() {
 void RpnEngine::paste_number(const std::string& text) {
   Engine engine;
   Environment env;
-  EvalOutput out = engine.evaluate(text, env, opt_);
+  EvalOutput out = engine.evaluate(fold_paste_padding(strip_utf8_bom(text)), env, opt_);
   if (!out.value.ok()) {
     entering_ = false;
     entry_.clear();

@@ -251,6 +251,9 @@ class MainWindow : public Gtk::Window {
   CalcWorker worker_;
   bool destroying_ = false;
   sigc::connection switch_page_conn_;
+  sigc::connection busy_timeout_conn_;
+  sigc::connection tape_resize_conn_;
+  sigc::connection popup_timeout_conn_;
   std::string pending_open_path_;
   std::uint64_t generation_ = 0;
   bool busy_ = false;

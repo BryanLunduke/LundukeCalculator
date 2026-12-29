@@ -178,13 +178,11 @@ std::uint64_t ieee_bits_from_value(const Value& value, int width) {
     mask -= 1;
     n &= mask;
     if (width == 32) return static_cast<std::uint64_t>(n.get_ui()) & 0xffffffffULL;
-    if (n.fits_ulong_p()) return n.get_ui();
-    mpz_class low = n;
-    mpz_class low_mask;
-    mpz_ui_pow_ui(low_mask.get_mpz_t(), 2, 64);
-    low_mask -= 1;
-    low &= low_mask;
-    return low.fits_ulong_p() ? low.get_ui() : 0;
+    std::uint64_t out = 0;
+    for (int i = 0; i < 64; ++i) {
+      if (mpz_tstbit(n.get_mpz_t(), i)) out |= (std::uint64_t{1} << i);
+    }
+    return out;
   }
   // Convert with IEEE round-to-nearest-even. mpq_get_d truncates toward zero
   // and leaves values such as 0.1 one ULP low.

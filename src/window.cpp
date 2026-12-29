@@ -368,10 +368,19 @@ bool parse_bits_literal(const std::string& literal, std::uint64_t& pattern, int&
     if (v < 0) return false;
     pattern = (pattern << 4) | static_cast<std::uint64_t>(v);
   }
-  hold_bits = 8;
-  if (pattern > 0xffULL) hold_bits = 16;
-  if (pattern > 0xffffULL) hold_bits = 32;
-  if (pattern > 0xffffffffULL) hold_bits = 64;
+  // Width follows the emitted hex, not the numeric magnitude. Float Inspector
+  // and Bitfield Editor pad to 8 nibbles (float32 / DWORD) or 16 (float64 /
+  // QWORD), so 0x00000080 is a 32-bit word and must not stay a signed BYTE.
+  const int digits = static_cast<int>(body.size());
+  int from_digits = 8;
+  if (digits > 2) from_digits = 16;
+  if (digits > 4) from_digits = 32;
+  if (digits > 8) from_digits = 64;
+  int from_value = 8;
+  if (pattern > 0xffULL) from_value = 16;
+  if (pattern > 0xffffULL) from_value = 32;
+  if (pattern > 0xffffffffULL) from_value = 64;
+  hold_bits = std::max(from_digits, from_value);
   return true;
 }
 
@@ -576,9 +585,14 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
           item = tools_item_;
         }
         if (menu && item) {
-          Glib::signal_timeout().connect_once([menu, item] {
-            menu->popup_at_widget(item, Gdk::GRAVITY_SOUTH_WEST, Gdk::GRAVITY_NORTH_WEST, nullptr);
-          }, 1200);
+          if (popup_timeout_conn_.connected()) popup_timeout_conn_.disconnect();
+          popup_timeout_conn_ = Glib::signal_timeout().connect(
+              [this, menu, item] {
+                if (destroying_) return false;
+                menu->popup_at_widget(item, Gdk::GRAVITY_SOUTH_WEST, Gdk::GRAVITY_NORTH_WEST, nullptr);
+                return false;
+              },
+              1200);
         }
       }
       if (const char* extra = std::getenv("LUNDUKE_CALC_TAPE2")) {
@@ -628,6 +642,9 @@ MainWindow::MainWindow(gint64 started_us, bool self_test)
 MainWindow::~MainWindow() {
   destroying_ = true;
   if (switch_page_conn_.connected()) switch_page_conn_.disconnect();
+  if (busy_timeout_conn_.connected()) busy_timeout_conn_.disconnect();
+  if (tape_resize_conn_.connected()) tape_resize_conn_.disconnect();
+  if (popup_timeout_conn_.connected()) popup_timeout_conn_.disconnect();
 }
 
 void MainWindow::build_menu_shell() {
@@ -1247,14 +1264,20 @@ void MainWindow::submit_calc(int edited) {
   if (heavy) show_busy(true);
   else if (!busy_) {
     const auto gen = request.generation;
-    Glib::signal_timeout().connect_once([this, gen] {
-      if (calc_pending_ && gen == generation_) show_busy(true);
-    }, 80);
+    if (busy_timeout_conn_.connected()) busy_timeout_conn_.disconnect();
+    busy_timeout_conn_ = Glib::signal_timeout().connect(
+        [this, gen] {
+          if (destroying_) return false;
+          if (calc_pending_ && gen == generation_) show_busy(true);
+          return false;
+        },
+        80);
   }
   worker_.submit(std::move(request));
 }
 
 void MainWindow::show_busy(bool on) {
+  if (!on && busy_timeout_conn_.connected()) busy_timeout_conn_.disconnect();
   busy_ = on;
   if (mi_stop_) mi_stop_->set_sensitive(on);
   if (on) {
@@ -2398,8 +2421,10 @@ void MainWindow::resize_for_tape(bool on) {
   const int height = h;
   tape_animating_ = true;
   auto step = std::make_shared<int>(0);
-  Glib::signal_timeout().connect(
+  if (tape_resize_conn_.connected()) tape_resize_conn_.disconnect();
+  tape_resize_conn_ = Glib::signal_timeout().connect(
       [this, start_w, target, height, step] {
+        if (destroying_) return false;
         ++*step;
         const double t = std::min(1.0, *step / 8.0);
         const int now = start_w + static_cast<int>((target - start_w) * t);
@@ -5326,7 +5351,10 @@ bool MainWindow::handle_paste() {
   } catch (const Glib::Error&) {
     return false;
   }
-  const std::string raw = sanitize_utf8(clip.raw());
+  // Fold NBSP / thin space / narrow NBSP and drop a UTF-8 BOM on every paste
+  // path so a copied "42" still evaluates in Basic, Scientific, Programmer,
+  // RPN, and Programmer RPN.
+  std::string raw = fold_paste_padding(strip_utf8_bom(sanitize_utf8(clip.raw())));
   if (in_prog_rpn()) {
     if (raw.empty()) return false;
     const SmartPaste parsed = interpret_paste(raw);
@@ -5419,6 +5447,7 @@ void MainWindow::show_whats_new() {
       "File > New Tape opens another tape. File > Tapes switches among them.\n"
       "Choose Basic, Scientific, Programmer, RPN, or Programmer RPN from the Mode menu.\n"
       "Hex, word size, and the tool windows appear in Programmer and Programmer RPN.\n"
+      "RPN and Programmer RPN use ENTER to lift the stack, CLx to clear X, and undo the stack.\n"
       "View sets fractions, degrees, the paper tape, and the hardware faceplate.\n"
       "A fresh launch uses Classic Dark and hides the tape.\n"
       "The LCD keeps the last lit pixel against the right edge.\n"
@@ -5428,7 +5457,7 @@ void MainWindow::show_whats_new() {
       "Pasting $1,234.56 or a column of numbers is cleaned up, or offered as a sum.\n"
       "Phrases: 20% off 80, 15 is what % of 60, tip 18% on 64.20 split 3, % change from 50 to 60.\n"
       "New units cover data rates, UK fuel economy, cooking densities, and type (pt, px, em).\n"
-      "Programmer mode adds a float bit inspector, an ASCII table, and named bit fields.");
+      "Programmer and Programmer RPN add a float bit inspector. Programmer mode also has an ASCII table and named bit fields.");
   dlg.run();
 }
 
@@ -5464,14 +5493,14 @@ void MainWindow::show_shortcuts() {
       {"Ctrl+3", "Programmer"},
       {"Ctrl+4", "RPN"},
       {"Ctrl+5", "Programmer RPN"},
-      {"Enter", "RPN: ENTER (lift the stack)"},
-      {"Esc", "RPN: CLx"},
+      {"Enter", "RPN / Programmer RPN: ENTER (lift the stack)"},
+      {"Esc", "RPN / Programmer RPN: CLx"},
       {"%", "RPN: percent of Y"},
       {"e / E", "RPN: EEX (enter exponent)"},
-      {"n / _", "RPN / Programmer RPN: CHS (change sign)"},
-      {"s", "RPN / Programmer RPN: x↔y"},
-      {"Ctrl+Z", "RPN: undo the stack"},
-      {"Ctrl+Shift+Z / Ctrl+Y", "RPN: redo the stack"},
+      {"n / N / _", "RPN / Programmer RPN: CHS (change sign)"},
+      {"s / S", "RPN / Programmer RPN: x↔y"},
+      {"Ctrl+Z", "RPN / Programmer RPN: undo the stack"},
+      {"Ctrl+Shift+Z / Ctrl+Y", "RPN / Programmer RPN: redo the stack"},
       {"F5", "Hexadecimal input"},
       {"F6", "Decimal input"},
       {"F7", "Octal input"},
